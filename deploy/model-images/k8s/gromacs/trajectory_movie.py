@@ -787,11 +787,11 @@ def _signature_group_with_unreadable_number_is_forced(
     check entirely. The helper accepts only when it can prove the pairing: at
     most one member is unreadable, its actual value is readable, the readable
     neighbours are uniquely paired among themselves, and that actual value
-    disagrees with every readable neighbour in both directions -- then an
-    exchange lands on a checked pair. An unreadable actual is refused even when
-    an exchange might be caught, because its value is unknown: the refusal is
-    conservative, not a claim that every rejected input hides an unseen
-    exchange.
+    disagrees with every readable neighbour's expected number. An exchange then
+    lands on a checked pair. Only that one direction can be observed: an
+    unreadable actual is refused outright, because its value could match any
+    neighbour. The refusal is therefore conservative, not a claim that every
+    rejected input hides an unseen exchange.
     """
     opaque = [
         slot
@@ -817,12 +817,6 @@ def _signature_group_with_unreadable_number_is_forced(
     if any(
         expected_numbers[slot] is not None
         and _residue_numbers_match(expected_numbers[slot], opaque_actual)
-        for slot in readable
-    ):
-        return False
-    opaque_expected = expected_numbers[opaque_slot]
-    if opaque_expected is not None and any(
-        _residue_numbers_match(opaque_expected, actual_numbers[slot])
         for slot in readable
     ):
         return False
