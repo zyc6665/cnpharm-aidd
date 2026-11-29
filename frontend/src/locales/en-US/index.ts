@@ -2719,6 +2719,7 @@ export default {
       ligandLibrary: 'Ligand library (SDF / MOL / CSV, multiple files)',
       singleLigand: 'Single ligand (SDF / MOL)',
       singleLigandHint: 'Upload one SDF/MOL file containing exactly one 3D molecule; CSV, candidate sets, and pre-uploaded libraries are not accepted.',
+      singleVinaOnlySdf: 'Single-ligand Vina docking accepts one SDF/MOL file only; CSV is not supported.',
       ligands: 'Ligand library',
       pocket: 'Binding pocket (optional)',
       pocketHint: 'Optional. A pocket PDB centres the docking box; otherwise the protein or ligand centroid is used.',

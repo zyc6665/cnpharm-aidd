@@ -2703,6 +2703,7 @@ export default {
       ligandLibrary: '配体库（SDF / MOL / CSV，可多文件）',
       singleLigand: '单个配体（SDF / MOL）',
       singleLigandHint: '仅上传一个只包含一个三维分子的 SDF/MOL 文件；不接受 CSV、候选集或预上传配体库。',
+      singleVinaOnlySdf: '单分子 Vina 对接只接受一个 SDF/MOL 文件，不支持 CSV。',
       ligands: '配体库',
       pocket: '结合口袋（可选）',
       pocketHint: '可选。上传口袋 PDB 后以口袋中心开盒，否则按蛋白或配体质心开盒。',

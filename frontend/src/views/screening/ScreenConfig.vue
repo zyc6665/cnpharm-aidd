@@ -6,7 +6,6 @@ import { message } from 'ant-design-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import { uploadFile } from '@/api/files'
 import { submitToolTask } from '@/api/screening'
-import ModelSelect from '@/components/design/ModelSelect.vue'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
 import FragmentSketchModal from '@/components/design/FragmentSketchModal.vue'
 import MoleculeInlineFragmentCard from '@/components/design/MoleculeInlineFragmentCard.vue'
@@ -50,25 +49,12 @@ const props = withDefaults(defineProps<{ projectIdOverride?: string }>(), { proj
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
-const {
-  options: modelOptions,
-  selectedSlug,
-  selectedOption,
-  loading: modelLoading,
-  load: loadModels
-} = useModelOptions('docking', {
+const { selectedSlug, selectedOption, load: loadModels } = useModelOptions('docking', {
   defaultSlug: VINA_TOOL_SLUG,
   includeSlugs: [LDDM_GENERATION_TOOL_SLUG]
 })
 void loadModels()
 
-const displayModelOptions = computed(() =>
-  modelOptions.value.map(option =>
-    option.slug === LDDM_GENERATION_TOOL_SLUG
-      ? { ...option, name: t('screening.config.lddmDockModelName'), description: t('screening.config.lddmDockModelDesc') }
-      : option
-  )
-)
 const workflowMode = ref<'library-vina' | 'single-vina' | 'single-lddm'>('library-vina')
 const isLddmDock = computed(() => workflowMode.value === 'single-lddm')
 const isSingleVina = computed(() => workflowMode.value === 'single-vina')
@@ -625,7 +611,7 @@ const canSubmit = computed(() => {
   if (ligandSource.value === 'candidate') return Boolean(candidateSetId.value && selectedCandidateSet.value)
   if (preuploadedLigandFileId.value) return !ligandError.value && !isSingleVina.value
   const inputReady = !countingLigands.value && ligandFiles.value.length > 0 && !ligandError.value && ligandCount.value > 0
-  return inputReady && (!isSingleVina.value || ligandCount.value === 1)
+  return inputReady && (!isSingleVina.value || (ligandCount.value === 1 && ligandFiles.value.length === 1 && ligandFormat.value === 'sdf'))
 })
 
 function fileStem(name: string): string {
@@ -738,6 +724,8 @@ function detectFormat(name: string): 'sdf' | 'csv' | '' {
 async function handleLigandUpload(file: File): Promise<boolean> {
   const format = detectFormat(file.name)
   if (!format) { ligandError.value = t('screening.config.onlySdfOrCsv'); return false }
+  if (isSingleVina.value && format !== 'sdf') { ligandError.value = t('screening.config.singleVinaOnlySdf'); return false }
+  if (isSingleVina.value && ligandFiles.value.length >= 1) { ligandError.value = t('screening.config.workflowNotSingle'); return false }
   if (ligandFormat.value && ligandFormat.value !== format) { ligandError.value = t('screening.config.mixedLigandFormats'); return false }
   ligandFormat.value = format
   ligandFiles.value = [...ligandFiles.value, file]
@@ -771,17 +759,19 @@ function setWorkflowMode(mode: 'library-vina' | 'single-vina' | 'single-lddm'): 
       ligandSource.value = 'upload'
       candidateSetId.value = ''
       inlineText.value = ''
-      clearLigands()
-    } else {
-      // A pre-uploaded handoff may contain a library; require a locally countable file.
-      preuploadedLigandFileId.value = ''
-      preuploadedLigandFilename.value = ''
     }
+    // A pre-uploaded handoff or a CSV/library upload may contain many ligands; require one local SDF/MOL.
+    preuploadedLigandFileId.value = ''
+    preuploadedLigandFilename.value = ''
+    if (ligandFiles.value.length > 1 || ligandFormat.value === 'csv') clearLigands()
+    ligandError.value = ''
   }
 }
 
 function handleWorkflowChange(value: unknown): void {
-  if (value === 'library-vina' || value === 'single-vina' || value === 'single-lddm') setWorkflowMode(value)
+  // antd RadioGroup: `update:value` 给纯值，`change` 给 RadioChangeEvent（值在 target.value）。
+  const next = typeof value === 'string' ? value : (value as { target?: { value?: unknown } } | null)?.target?.value
+  if (next === 'library-vina' || next === 'single-vina' || next === 'single-lddm') setWorkflowMode(next)
 }
 
 
@@ -919,6 +909,14 @@ async function handleSubmit(): Promise<void> {
   }
 
   if (vinaPocketInvalid.value) { formError.value = t('screening.config.vinaPocketCenterInvalid'); return }
+  // canSubmit 已经拦过一遍；这里再守一次，避免回车/程序化调用绕过按钮禁用。
+  if (isSingleVina.value) {
+    if (!vinaPocketReady.value) { formError.value = t('screening.config.singleVinaPocketRequired'); return }
+    if (ligandFiles.value.length !== 1 || ligandFormat.value !== 'sdf' || ligandCount.value !== 1) {
+      formError.value = t('screening.config.singleVinaOnlySdf')
+      return
+    }
+  }
   const snapshot = {
     receptorSource: receptorSource.value,
     receptorFile: receptorFile.value,
@@ -1016,7 +1014,7 @@ const paramFields = computed(() => [
         :value="workflowMode"
         button-style="solid"
         data-testid="screening-workflow-select"
-        @change="handleWorkflowChange"
+        @update:value="handleWorkflowChange"
       >
         <a-radio-button value="library-vina" data-testid="workflow-library-screening">
           {{ t('screening.config.workflowLibrary') }}
