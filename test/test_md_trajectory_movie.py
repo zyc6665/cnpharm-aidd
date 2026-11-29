@@ -2898,22 +2898,34 @@ def test_gro_topology_accepts_single_unreadable_number_beside_a_readable_pair(tm
 
 
 def test_gro_topology_rejects_unreadable_number_matching_a_readable_neighbour(tmp_path: Path):
-    """Same shape as the accepted case, but the trajectory gives both runs 1.
-    The opaque run's readable value agrees with its neighbour, so exchanging
-    the two runs would satisfy both visible pairs and stay invisible in the
-    output; the group must be refused."""
+    """The unreadable ALA and the readable ALA 1 are separated by GLY 3, so the
+    trajectory residue grouping is what MDTraj would build (two equal keys next
+    to each other would merge). The opaque run's readable value 1 agrees with
+    its ALA neighbour, so exchanging the two runs would satisfy both visible
+    pairs and stay invisible; the group must be refused."""
     ca_line = _pdb_line(0, "CA", "ALA", "A", 1, element="C")
     invalid_line = ca_line[:22] + "9ZZZ" + ca_line[26:]
     pdb = tmp_path / "topology.pdb"
-    pdb.write_text("\n".join([invalid_line, ca_line]) + "\n", encoding="utf-8")
+    pdb.write_text(
+        "\n".join(
+            [
+                invalid_line,
+                _pdb_line(0, "CB", "GLY", "A", 3, element="C"),
+                ca_line,
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     gro = tmp_path / "md.gro"
-    gro.write_text("test gro\n2\n   5.00000   5.00000   5.00000\n", encoding="utf-8")
+    gro.write_text("test gro\n3\n   5.00000   5.00000   5.00000\n", encoding="utf-8")
     xtc = tmp_path / "md.xtc"
     xtc.write_bytes(b"xtc")
 
     atoms = [
         _NamedGroAtom("CA", "C", "ALA", resindex=0, resseq=1),
-        _NamedGroAtom("CA", "C", "ALA", resindex=1, resseq=1),
+        _NamedGroAtom("CB", "C", "GLY", resindex=1, resseq=3),
+        _NamedGroAtom("CA", "C", "ALA", resindex=2, resseq=1),
     ]
     with pytest.raises(ValueError, match="without atom-serial proof"):
         movie.export_desolvated_pdb_movie(

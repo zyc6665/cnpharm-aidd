@@ -784,12 +784,14 @@ def _signature_group_with_unreadable_number_is_forced(
     """Whether a signature group containing unreadable numbers still pins order.
 
     A slot whose expected or actual number is unreadable skips the numbering
-    check entirely, so at most one such slot may remain in a group. That slot
-    must have a readable actual value (otherwise exchanging it with any
-    neighbour leaves both pairs unchecked), the readable neighbours must be
-    uniquely paired among themselves, and the opaque value must disagree with
-    every readable slot in both directions -- then any exchange is caught at a
-    readable slot instead of being silently accepted.
+    check entirely. The helper accepts only when it can prove the pairing: at
+    most one member is unreadable, its actual value is readable, the readable
+    neighbours are uniquely paired among themselves, and that actual value
+    disagrees with every readable neighbour in both directions -- then an
+    exchange lands on a checked pair. An unreadable actual is refused even when
+    an exchange might be caught, because its value is unknown: the refusal is
+    conservative, not a claim that every rejected input hides an unseen
+    exchange.
     """
     opaque = [
         slot
@@ -798,16 +800,16 @@ def _signature_group_with_unreadable_number_is_forced(
     ]
     if len(opaque) > 1:
         return False
+    if not opaque:
+        return _signature_group_number_matching_is_forced(
+            expected_numbers, actual_numbers, slots
+        )
     opaque_set = set(opaque)
     readable = [slot for slot in slots if slot not in opaque_set]
     if len(readable) >= 2 and not _signature_group_number_matching_is_forced(
         expected_numbers, actual_numbers, readable
     ):
         return False
-    if not opaque:
-        return _signature_group_number_matching_is_forced(
-            expected_numbers, actual_numbers, slots
-        )
     opaque_slot = opaque[0]
     opaque_actual = actual_numbers[opaque_slot]
     if opaque_actual is None:
@@ -1211,8 +1213,9 @@ def _validate_trajectory_topology(
                 # the group's numbers must prove the pairing -- including when
                 # exactly one member is unreadable: its readable value has to
                 # disagree with every neighbour, because an exchange would then
-                # land on a checked pair. More than one unreadable member
-                # leaves an exchange no check sees.
+                # land on a checked pair. Anything the group cannot prove (a
+                # second unreadable member, or an unreadable actual whose value
+                # could agree with a neighbour) is refused conservatively.
                 if any(
                     len(group) > 1
                     and not _signature_group_with_unreadable_number_is_forced(
