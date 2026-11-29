@@ -207,6 +207,31 @@ describe('ScreenConfig input sources', () => {
     submitToolTaskMock.mockResolvedValue({ id: 'task-1' })
   })
 
+  it('exposes distinct Vina library, single-Vina, and single-LDDM workflows', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const workflowGroup = wrapper.findAllComponents(ARadioGroupStub)[0]!
+    workflowGroup.vm.$emit('change', 'single-vina')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="workflow-single-vina"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="workflow-single-lddm"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-config-ligand-source"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-config-ligands-upload"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screening-workflow-hint"]').text()).toContain('screening.config.workflowHint.single-vina')
+
+    const upload = wrapper.findAllComponents(AUploadStub).find(item => item.attributes('data-testid') === 'screen-config-ligands-upload')!
+    const makeTextFile = (name: string, text: string) => {
+      const file = new File([text], name)
+      Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+      return file
+    }
+    await (upload.props('beforeUpload') as (file: File) => Promise<boolean>)(makeTextFile('two.sdf', 'mol1\n$$$$\nmol2\n$$$$\n'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screening-single-vina-pocket-required"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+  })
   it('没有 project_id 时给出项目选择器，而不是一个空的项目来源', async () => {
     const wrapper = mountPage()
     await flushPromises()
@@ -238,9 +263,9 @@ describe('ScreenConfig input sources', () => {
     await flushPromises()
 
     const groups = wrapper.findAllComponents(ARadioGroupStub)
-    expect(groups).toHaveLength(2)
-    groups[0]!.vm.$emit('update:value', 'project')
-    groups[1]!.vm.$emit('update:value', 'candidate')
+    expect(groups).toHaveLength(3)
+    groups[1]!.vm.$emit('update:value', 'project')
+    groups[2]!.vm.$emit('update:value', 'candidate')
     await flushPromises()
 
     await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
@@ -279,7 +304,7 @@ describe('ScreenConfig input sources', () => {
     await flushPromises()
 
     const groups = wrapper.findAllComponents(ARadioGroupStub)
-    groups[0]!.vm.$emit('update:value', 'project')
+    groups[1]!.vm.$emit('update:value', 'project')
     await flushPromises()
 
     await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
@@ -335,7 +360,7 @@ describe('ScreenConfig input sources', () => {
     expect(badge.text()).toContain('generated_molecules.csv')
 
     const groups = wrapper.findAllComponents(ARadioGroupStub)
-    groups[0]!.vm.$emit('update:value', 'project')
+    groups[1]!.vm.$emit('update:value', 'project')
     await flushPromises()
     await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
     await flushPromises()
@@ -380,6 +405,8 @@ describe('ScreenConfig input sources', () => {
     }
 
     const wrapper = mountPage()
+    await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('change', 'single-lddm')
     await flushPromises()
 
     expect(wrapper.find('[data-testid="screen-dock-ligand-section"]').exists()).toBe(true)
@@ -468,6 +495,8 @@ describe('ScreenConfig input sources', () => {
     }
 
     const wrapper = mountPage()
+    await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('change', 'single-lddm')
     await flushPromises()
 
     const makeTextFile = (name: string, text: string) => {
