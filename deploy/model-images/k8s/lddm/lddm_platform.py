@@ -401,13 +401,17 @@ def resolve_fragment_file(raw: Path | None, work_dir: Path) -> Path | None:
 
 
 def count_fragment_components(path: Path) -> int:
-    """返回第一条 SDF 记录里的连通分量数（linking 模式要求恰好 2 个）。"""
+    """返回第一条 SDF 记录里的连通分量数（linking 模式要求恰好 2 个）。
+
+    与上游 `Chem.SDMolSupplier(...)[0]` 保持一致：只取第一条记录，首条损坏时
+    直接报错，不会静默跳到后面一条记录。
+    """
     from rdkit import Chem
 
     supplier = Chem.SDMolSupplier(str(path), sanitize=False, removeHs=False)
-    mol = next((item for item in supplier if item is not None), None)
+    mol = next(iter(supplier), None)
     if mol is None:
-        raise ValueError(f"Unable to parse fragment/ligand file with RDKit: {path}")
+        raise ValueError(f"Unable to parse the first record of fragment/ligand file: {path}")
     return len(Chem.GetMolFrags(mol, sanitizeFrags=False))
 
 

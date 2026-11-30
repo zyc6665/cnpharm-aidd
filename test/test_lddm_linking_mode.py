@@ -60,7 +60,7 @@ def _create_tables(conn) -> None:
     )
 
 
-def _insert_tool(conn, module, schema: dict) -> None:
+def _insert_tool(conn, module, schema: dict, *, version: str | None = None, changelog: str | None = None) -> None:
     old_image = f"registry.local/aidd/compute-lddm@{module.OLD_DIGEST}"
     config = {
         "parameters_schema": schema,
@@ -85,8 +85,8 @@ def _insert_tool(conn, module, schema: dict) -> None:
             "VALUES ('v1', :version, :changelog, :config, :now)"
         ),
         {
-            "version": module.PREV_VERSION,
-            "changelog": module.PREV_CHANGELOG,
+            "version": version if version is not None else module.PREV_VERSION,
+            "changelog": changelog if changelog is not None else module.PREV_CHANGELOG,
             "config": json.dumps(config),
             "now": datetime.now(timezone.utc).replace(tzinfo=None),
         },
@@ -147,6 +147,35 @@ def test_lddm_linking_migration_round_trip(tmp_path) -> None:
             assert mode["description"] == module.PREV_DESCRIPTION
         assert row[0] == module.PREV_VERSION
         assert row[1] == module.PREV_CHANGELOG
+        _assert_digest(config, module, module.OLD_DIGEST)
+    engine.dispose()
+
+
+def test_lddm_linking_migration_keeps_unexpected_version(tmp_path) -> None:
+    module = _load_migration_module()
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'lddm_version_guard.db'}")
+    with engine.begin() as conn:
+        _create_tables(conn)
+        _insert_tool(conn, module, _base_schema(), version="1.0.1-k8s-gpu+hotfix", changelog="hotfix")
+
+        _run(module, conn, "upgrade")
+        row = conn.execute(
+            sa.text("SELECT version, changelog, config FROM tool_versions WHERE id='v1'")
+        ).one()
+        config = json.loads(row[2])
+        assert row[0] == "1.0.1-k8s-gpu+hotfix"
+        assert row[1] == "hotfix"
+        assert "linking" in config["parameters_schema"]["properties"]["generation_mode"]["enum"]
+        _assert_digest(config, module, module.NEW_DIGEST)
+
+        _run(module, conn, "downgrade")
+        row = conn.execute(
+            sa.text("SELECT version, changelog, config FROM tool_versions WHERE id='v1'")
+        ).one()
+        config = json.loads(row[2])
+        assert row[0] == "1.0.1-k8s-gpu+hotfix"
+        assert row[1] == "hotfix"
+        assert "linking" not in config["parameters_schema"]["properties"]["generation_mode"]["enum"]
         _assert_digest(config, module, module.OLD_DIGEST)
     engine.dispose()
 

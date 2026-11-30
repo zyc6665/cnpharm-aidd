@@ -133,7 +133,7 @@ def _replace_digest(config: dict, source: str, target: str) -> bool:
 def _rewrite(bind, *, forward: bool) -> None:
     row = bind.execute(
         sa.text(
-            "SELECT v.id, v.config FROM tools t "
+            "SELECT v.id, v.version, v.changelog, v.config FROM tools t "
             "JOIN tool_versions v ON v.id = t.current_version_id "
             "WHERE t.slug = :slug"
         ),
@@ -143,7 +143,9 @@ def _rewrite(bind, *, forward: bool) -> None:
         return
 
     version_id = str(row[0])
-    config = _load_config(row[1])
+    current_version = str(row[1] or "")
+    current_changelog = str(row[2] or "")
+    config = _load_config(row[3])
     if config is None:
         return
 
@@ -153,7 +155,12 @@ def _rewrite(bind, *, forward: bool) -> None:
         changed = _patch_schema(manifest.get("parameters_schema"), forward=forward) or changed
     source, target = (OLD_DIGEST, NEW_DIGEST) if forward else (NEW_DIGEST, OLD_DIGEST)
     changed = _replace_digest(config, source, target) or changed
-    if not changed:
+
+    # 只在当前版本符合预期时才推进/回退版本号；否则只改 schema 与 digest，
+    # 避免覆盖其他分支已经抬高的 version/changelog。
+    expected_version = PREV_VERSION if forward else NEW_VERSION
+    version_changed = current_version == expected_version
+    if not changed and not version_changed:
         return
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -165,8 +172,12 @@ def _rewrite(bind, *, forward: bool) -> None:
         ),
         {
             "id": version_id,
-            "version": NEW_VERSION if forward else PREV_VERSION,
-            "changelog": NEW_CHANGELOG if forward else PREV_CHANGELOG,
+            "version": (NEW_VERSION if forward else PREV_VERSION)
+            if version_changed
+            else current_version,
+            "changelog": (NEW_CHANGELOG if forward else PREV_CHANGELOG)
+            if version_changed
+            else current_changelog,
             "config": json.dumps(config, ensure_ascii=False),
             "now": now,
         },

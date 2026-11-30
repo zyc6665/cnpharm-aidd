@@ -161,8 +161,8 @@ runtime:
   artifacts:
     primary:
       kind: container
-      image: registry.example/aidd/compute-lddm:1.0.1
-      image_digest: "sha256:6fc5496e4e27b424f1042be19a6166a14739ae0434845bee21466d2031b889b6"
+      image: registry.example/aidd/compute-lddm:1.0.2
+      image_digest: "sha256:0ae09214d11704dd097ced85e0269484420032cb8fc0ed42ac45b0ba8d8bdb16"
       includes:
         - python
         - cuda_runtime
@@ -187,7 +187,7 @@ variants:
     accelerator: nvidia_cuda
     executor_types:
       - container
-    image: registry.example/aidd/compute-lddm@sha256:6fc5496e4e27b424f1042be19a6166a14739ae0434845bee21466d2031b889b6
+    image: registry.example/aidd/compute-lddm@sha256:0ae09214d11704dd097ced85e0269484420032cb8fc0ed42ac45b0ba8d8bdb16
     entrypoint:
       - /usr/bin/tini
       - --
