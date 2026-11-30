@@ -6,6 +6,7 @@ digest 与输入/参数契约同时出现在迁移文件（`20261110_01` / `2026
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 from pathlib import Path
 
@@ -51,16 +52,40 @@ def test_seeded_configs_pin_the_rebuilt_digests() -> None:
 def test_seeded_versions_match_the_migration_changelog() -> None:
     mmpbsa_mod = _load_migration_module("20261110_01_gromacs_image_refresh.py")
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
+    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
     specs = _spec_by_slug()
 
     assert specs["gmx-mmpbsa"].version == mmpbsa_mod.NEW_VERSION
     assert specs["gmx-mmpbsa"].changelog == mmpbsa_mod.NEW_CHANGELOG
     assert specs["gromacs-md"].version == gromacs_mod.NEW_VERSION
     assert specs["gromacs-md"].changelog == gromacs_mod.NEW_CHANGELOG
+    # 种数据在 1.1.0 schema 之上折叠了 20261130_01（200 ns 上限 + output_interval）。
+    expected_schema = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
+    assert long_run_mod.patch_gromacs_long_run_schema(expected_schema, forward=True)
     manifest = specs["gromacs-md"].config["tool_package_manifest"]
     assert manifest["artifacts"]["inputs"] == gromacs_mod.NEW_INPUTS
-    assert manifest["parameters_schema"] == gromacs_mod.NEW_SCHEMA
-    assert specs["gromacs-md"].config["parameters_schema"] == gromacs_mod.NEW_SCHEMA
+    assert manifest["parameters_schema"] == expected_schema
+    assert specs["gromacs-md"].config["parameters_schema"] == expected_schema
+
+
+def test_seeded_gromacs_md_supports_200ns_runs() -> None:
+    schema = _spec_by_slug()["gromacs-md"].config["parameters_schema"]
+    manifest_schema = _spec_by_slug()["gromacs-md"].config["tool_package_manifest"]["parameters_schema"]
+    for candidate in (schema, manifest_schema):
+        assert candidate["properties"]["nsteps"]["maximum"] == 100000000
+        assert candidate["properties"]["output_interval"]["default"] == 500
+        assert candidate["properties"]["output_interval"]["maximum"] == 100000
+
+
+def test_long_run_migration_patch_round_trips() -> None:
+    gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
+    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
+    schema = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
+
+    assert long_run_mod.patch_gromacs_long_run_schema(schema, forward=True)
+    assert schema["properties"]["nsteps"]["maximum"] == long_run_mod.NEW_NSTEPS_MAX
+    assert long_run_mod.patch_gromacs_long_run_schema(schema, forward=False)
+    assert schema == gromacs_mod.NEW_SCHEMA
 
 
 def test_gromacs_and_mmpbsa_point_at_different_images() -> None:
