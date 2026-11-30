@@ -21,6 +21,7 @@ PBC centering -> trajectory/RMSF/interactions analysis.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import hashlib
 import json
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 GMX = os.environ.get("GMX_BIN", "gmx")
 
@@ -224,11 +225,18 @@ def sanitize_pdb(source: Path, target: Path) -> None:
 
 def mdp_text(kind: str, nsteps: int, dt: float, temperature: float, output_interval: int = 500) -> str:
     output_interval = max(1, int(output_interval))
+    # grompp rounds nstenergy up to a multiple of nstcalcenergy (default 100),
+    # so a non-round output_interval silently produced a different energy
+    # sampling interval than the XTC interval.  Write the rounded value
+    # explicitly and keep nstcalcenergy at its default: the analysis CSV then
+    # aligns energy and trajectory rows by nearest time instead of exact match.
+    energy_interval = max(100, ((output_interval + 99) // 100) * 100)
     common = f"""integrator  = md
 dt          = {dt}
 nsteps      = {nsteps}
 nstxout-compressed = {output_interval}
-nstenergy   = {output_interval}
+nstcalcenergy = 100
+nstenergy   = {energy_interval}
 cutoff-scheme = Verlet
 coulombtype = PME
 rcoulomb    = 1.0
@@ -296,39 +304,84 @@ def resolve_device(requested: Any, cli_device: str) -> str:
         return requested_text
     if requested_text == "auto":
         return "auto" if cli_text in ("gpu", "cuda") else "cpu"
+    if cli_text == "cpu":
+        return "cpu"
     if cli_text in ("gpu", "cuda"):
         return "auto" if cli_text == "cuda" else "gpu"
     return "auto"
 
 
 def run_mdrun(work: Path, device: str) -> str:
+    """Run production mdrun and return the device path that actually succeeded."""
     base = [GMX, "mdrun", "-deffnm", "md", "-ntmpi", "1", "-ntomp", str(max(1, min(8, os.cpu_count() or 1)))]
     if device in ("auto", "gpu", "cuda"):
         try:
-            return run(base + ["-nb", "gpu", "-pme", "cpu", "-gpu_id", "0"], work)
+            run(base + ["-nb", "gpu", "-pme", "cpu", "-gpu_id", "0"], work)
         except SystemExit as exc:
             if device in ("gpu", "cuda"):
                 raise
             print(f"[gromacs] GPU mdrun failed, retrying on CPU: {exc}", flush=True)
             for pattern in ("md.log", "md.edr", "md.trr", "md.xtc", "md.gro", "md.cpt"):
                 (work / pattern).unlink(missing_ok=True)
-    return run(base + ["-nb", "cpu", "-pme", "cpu"], work)
+        else:
+            return "gpu"
+    run(base + ["-nb", "cpu", "-pme", "cpu"], work)
+    return "cpu"
+
+
+def iter_xvg(path: Path) -> Iterator[tuple[float, ...]]:
+    """Yield numeric XVG data rows without materialising the whole file.
+
+    A 200 ns run at ``output_interval=1`` can produce an energy table with
+    millions of rows; ``parse_xvg`` on such a file would hold every row at once.
+    """
+    if not path.is_file():
+        return
+    with path.open("r", encoding="utf-8", errors="ignore") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line[0] in ("#", "@"):
+                continue
+            parts = line.split()
+            try:
+                yield tuple(float(item) for item in parts)
+            except ValueError:
+                continue
 
 
 def parse_xvg(path: Path) -> list[tuple[float, ...]]:
-    rows: list[tuple[float, ...]] = []
-    if not path.is_file():
-        return rows
-    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        line = line.strip()
-        if not line or line[0] in ("#", "@"):
-            continue
-        parts = line.split()
-        try:
-            rows.append(tuple(float(item) for item in parts))
-        except ValueError:
-            continue
-    return rows
+    return list(iter_xvg(path))
+
+
+def _series_points(path: Path) -> list[tuple[float, float]]:
+    """Return sorted ``(time, value)`` points from a two-column XVG."""
+    points = [
+        (float(row[0]), float(row[1]))
+        for row in iter_xvg(path)
+        if len(row) >= 2
+    ]
+    points.sort(key=lambda item: item[0])
+    return points
+
+
+def _nearest_value(points: list[tuple[float, float]], time_value: float) -> float | None:
+    """Return the value at the point nearest ``time_value`` (CSV alignment).
+
+    Energy and trajectory outputs can be sampled at different intervals:
+    grompp rounds ``nstenergy`` up to a multiple of ``nstcalcenergy`` while the
+    XTC interval stays at ``output_interval``.  Exact time-key matching left most
+    CSV rows without RMSD/Rg; nearest time keeps every row populated.
+    """
+    if not points:
+        return None
+    index = bisect.bisect_left(points, (time_value, float("-inf")))
+    best: tuple[float, float] | None = None
+    for candidate_index in (index - 1, index):
+        if 0 <= candidate_index < len(points):
+            candidate = points[candidate_index]
+            if best is None or abs(candidate[0] - time_value) < abs(best[0] - time_value):
+                best = candidate
+    return best[1] if best is not None else None
 
 
 def xvg_legends(path: Path) -> dict[int, str]:
@@ -367,7 +420,6 @@ def write_analysis_csv(work: Path, out_csv: Path, trajectory_name: str = "md.xtc
         work,
         stdin_text="Temperature\nPotential\nPressure\n\n",
     )
-    energy_rows = parse_xvg(energy_xvg)
     legends = xvg_legends(energy_xvg)
     max_col = max(legends.keys() or [0])
     columns = ["time_ps"] + [
@@ -375,39 +427,42 @@ def write_analysis_csv(work: Path, out_csv: Path, trajectory_name: str = "md.xtc
         for index in range(1, max_col + 1)
     ]
 
-    rmsd: dict[float, float] = {}
+    rmsd_points: list[tuple[float, float]] = []
     try:
         run(
             [GMX, "rms", "-s", "md.tpr", "-f", trajectory_name, "-o", "rmsd.xvg"],
             work,
             stdin_text="Backbone\nBackbone\n",
         )
-        for row in parse_xvg(work / "rmsd.xvg"):
-            rmsd[round(row[0], 3)] = row[1]
+        rmsd_points = _series_points(work / "rmsd.xvg")
     except SystemExit:
         pass
 
     # 回转半径是逐帧量（gyrate 的 xvg 第 2 列就是 Rg，单位 nm），
     # 与 analysis.csv 的时间序列天然对齐。
-    gyration: dict[float, float] = {}
+    gyration_points: list[tuple[float, float]] = []
     try:
         run(
             [GMX, "gyrate", "-s", "md.tpr", "-f", trajectory_name, "-o", "gyrate.xvg"],
             work,
             stdin_text="Backbone\n",
         )
-        for row in parse_xvg(work / "gyrate.xvg"):
-            gyration[round(row[0], 3)] = row[1]
+        gyration_points = _series_points(work / "gyrate.xvg")
     except SystemExit:
         pass
 
     with out_csv.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(columns + ["rmsd_nm", "rg_nm"])
-        for row in energy_rows:
-            key = round(row[0], 3)
-            writer.writerow([f"{value:.4f}" if isinstance(value, float) else value for value in row]
-                            + [rmsd.get(key, ""), gyration.get(key, "")])
+        for row in iter_xvg(energy_xvg):
+            time_ps = float(row[0])
+            rmsd_value = _nearest_value(rmsd_points, time_ps)
+            gyration_value = _nearest_value(gyration_points, time_ps)
+            writer.writerow(
+                [f"{value:.4f}" if isinstance(value, float) else value for value in row]
+                + ["" if rmsd_value is None else rmsd_value,
+                   "" if gyration_value is None else gyration_value]
+            )
 
 
 def backbone_residues(pdb: Path) -> list[tuple[str, str, str]]:
@@ -910,7 +965,7 @@ def run_pipeline(
     )
     progress(65, f"production MD ({nsteps} steps)")
     run([GMX, "grompp", "-f", "md.mdp", "-c", "npt.gro", "-t", "npt.cpt", "-p", "topol.top", "-o", "md.tpr", "-maxwarn", "2"], work)
-    run_mdrun(work, device)
+    actual_device = run_mdrun(work, device)
 
     progress(86, "convert trajectory")
     xtc_path, gro_path = center_pbc_trajectory(work)
@@ -919,13 +974,32 @@ def run_pipeline(
     # 分块 iterload 顺序写出，峰值内存只与 chunk 大小有关。
     import mdtraj as _mdtraj
     from mdtraj.formats import DCDTrajectoryFile
+    from mdtraj.utils import in_units_of
 
-    _topology = _mdtraj.load_frame(str(xtc_path), top=str(gro_path), frame=0).topology
+    # MDTraj 1.10.3 signature: load_frame(filename, index, top=None).
+    _topology = _mdtraj.load_frame(
+        str(xtc_path), index=0, top=str(gro_path)
+    ).topology
     with DCDTrajectoryFile(str(work / "trajectory.dcd"), "w") as _dcd:
         for _chunk in _mdtraj.iterload(str(xtc_path), top=str(gro_path), chunk=100):
+            # Trajectory coordinates are in nm, while the low-level DCD writer
+            # expects angstroms.  Trajectory.save_dcd() performs this conversion
+            # via in_units_of(); writing the arrays directly would shrink the
+            # coordinates and box by 10x.
+            _cell_lengths = _chunk.unitcell_lengths
+            if _cell_lengths is not None:
+                _cell_lengths = in_units_of(
+                    _cell_lengths,
+                    _mdtraj.Trajectory._distance_unit,
+                    _dcd.distance_unit,
+                )
             _dcd.write(
-                _chunk.xyz,
-                cell_lengths=_chunk.unitcell_lengths,
+                xyz=in_units_of(
+                    _chunk.xyz,
+                    _mdtraj.Trajectory._distance_unit,
+                    _dcd.distance_unit,
+                ),
+                cell_lengths=_cell_lengths,
                 cell_angles=_chunk.unitcell_angles,
             )
     run([GMX, "trjconv", "-s", "md.tpr", "-f", gro_path.name, "-o", "topology.pdb"], work, stdin_text="0\n")
@@ -943,6 +1017,7 @@ def run_pipeline(
         "duration_ns": nsteps * dt / 1000.0,
         "trajectory_xtc": str(xtc_path),
         "trajectory_gro": str(gro_path),
+        "device": actual_device,
         "ligand": param_lig,
     }
 
@@ -1115,7 +1190,7 @@ def main() -> int:
         "temperature_k": temperature,
         "engine": "GROMACS 2024.1",
         "water_model": water_model,
-        "device": effective_device,
+        "device": info.get("device") or effective_device,
         "complex_mode": bool(param_lig is not None),
         "ligand_mode": param_lig.mode if param_lig is not None else "protein_only",
         "ligand_resname": effective_resname if param_lig is not None else None,

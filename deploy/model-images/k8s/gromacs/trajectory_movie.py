@@ -238,8 +238,13 @@ def _load_movie_trajectory(
     if source_index_map[-1] < last_source:
         try:
             import mdtraj as md  # lazy: only needed in the model image
+            # MDTraj 1.10.3 signature: load_frame(filename, index, top=None).
+            # Passing the topology path positionally makes it the frame index
+            # and the frame number the topology, so the tail load always failed.
             tail = md.load_frame(
-                str(trajectory_path), str(topology_gro or topology_pdb), last_source,
+                str(trajectory_path),
+                index=last_source,
+                top=str(topology_gro or topology_pdb),
             )
             joined = md.join([trajectory, tail])
         except Exception:  # noqa: BLE001 - a missing endpoint must not kill the movie

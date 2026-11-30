@@ -704,8 +704,11 @@ def _mdtraj_resname(atom: Any, atom_table: Sequence[PdbResidue], raw_names: Sequ
 def _extract_with_mdtraj_fallback(topology_pdb, trajectory_path, config, ligand_template_sdf=None, *,
                                   mode="protein_ligand"):
     import mdtraj as md
-    trajectory = md.load(str(trajectory_path), top=str(topology_pdb), stride=max(1, int(config.stride)))
-    topology, warnings = trajectory.topology, []
+    # Load only the topology up front and stream the sampled frames in small
+    # chunks.  A 200k-atom system at the 500-frame sampling cap would otherwise
+    # allocate ~1.2 GB of coordinates at once before the first distance is
+    # computed; chunk=50 bounds that to roughly 120 MB.
+    topology, warnings = md.load_topology(str(topology_pdb)), []
     # mdtraj 1.10.3 renames residues like ADE -> A and drops altLocs/icodes; match raw PDB residue names per atom.
     atom_table, residue_table = _read_pdb_residues(Path(topology_pdb), dedupe_altloc=True)
     load_pdb, raw_names = getattr(md, "load_pdb", None), None
@@ -734,25 +737,31 @@ def _extract_with_mdtraj_fallback(topology_pdb, trajectory_path, config, ligand_
     pairs = topology.select_pairs(selection1=ligand_atoms, selection2=protein_atoms)
     suffix, stride = Path(trajectory_path).suffix.lower(), max(1, int(config.stride))
     contacts, times = [], {}
-    for sample in range(int(trajectory.n_frames)):
-        raw_frame, frame = sample * stride, trajectory[sample]
-        distances = md.compute_distances(frame, pairs, periodic=frame.unitcell_vectors is not None)[0]
-        best: dict[tuple[str, int, str, str, int], float] = {}
-        for position, (_, protein_index) in enumerate(pairs):
-            residue = topology.atom(int(protein_index)).residue
-            identity = _residue_from_atom_index(atom_table, protein_index)
-            if identity is not None:
-                key = (identity.chain, identity.seq, identity.icode, identity.name, identity.segment)
-            else:
-                chain = getattr(getattr(residue, "chain", None), "chain_id", "") or ""
-                resolved = _resolve_residue((chain, int(residue.resSeq), residue.name, ""), residue_table)
-                key = (resolved[0], resolved[1], resolved[3], resolved[2], resolved[4])  # (chain, seq, icode, name, seg)
-            value = float(distances[position])
-            if value <= config.contact_cutoff_nm and value < best.get(key, float("inf")):
-                best[key] = value
-        times[raw_frame] = _frame_time_ps(frame, raw_frame, suffix, config, warnings)
-        contacts.extend(FrameContact(raw_frame, times[raw_frame], chain, seq, name, "vdw_contact", value, icode,
-                                     segment) for (chain, seq, icode, name, segment), value in best.items())
+    sample_offset = 0
+    for chunk in md.iterload(
+        str(trajectory_path), top=str(topology_pdb), stride=stride, chunk=50,
+    ):
+        for local in range(int(getattr(chunk, "n_frames", 0) or 0)):
+            frame = chunk[local]
+            raw_frame = (sample_offset + local) * stride
+            distances = md.compute_distances(frame, pairs, periodic=frame.unitcell_vectors is not None)[0]
+            best: dict[tuple[str, int, str, str, int], float] = {}
+            for position, (_, protein_index) in enumerate(pairs):
+                residue = topology.atom(int(protein_index)).residue
+                identity = _residue_from_atom_index(atom_table, protein_index)
+                if identity is not None:
+                    key = (identity.chain, identity.seq, identity.icode, identity.name, identity.segment)
+                else:
+                    chain = getattr(getattr(residue, "chain", None), "chain_id", "") or ""
+                    resolved = _resolve_residue((chain, int(residue.resSeq), residue.name, ""), residue_table)
+                    key = (resolved[0], resolved[1], resolved[3], resolved[2], resolved[4])  # (chain, seq, icode, name, seg)
+                value = float(distances[position])
+                if value <= config.contact_cutoff_nm and value < best.get(key, float("inf")):
+                    best[key] = value
+            times[raw_frame] = _frame_time_ps(frame, raw_frame, suffix, config, warnings)
+            contacts.extend(FrameContact(raw_frame, times[raw_frame], chain, seq, name, "vdw_contact", value, icode,
+                                         segment) for (chain, seq, icode, name, segment), value in best.items())
+        sample_offset += int(getattr(chunk, "n_frames", 0) or 0)
     return contacts, times, warnings
 def analyze_trajectory(topology_pdb: Path, trajectory_path: Path, *, output_contacts_csv: Path, output_summary_json: Path,
                        config: InteractionConfig | None = None, ligand_template_sdf: Path | None = None,
