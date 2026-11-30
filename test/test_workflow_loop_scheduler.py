@@ -14,7 +14,10 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 import app.services.workflow_loop_scheduler as loop_scheduler_module  # noqa: E402
-from app.common.exceptions import ValidationException  # noqa: E402
+from app.common.exceptions import (  # noqa: E402
+    QuotaExceededException,
+    ValidationException,
+)
 from app.models.workflows import WorkflowRun  # noqa: E402
 from app.services.run_preparation import PreparedRun  # noqa: E402
 from app.services.workflow_loop_scheduler import (  # noqa: E402
@@ -195,6 +198,83 @@ async def test_schedule_loop_node_submits_each_body_node_with_its_own_tool(
         "prep": {"task_id": "task-1", "status": "waiting_task"},
         "md": {"task_id": "task-2", "status": "waiting_task"},
     }
+
+
+@pytest.mark.asyncio
+async def test_schedule_loop_node_keeps_partial_batch_on_quota_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_load_tool(db, *, node):
+        return SimpleNamespace(id=f"tool-{node.get('id')}", slug=node.get("tool_slug"))
+
+    def fake_resolve(state, node, tool):
+        return "version-1", "1.0.0"
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id=resolved_version_id)
+
+    async def fake_prepare(
+        db, *, run, node_id, node, node_states, tool, current_user, params, tool_version
+    ):
+        return PreparedRun(
+            ready=True,
+            project_id="project-1",
+            params=dict(params),
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+            binding_decisions={},
+        )
+
+    async def fake_find_existing(db, *, run_id, node_id, attempt):
+        return None
+
+    submitted = []
+
+    async def fake_schedule(**kwargs):
+        if len(submitted) == 1:
+            raise QuotaExceededException("项目配额不足，无法提交任务")
+        submitted.append(kwargs["task_data"])
+        return SimpleNamespace(id="task-1")
+
+    monkeypatch.setattr(loop_scheduler_module, "load_available_workflow_tool", fake_load_tool)
+    monkeypatch.setattr(loop_scheduler_module, "resolve_tool_version", fake_resolve)
+    monkeypatch.setattr(loop_scheduler_module, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(loop_scheduler_module, "prepare_workflow_node_run", fake_prepare)
+    monkeypatch.setattr(
+        loop_scheduler_module, "find_existing_workflow_node_task", fake_find_existing
+    )
+
+    node_states = {"loop": {"status": "pending"}}
+    scheduled = await schedule_loop_node(
+        None,
+        current_user=SimpleNamespace(id="user-1"),
+        run=SimpleNamespace(
+            id="run-1",
+            name="run",
+            project_id="project-1",
+            workflow_definition_id="wf-1",
+        ),
+        node_id="loop",
+        node={
+            "id": "loop",
+            "kind": "loop",
+            "body": [
+                {"id": "prep", "tool_slug": "prep"},
+                {"id": "md", "tool_slug": "md"},
+            ],
+        },
+        node_states=node_states,
+        schedule_task_fn=fake_schedule,
+    )
+
+    assert scheduled is True
+    assert node_states["loop"]["status"] == "waiting_task"
+    assert node_states["loop"]["loop_body_states"]["prep"] == {
+        "task_id": "task-1",
+        "status": "waiting_task",
+    }
+    assert "md" not in node_states["loop"]["loop_body_states"]
 
 
 @pytest.mark.asyncio

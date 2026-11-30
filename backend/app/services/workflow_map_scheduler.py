@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.common.exceptions import ValidationException
+from app.common.exceptions import QuotaExceededException, ValidationException
 from app.common.time import utcnow_iso
 from app.models.tasks import Task, TaskStatus
 from app.models.users import User
@@ -195,26 +195,41 @@ async def schedule_map_node(
         if running_count >= max_parallelism:
             break
 
-        task = await schedule_task_fn(
-            db=db,
-            current_user=current_user,
-            task_data=TaskCreate(
-                name=f"Workflow {run.name} - {sub_node_id}",
-                project_id=run.project_id,
-                tool_id=tool.id,
-                tool_version_id=resolved_version_id,
-                params=node_params,
-                file_ids=list(input_file_ids),
-                input_bindings=task_input_bindings,
-                standard_input_uploads=standard_input_uploads,
-            ),
-        )
+        try:
+            task = await schedule_task_fn(
+                db=db,
+                current_user=current_user,
+                task_data=TaskCreate(
+                    name=f"Workflow {run.name} - {sub_node_id}",
+                    project_id=run.project_id,
+                    tool_id=tool.id,
+                    tool_version_id=resolved_version_id,
+                    params=node_params,
+                    file_ids=list(input_file_ids),
+                    input_bindings=task_input_bindings,
+                    standard_input_uploads=standard_input_uploads,
+                ),
+            )
+        except QuotaExceededException:
+            # Capacity rejection can arrive after an earlier item was already
+            # submitted.  Failing the node now would leave that live task out
+            # of ``sub_tasks``; a retry would submit the same item again.  Keep
+            # the batch tracked and let a later pass retry the remaining items.
+            # With no sub-task at all, the deterministic fail-the-node behavior
+            # still applies.
+            if scheduled or running_count > 0:
+                break
+            raise
 
         sub_tasks[sub_node_id] = {
             "task_id": task.id,
             "status": "waiting_task",
             "map_index": i,
         }
+        # Persist after every submission: an exception raised by a later item
+        # must not drop the tasks already queued by this pass.
+        state["sub_tasks"] = sub_tasks
+        node_states[node_id] = state
         running_count += 1
         scheduled = True
 

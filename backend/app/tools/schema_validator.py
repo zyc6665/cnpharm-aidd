@@ -193,6 +193,10 @@ def _assert_no_reference_cycle(
             raise ValueError(
                 f"{field_name} contains an unresolvable local reference: {ref!r}"
             ) from exc
+        if isinstance(target, bool):
+            # Draft-07 boolean schemas (``true``/``false``) are valid reference
+            # targets and validate without recursion.
+            return
         if not isinstance(target, dict):
             raise ValueError(
                 f"{field_name} local reference {ref!r} must point to a "

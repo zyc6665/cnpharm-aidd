@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.common.exceptions import QuotaExceededException
 from app.common.time import utcnow_iso
 from app.models.tasks import Task, TaskStatus
 from app.models.users import User
@@ -144,25 +145,34 @@ async def schedule_loop_node(
             scheduled = True
             continue
 
-        task = await schedule_task_fn(
-            db=db,
-            current_user=current_user,
-            task_data=TaskCreate(
-                name=f"Workflow {run.name} - {sub_node_id}",
-                project_id=run.project_id,
-                tool_id=plan_tool.id,
-                tool_version_id=resolved_version_id,
-                params=node_params,
-                file_ids=list(prepared.file_ids),
-                input_bindings=prepared.input_bindings,
-                standard_input_uploads=prepared.standard_input_uploads,
-            ),
-        )
+        try:
+            task = await schedule_task_fn(
+                db=db,
+                current_user=current_user,
+                task_data=TaskCreate(
+                    name=f"Workflow {run.name} - {sub_node_id}",
+                    project_id=run.project_id,
+                    tool_id=plan_tool.id,
+                    tool_version_id=resolved_version_id,
+                    params=node_params,
+                    file_ids=list(prepared.file_ids),
+                    input_bindings=prepared.input_bindings,
+                    standard_input_uploads=prepared.standard_input_uploads,
+                ),
+            )
+        except QuotaExceededException:
+            # As with map items: a mid-batch rejection must not discard the
+            # body tasks already submitted by this pass.
+            if scheduled or body_states:
+                break
+            raise
 
         body_states[body_node_id] = {
             "task_id": task.id,
             "status": "waiting_task",
         }
+        state["loop_body_states"] = body_states
+        node_states[node_id] = state
         scheduled = True
 
     state["loop_body_states"] = body_states

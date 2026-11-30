@@ -27,6 +27,9 @@ from app.services.workflow_cancellation import mark_workflow_run_canceled  # noq
 from app.services.workflow_reconciliation import (  # noqa: E402
     reconcile_waiting_workflow_runs,
 )
+from app.services.workflow_run_retry import (  # noqa: E402
+    prepare_workflow_node_retry,
+)
 from app.services.workflow_scheduler import start_ready_workflow_nodes  # noqa: E402
 from app.services.workflow_skip import mark_unreachable_nodes_skipped  # noqa: E402
 
@@ -291,6 +294,88 @@ async def test_active_pass_clears_stale_terminal_error(
     assert run.status == "waiting_task"
     assert run.finished_at is None
     assert run.error_message is None
+
+
+@pytest.mark.asyncio
+async def test_retry_schedules_downstream_and_keeps_inactive_branch_skipped(
+    db_session: AsyncSession,
+) -> None:
+    owner, run = await _create_run(
+        db_session,
+        status="failure",
+        node_states={
+            "prepare": {"status": "failure", "error_message": "prepare failed"},
+            "branch": {"status": "success", "active_branch": "false"},
+            "followup": {
+                "status": "skipped",
+                "skip_reason": "Upstream node prepare failed",
+            },
+            "optional": {
+                "status": "skipped",
+                "skip_reason": "Upstream node prepare failed",
+            },
+        },
+        execution_order=["prepare", "branch", "followup", "optional"],
+        nodes=[
+            {"id": "prepare", "kind": "tool", "tool_slug": "missing-tool"},
+            {
+                "id": "branch",
+                "kind": "condition",
+                "expression": {"op": "==", "left": "a", "right": "a"},
+            },
+            {
+                "id": "followup",
+                "kind": "condition",
+                "expression": {"op": "==", "left": "a", "right": "a"},
+            },
+            {"id": "optional", "kind": "tool", "tool_slug": "optional-tool"},
+        ],
+    )
+    run.definition = {
+        **run.definition,
+        "edges": [
+            {"source": "prepare", "target": "followup"},
+            {"source": "prepare", "target": "optional"},
+            {"source": "branch", "target": "optional", "branch": "true"},
+        ],
+    }
+    await db_session.commit()
+
+    prepare_workflow_node_retry(run, node_id="prepare")
+    # The retry itself restores the ordinary downstream, but a node behind the
+    # inactive branch must stay skipped instead of becoming unschedulable
+    # ``pending``.
+    assert run.node_states["followup"]["status"] == "pending"
+    assert run.node_states["optional"]["status"] == "skipped"
+    assert run.node_states["optional"]["skip_reason"] == "Branch 'true' not active"
+
+    # Simulate the retried task finishing successfully, then sync the run.
+    run.node_states = {
+        **run.node_states,
+        "prepare": {**run.node_states["prepare"], "status": "success"},
+    }
+    await db_session.commit()
+
+    scheduled = await start_ready_workflow_nodes(
+        db_session,
+        current_user=owner,
+        run=run,
+        schedule_task_fn=_noop_schedule,
+    )
+    assert scheduled == 1
+    assert run.node_states["followup"]["status"] == "success"
+    assert run.node_states["optional"]["status"] == "skipped"
+
+    await start_ready_workflow_nodes(
+        db_session,
+        current_user=owner,
+        run=run,
+        schedule_task_fn=_noop_schedule,
+    )
+    # Without keeping the inactive-branch node skipped, the run would wait
+    # forever for a ``pending`` node that scheduling can never accept.
+    assert run.status == "success"
+    assert run.finished_at is not None
 
 
 @pytest.mark.asyncio

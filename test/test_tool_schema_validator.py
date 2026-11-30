@@ -105,6 +105,35 @@ def test_definition_decodes_encoded_slash_before_pointer_split() -> None:
     )
 
 
+def test_definition_accepts_boolean_subschema_reference() -> None:
+    # Draft-07 allows ``true``/``false`` as schemas; a ``$ref`` to one must not
+    # be rejected as "not a schema object".
+    schema = {
+        "type": "object",
+        "properties": {"anything": {"$ref": "#/definitions/anything"}},
+        "definitions": {"anything": True},
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+    ToolSchemaValidator.validate_input_params(
+        {"anything": {"nested": [1, 2]}}, schema, raise_exception=True
+    )
+
+
+def test_definition_accepts_false_subschema_reference_and_rejects_all() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"nothing": {"$ref": "#/definitions/nothing"}},
+        "definitions": {"nothing": False},
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+    with pytest.raises(SchemaValidationError):
+        ToolSchemaValidator.validate_input_params(
+            {"nothing": 1}, schema, raise_exception=True
+        )
+
+
 def test_definition_resolves_slash_named_definition_via_rfc6901_escape() -> None:
     schema = {
         "type": "object",

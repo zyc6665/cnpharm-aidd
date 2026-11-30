@@ -6,7 +6,12 @@ from app.common.exceptions import NotFoundException, ValidationException
 from app.models.workflows import WorkflowRun
 from app.services.workflow_dependencies import workflow_downstream_dependencies
 from app.services.workflow_node_states import initial_node_states
-from app.services.workflow_validation import nodes_by_id
+from app.services.workflow_validation import (
+    is_condition_node,
+    nodes_by_id,
+    workflow_dependency_map,
+    workflow_edges,
+)
 
 
 def prepare_workflow_node_retry(run: WorkflowRun, *, node_id: str) -> None:
@@ -41,18 +46,61 @@ def prepare_workflow_node_retry(run: WorkflowRun, *, node_id: str) -> None:
     node_states[node_id] = retry_state
 
     # Descendants skipped only because this node failed can run again once the
-    # retry succeeds.  Leave nodes skipped by an inactive condition branch
-    # alone—their reason is different and they remain unreachable.
+    # retry succeeds.  Nodes that are unreachable for another permanent reason
+    # must stay skipped: a node behind a condition branch that already selected
+    # the other side would otherwise be restored to ``pending`` forever
+    # (scheduling rejects its inactive branch edge and nothing ever skips it
+    # again).  The same applies to descendants that depend on such a node.
     retry_reason = f"Upstream node {node_id} failed"
-    for descendant_id in _downstream_node_ids(definition, node_id):
-        descendant_state = node_states.get(descendant_id) or {}
-        if (
-            descendant_state.get("status") == "skipped"
-            and descendant_state.get("skip_reason") == retry_reason
-        ):
-            node_states[descendant_id] = dict(
-                initial_states.get(descendant_id) or {"status": "pending"}
+    candidates = [
+        descendant_id
+        for descendant_id in _downstream_node_ids(definition, node_id)
+        if (node_states.get(descendant_id) or {}).get("status") == "skipped"
+        and (node_states.get(descendant_id) or {}).get("skip_reason") == retry_reason
+    ]
+    # Skips rooted in an upstream failure carry ``Upstream node <id> failed``
+    # and become restorable when that node is retried; only skips with another
+    # reason (an inactive condition branch, for example) are permanent.
+    permanently_skipped = {
+        candidate_id
+        for candidate_id, state in node_states.items()
+        if (state or {}).get("status") == "skipped"
+        and not str((state or {}).get("skip_reason") or "").startswith(
+            "Upstream node "
+        )
+    }
+    blocked = {
+        candidate_id
+        for candidate_id in candidates
+        if _inactive_branch_reason(definition, node_states, candidate_id) is not None
+    }
+    dependencies = workflow_dependency_map(definition)
+    changed = True
+    while changed:
+        changed = False
+        for candidate_id in candidates:
+            if candidate_id in blocked:
+                continue
+            if any(
+                dependency_id in blocked or dependency_id in permanently_skipped
+                for dependency_id in dependencies.get(candidate_id, set())
+            ):
+                blocked.add(candidate_id)
+                changed = True
+
+    for descendant_id in candidates:
+        descendant_state = dict(node_states.get(descendant_id) or {})
+        if descendant_id in blocked:
+            inactive_reason = _inactive_branch_reason(
+                definition, node_states, descendant_id
             )
+            if inactive_reason is not None:
+                descendant_state.update({"skip_reason": inactive_reason})
+                node_states[descendant_id] = descendant_state
+            continue
+        node_states[descendant_id] = dict(
+            initial_states.get(descendant_id) or {"status": "pending"}
+        )
 
     artifact_lineage = dict(run.artifact_lineage or {})
     artifact_lineage.pop(node_id, None)
@@ -69,6 +117,33 @@ def _next_attempt(current_state: dict) -> int:
         return max(1, int(current_state.get("workflow_node_attempt") or 1)) + 1
     except (TypeError, ValueError):
         return 2
+
+
+def _inactive_branch_reason(
+    definition: dict, node_states: dict, node_id: str
+) -> str | None:
+    """Return the branch skip reason when ``node_id`` is behind a dead branch.
+
+    A condition node that already succeeded keeps ``active_branch`` in its
+    state.  Every target of the other branch is permanently unreachable, even
+    when an unrelated upstream failure previously wrote a retryable skip reason
+    onto it.
+    """
+    indexed_nodes = nodes_by_id(definition)
+    for edge in workflow_edges(definition):
+        if str(edge.get("target") or "") != node_id:
+            continue
+        branch = edge.get("branch")
+        source_id = str(edge.get("source") or "")
+        if not branch or not is_condition_node(indexed_nodes.get(source_id)):
+            continue
+        source_state = node_states.get(source_id) or {}
+        if source_state.get("status") != "success":
+            continue
+        active_branch = source_state.get("active_branch")
+        if active_branch and branch != active_branch:
+            return f"Branch '{branch}' not active"
+    return None
 
 
 def _downstream_node_ids(definition: dict, node_id: str) -> list[str]:
