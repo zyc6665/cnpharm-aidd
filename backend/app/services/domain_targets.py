@@ -26,7 +26,7 @@ from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.common.exceptions import ConflictException, NotFoundException, ValidationException
+from app.common.exceptions import ConflictException, NotFoundException
 from app.common.task_status import task_status_to_api
 from app.common.time import isoformat_utc
 from app.files.file_records import is_file_usable, user_can_access_file
@@ -636,11 +636,10 @@ async def submit_pocket_prediction(
         requested_slug=data.model_ref.name if data.model_ref else None,
     )
     params: dict[str, Any] = dict(data.params)
-    if "top_k" in params:
-        try:
-            params["top_k"] = int(params["top_k"])
-        except (TypeError, ValueError) as exc:
-            raise ValidationException("top_k 必须是整数") from exc
+    # LVpocket's parameters_schema does not declare ``top_k`` and its runner
+    # never reads it.  Older clients still send it; drop it here rather than
+    # letting ``additionalProperties: false`` reject the whole request.
+    params.pop("top_k", None)
     task_input = await structure_task_input(db, tool=tool, file_id=str(source.id))
     return await create_and_schedule_tool_task(
         db=db,

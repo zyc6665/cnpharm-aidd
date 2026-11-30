@@ -816,7 +816,9 @@ async def test_prepare_run_ignores_platform_params_and_null_optional_values(
 
     assert prepared.ready is True
     assert prepared.params["nsteps"] == 2500
-    assert prepared.params["device"] is None
+    # An optional field cleared to null is absent from the executed params; the
+    # runner must apply its own default instead of receiving an explicit null.
+    assert "device" not in prepared.params
 
 
 def _defaulted_ssh_config() -> dict:
@@ -968,6 +970,123 @@ async def test_prepare_run_enforces_empty_parameters_schema(
         )
 
     assert exc_info.value.detail["schema_path"] == "additionalProperties"
+
+
+def _nested_manifest_config(schema: dict) -> dict:
+    return {
+        "type": "ssh_job",
+        "tool_package": {
+            "manifest": {
+                "api_version": "aidd.platform/tool-package",
+                "kind": "ToolPackage",
+                "metadata": {
+                    "slug": "nested-manifest-ssh",
+                    "name": "Nested Manifest SSH",
+                    "version": "1.0.0",
+                },
+                "artifacts": {"inputs": [], "outputs": []},
+                "parameters_schema": schema,
+                "runtime": {},
+                "variants": [],
+            }
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_enforces_schema_nested_in_tool_package_manifest(
+    db_session: AsyncSession,
+) -> None:
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="nested-manifest-ssh",
+        config=_nested_manifest_config(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "nsteps": {"type": "integer", "minimum": 1, "maximum": 1000},
+                },
+            }
+        ),
+    )
+
+    with pytest.raises(ValidationException, match="参数校验失败") as exc_info:
+        await _prepare_params(
+            db_session,
+            owner=owner,
+            tool=tool,
+            version=version,
+            params={"nsteps": 5000},
+        )
+
+    assert exc_info.value.detail["field"] == "nsteps"
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_validates_schema_declared_platform_named_parameter(
+    db_session: AsyncSession,
+) -> None:
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="declared-platform-key-ssh",
+        config={
+            "type": "ssh_job",
+            "parameters_schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "workflow_node_type": {"type": "integer"},
+                },
+            },
+        },
+    )
+
+    with pytest.raises(ValidationException, match="参数校验失败") as exc_info:
+        await _prepare_params(
+            db_session,
+            owner=owner,
+            tool=tool,
+            version=version,
+            params={"workflow_node_type": "tool"},
+        )
+
+    assert exc_info.value.detail["field"] == "workflow_node_type"
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_keeps_schema_declared_platform_named_parameter(
+    db_session: AsyncSession,
+) -> None:
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="declared-platform-key-kept-ssh",
+        config={
+            "type": "ssh_job",
+            "parameters_schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"map_item": {"type": "string"}},
+            },
+        },
+    )
+
+    prepared = await _prepare_params(
+        db_session,
+        owner=owner,
+        tool=tool,
+        version=version,
+        params={"map_item": "ligand-a"},
+    )
+
+    assert prepared.ready is True
+    assert prepared.params["map_item"] == "ligand-a"
 
 
 @pytest.mark.asyncio

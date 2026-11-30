@@ -34,6 +34,7 @@ from app.services.workflow_run_input_sources import (
     WorkflowInputSources,
     resolve_workflow_input_sources,
 )
+from app.tool_packages.config_resolver import tool_package_manifest_data
 from app.tools.schema_validator import SchemaValidationError, ToolSchemaValidator
 
 
@@ -209,10 +210,11 @@ def _parameters_schema(tool_version: Any) -> dict[str, Any] | None:
     if tool_version is None:
         return None
     config = tool_version_config(tool_version)
-    candidates: list[Any] = [config.get("parameters_schema")]
-    manifest = config.get("tool_package_manifest")
-    if isinstance(manifest, dict):
-        candidates.append(manifest.get("parameters_schema"))
+    manifest = tool_package_manifest_data(config) or {}
+    candidates: list[Any] = [
+        config.get("parameters_schema"),
+        manifest.get("parameters_schema"),
+    ]
     fallback: dict[str, Any] | None = None
     for schema in candidates:
         if not isinstance(schema, dict):
@@ -226,10 +228,30 @@ def _parameters_schema(tool_version: Any) -> dict[str, Any] | None:
     return fallback
 
 
+def _platform_parameter_keys(
+    schema: dict[str, Any],
+    params: dict[str, Any],
+) -> set[str]:
+    """Return platform-injected keys that are not part of this tool's contract.
+
+    A schema that explicitly declares a key owns it: the user value must be
+    validated like any other parameter, even if its name collides with a
+    platform-injected routing/loop/map key.
+    """
+    properties = schema.get("properties")
+    declared = properties if isinstance(properties, dict) else {}
+    return {
+        key
+        for key in params
+        if key in _PLATFORM_INJECTED_PARAM_KEYS and key not in declared
+    }
+
+
 def _normalized_parameters(schema: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     """Build the instance validated against ``schema``.
 
-    - Platform-injected routing/loop/map keys are never user parameters.
+    - Platform-injected routing/loop/map keys are never user parameters unless
+      the schema declares them.
     - ``null`` is dropped only for declared optional properties: optional form
       fields submit null when cleared, but a required null must still fail and
       an unknown null key must still trip ``additionalProperties``.
@@ -240,9 +262,10 @@ def _normalized_parameters(schema: dict[str, Any], params: dict[str, Any]) -> di
     properties = properties if isinstance(properties, dict) else {}
     required = schema.get("required")
     required_names = set(required) if isinstance(required, list) else set()
+    platform_keys = _platform_parameter_keys(schema, params)
     instance: dict[str, Any] = {}
     for key, value in params.items():
-        if key in _PLATFORM_INJECTED_PARAM_KEYS:
+        if key in platform_keys:
             continue
         if value is None and key in properties and key not in required_names:
             continue
@@ -269,11 +292,15 @@ def _validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> No
             f"参数校验失败：{exc.field or 'params'} {exc.message}",
             detail=detail,
         ) from exc
-    # Persist the same defaults that were validated, so the runner receives the
-    # values the schema promises instead of depending on its own fallbacks.
-    for key, value in instance.items():
-        if key not in params:
-            params[key] = value
+    # Persist exactly the instance that was validated: defaults are applied,
+    # and optional-null values the schema accepted as absent are removed
+    # instead of reaching the runner as explicit ``null``.
+    platform_params = {
+        key: params[key] for key in _platform_parameter_keys(schema, params)
+    }
+    params.clear()
+    params.update(platform_params)
+    params.update(instance)
 
 
 async def _include_legacy_input_files(

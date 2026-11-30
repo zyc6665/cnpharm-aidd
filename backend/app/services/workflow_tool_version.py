@@ -56,20 +56,34 @@ async def load_resolved_tool_version(
     projection must use that same snapshot instead of the tool's live
     ``current_version``, or an old run can be checked against a newer contract.
     """
+    tool_id = getattr(tool, "id", None)
     current_version = getattr(tool, "current_version", None)
     current_version_id = getattr(tool, "current_version_id", None) or getattr(
         current_version, "id", None
     )
-    if not resolved_version_id or str(resolved_version_id) == str(current_version_id or ""):
+    if not resolved_version_id:
         return current_version
-    result = await db.execute(
-        select(ToolVersion).where(ToolVersion.id == str(resolved_version_id))
-    )
+    if (
+        current_version is not None
+        and str(resolved_version_id) == str(current_version_id or "")
+        and (
+            tool_id is None
+            or str(getattr(current_version, "tool_id", tool_id)) == str(tool_id)
+        )
+    ):
+        return current_version
+    statement = select(ToolVersion).where(ToolVersion.id == str(resolved_version_id))
+    if tool_id is not None:
+        # A snapshot id is only meaningful for the tool that recorded it.  A
+        # run pointing at another tool's version must not silently execute
+        # under that tool's contract.
+        statement = statement.where(ToolVersion.tool_id == str(tool_id))
+    result = await db.execute(statement)
     version = result.scalar_one_or_none()
     if version is None:
         # Falling back to the live version here would validate an old run
         # against a contract it was never pinned to.
         raise ValidationException(
-            f"工具版本 {resolved_version_id} 不存在，无法校验运行参数"
+            f"工具版本 {resolved_version_id} 不存在或不属于当前工具，无法校验运行参数"
         )
     return version
