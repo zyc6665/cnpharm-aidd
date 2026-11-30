@@ -54,14 +54,14 @@ def test_seeded_configs_pin_the_rebuilt_digests() -> None:
 def test_seeded_versions_match_the_migration_changelog() -> None:
     mmpbsa_mod = _load_migration_module("20261110_01_gromacs_image_refresh.py")
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
-    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
+    long_run_mod = _load_migration_module("20261130_02_gromacs_md_long_run_limits.py")
     specs = _spec_by_slug()
 
     assert specs["gmx-mmpbsa"].version == mmpbsa_mod.NEW_VERSION
     assert specs["gmx-mmpbsa"].changelog == mmpbsa_mod.NEW_CHANGELOG
     assert specs["gromacs-md"].version == gromacs_mod.NEW_VERSION
     assert specs["gromacs-md"].changelog == gromacs_mod.NEW_CHANGELOG
-    # 种数据在 1.1.0 schema 之上折叠了 20261130_01（200 ns 上限 + output_interval）。
+    # 种数据在 1.1.0 schema 之上折叠了 20261130_02（200 ns 上限 + output_interval）。
     expected_schema = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
     assert long_run_mod.patch_gromacs_long_run_schema(expected_schema, forward=True)
     manifest = specs["gromacs-md"].config["tool_package_manifest"]
@@ -81,7 +81,7 @@ def test_seeded_gromacs_md_supports_200ns_runs() -> None:
 
 def test_long_run_migration_patch_round_trips() -> None:
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
-    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
+    long_run_mod = _load_migration_module("20261130_02_gromacs_md_long_run_limits.py")
     schema = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
 
     assert long_run_mod.patch_gromacs_long_run_schema(schema, forward=True)
@@ -128,7 +128,7 @@ def _config_json(schema: dict) -> str:
 def test_long_run_downgrade_reverts_every_upgraded_version() -> None:
     """升级后若又发布了新版本，回滚仍要还原真正被升级过的旧版本。"""
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
-    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
+    long_run_mod = _load_migration_module("20261130_02_gromacs_md_long_run_limits.py")
     upgraded = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
     assert long_run_mod.patch_gromacs_long_run_schema(upgraded, forward=True)
     custom = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
@@ -156,7 +156,7 @@ def test_long_run_downgrade_reverts_every_upgraded_version() -> None:
 
 def test_long_run_downgrade_leaves_custom_values_untouched() -> None:
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
-    long_run_mod = _load_migration_module("20261130_01_gromacs_md_long_run_limits.py")
+    long_run_mod = _load_migration_module("20261130_02_gromacs_md_long_run_limits.py")
     custom = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
     custom["properties"]["nsteps"]["maximum"] = 12345
     custom["properties"]["nsteps"]["description"] = "custom limit"

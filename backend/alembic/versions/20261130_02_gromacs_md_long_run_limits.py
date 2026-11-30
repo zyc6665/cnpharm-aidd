@@ -1,7 +1,7 @@
 """Raise GROMACS MD step limit to 200 ns and add a trajectory output interval.
 
-Revision ID: 20261130_01
-Revises: 20261127_02
+Revision ID: 20261130_02
+Revises: 20261130_01
 Create Date: 2026-11-30
 
 ``gromacs-md`` 的 ``nsteps.maximum`` 自 1.1.0 起一直是 500000（2 fs 下仅 1 ns），
@@ -23,8 +23,8 @@ import json
 import sqlalchemy as sa
 from alembic import op
 
-revision = "20261130_01"
-down_revision = "20261127_02"
+revision = "20261130_02"
+down_revision = "20261130_01"
 branch_labels = None
 depends_on = None
 
