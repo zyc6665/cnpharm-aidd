@@ -10,8 +10,9 @@ Create Date: 2026-12-01
 ``fragment`` 并原样传给 ``--ligand``，但工具契约的 ``generation_mode`` 枚举里
 没有 ``linking``，前端无法把“片段连接”作为一个正式模式暴露出来。
 
-本迁移只给契约枚举补 ``linking``，同时推进补丁版本；不换镜像 digest，
-也不需要重建 LDDM 镜像。LDDM 不在 ``platform_tool_seeding.py`` 的必备清单里，
+本迁移给契约枚举补 ``linking``、同步 ``generation_mode`` 的说明文案，并推进
+补丁版本。适配器同时增加“恰好两个不连通片段”的后端校验，因此镜像已重建并把
+digest 一并固定到本迁移。LDDM 不在 ``platform_tool_seeding.py`` 的必备清单里，
 新环境仍通过 ToolPackage v2 导入 ``example/lddm/tool-package/tool.yaml``
 （该文件已同步到 1.0.2）；本迁移负责把已存在的库原地升级。
 """
@@ -35,9 +36,17 @@ NEW_VERSION = "1.0.2-k8s-gpu"
 PREV_CHANGELOG = "Registered from Tool Package lddm-pocket-ligand-generation@1.0.1"
 NEW_CHANGELOG = (
     "新增 linking 生成模式：同一条 SDF 记录内两个不连通片段之间生成连接子；"
-    "适配器沿用 design --ligand 路径，镜像无需重建"
+    "适配器增加片段数校验并记录 requested/execution mode，镜像升级到 linking 版本"
 )
 LINKING = "linking"
+OLD_DIGEST = "sha256:6fc5496e4e27b424f1042be19a6166a14739ae0434845bee21466d2031b889b6"
+NEW_DIGEST = "sha256:0ae09214d11704dd097ced85e0269484420032cb8fc0ed42ac45b0ba8d8bdb16"
+PREV_DESCRIPTION = "denovo：从头分子生成；fragment：固定片段生长/连接；dock：口袋内全配体或局部对接。"
+NEW_DESCRIPTION = (
+    "denovo：从头分子生成；fragment：固定一个或多个片段生长；"
+    "linking：同一条 SDF 记录内恰好两个不连通片段，模型在两者之间生成连接子；"
+    "dock：口袋内全配体或局部对接。"
+)
 
 
 def _has_tables(bind) -> bool:
@@ -67,17 +76,58 @@ def _patch_schema(schema: object, *, forward: bool) -> bool:
     enum = mode.get("enum")
     if not isinstance(enum, list):
         return False
+    changed = False
     if forward:
+        if LINKING not in enum:
+            # 放在 fragment 之后、dock 之前，保持“生长 → 连接 → 对接”的阅读顺序。
+            insert_at = enum.index("fragment") + 1 if "fragment" in enum else len(enum)
+            enum.insert(insert_at, LINKING)
+            changed = True
+        expected = NEW_DESCRIPTION
+    else:
         if LINKING in enum:
-            return False
-        # 放在 fragment 之后、dock 之前，保持“生长 → 连接 → 对接”的阅读顺序。
-        insert_at = enum.index("fragment") + 1 if "fragment" in enum else len(enum)
-        enum.insert(insert_at, LINKING)
-        return True
-    if LINKING not in enum:
-        return False
-    enum.remove(LINKING)
-    return True
+            enum.remove(LINKING)
+            changed = True
+        expected = PREV_DESCRIPTION
+    if mode.get("description") != expected:
+        mode["description"] = expected
+        changed = True
+    return changed
+
+
+def _replace_digest(config: dict, source: str, target: str) -> bool:
+    """只改镜像引用字段，避免误改描述/说明里的旧 digest 文本。"""
+    changed = False
+
+    def swap(value):
+        nonlocal changed
+        if isinstance(value, str) and source in value:
+            changed = True
+            return value.replace(source, target)
+        return value
+
+    runtime = config.get("runtime")
+    if isinstance(runtime, dict) and "image" in runtime:
+        runtime["image"] = swap(runtime["image"])
+
+    manifest = config.get("tool_package_manifest")
+    if isinstance(manifest, dict):
+        runtime = manifest.get("runtime")
+        if isinstance(runtime, dict):
+            artifacts = runtime.get("artifacts")
+            if isinstance(artifacts, dict):
+                for slot in ("primary", "fallback"):
+                    entry = artifacts.get(slot)
+                    if isinstance(entry, dict):
+                        for key in ("image", "image_digest"):
+                            if key in entry:
+                                entry[key] = swap(entry[key])
+        variants = manifest.get("variants")
+        if isinstance(variants, list):
+            for variant in variants:
+                if isinstance(variant, dict) and "image" in variant:
+                    variant["image"] = swap(variant["image"])
+    return changed
 
 
 def _rewrite(bind, *, forward: bool) -> None:
@@ -101,6 +151,8 @@ def _rewrite(bind, *, forward: bool) -> None:
     manifest = config.get("tool_package_manifest")
     if isinstance(manifest, dict):
         changed = _patch_schema(manifest.get("parameters_schema"), forward=forward) or changed
+    source, target = (OLD_DIGEST, NEW_DIGEST) if forward else (NEW_DIGEST, OLD_DIGEST)
+    changed = _replace_digest(config, source, target) or changed
     if not changed:
         return
 

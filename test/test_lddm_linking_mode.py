@@ -1,9 +1,9 @@
 """LDDM ``linking`` 契约迁移的守护测试。
 
 不依赖真实数据库：用 SQLite 造出 ``tools`` / ``tool_versions`` 两行，验证
-upgrade 只给 ``generation_mode.enum`` 补 ``linking``（就地改版本与 changelog），
-downgrade 再对称移除。LDDM 不在启动必备清单里，因此还要验证“库里没有该工具”
-时迁移是干净的空操作。
+upgrade 给 ``generation_mode.enum`` 补 ``linking``、同步说明文案、替换镜像
+digest（就地改版本与 changelog），downgrade 再对称恢复。LDDM 不在启动必备
+清单里，因此还要验证“库里没有该工具”时迁移是干净的空操作。
 """
 
 from __future__ import annotations
@@ -37,6 +37,10 @@ def _base_schema() -> dict:
                 "type": "string",
                 "enum": ["denovo", "fragment", "dock"],
                 "default": "denovo",
+                "description": (
+                    "denovo：从头分子生成；fragment：固定片段生长/连接；"
+                    "dock：口袋内全配体或局部对接。"
+                ),
             },
             "n_samples": {"type": "integer", "default": 10},
         },
@@ -57,9 +61,19 @@ def _create_tables(conn) -> None:
 
 
 def _insert_tool(conn, module, schema: dict) -> None:
+    old_image = f"registry.local/aidd/compute-lddm@{module.OLD_DIGEST}"
     config = {
         "parameters_schema": schema,
-        "tool_package_manifest": {"parameters_schema": json.loads(json.dumps(schema))},
+        "runtime": {"image": old_image},
+        "tool_package_manifest": {
+            "parameters_schema": json.loads(json.dumps(schema)),
+            "runtime": {
+                "artifacts": {
+                    "primary": {"image": old_image, "image_digest": module.OLD_DIGEST},
+                }
+            },
+            "variants": [{"name": "nvidia-cuda", "image": old_image}],
+        },
     }
     conn.execute(
         sa.text("INSERT INTO tools (id, slug, current_version_id) VALUES ('t1', :slug, 'v1')"),
@@ -77,6 +91,14 @@ def _insert_tool(conn, module, schema: dict) -> None:
             "now": datetime.now(timezone.utc).replace(tzinfo=None),
         },
     )
+
+
+def _assert_digest(config: dict, module, digest: str) -> None:
+    assert config["runtime"]["image"].endswith(digest)
+    primary = config["tool_package_manifest"]["runtime"]["artifacts"]["primary"]
+    assert primary["image"].endswith(digest)
+    assert primary["image_digest"] == digest
+    assert config["tool_package_manifest"]["variants"][0]["image"].endswith(digest)
 
 
 def _run(module, conn, action: str) -> None:
@@ -104,14 +126,12 @@ def test_lddm_linking_migration_round_trip(tmp_path) -> None:
             config["parameters_schema"],
             config["tool_package_manifest"]["parameters_schema"],
         ):
-            assert schema["properties"]["generation_mode"]["enum"] == [
-                "denovo",
-                "fragment",
-                "linking",
-                "dock",
-            ]
+            mode = schema["properties"]["generation_mode"]
+            assert mode["enum"] == ["denovo", "fragment", "linking", "dock"]
+            assert mode["description"] == module.NEW_DESCRIPTION
         assert row[0] == module.NEW_VERSION
         assert row[1] == module.NEW_CHANGELOG
+        _assert_digest(config, module, module.NEW_DIGEST)
 
         _run(module, conn, "downgrade")
         row = conn.execute(
@@ -122,13 +142,12 @@ def test_lddm_linking_migration_round_trip(tmp_path) -> None:
             config["parameters_schema"],
             config["tool_package_manifest"]["parameters_schema"],
         ):
-            assert schema["properties"]["generation_mode"]["enum"] == [
-                "denovo",
-                "fragment",
-                "dock",
-            ]
+            mode = schema["properties"]["generation_mode"]
+            assert mode["enum"] == ["denovo", "fragment", "dock"]
+            assert mode["description"] == module.PREV_DESCRIPTION
         assert row[0] == module.PREV_VERSION
         assert row[1] == module.PREV_CHANGELOG
+        _assert_digest(config, module, module.OLD_DIGEST)
     engine.dispose()
 
 

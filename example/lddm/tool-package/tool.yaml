@@ -57,10 +57,7 @@ parameters_schema:
         - dock
       default: denovo
       title: 生成模式
-      description: >-
-        denovo：从头分子生成；fragment：固定单个片段向外生长；
-        linking：在同一条 SDF 记录里放两个不连通片段，模型在两者之间生成连接子；
-        dock：口袋内全配体或局部对接。
+      description: denovo：从头分子生成；fragment：固定一个或多个片段生长；linking：同一条 SDF 记录内恰好两个不连通片段，模型在两者之间生成连接子；dock：口袋内全配体或局部对接。
     device:
       type: string
       enum:
