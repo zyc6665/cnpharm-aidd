@@ -6,7 +6,7 @@ import json
 import math
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 CONTACTS_CSV_COLUMNS = ("residue_chain", "residue_seq", "residue_icode", "residue_name", "interaction_type",
@@ -29,6 +29,25 @@ _PROLIF_BY_LOWER = {name.lower(): kind for name, kind in PROLIF_TO_CANONICAL_TYP
 # ProLIF writes "ALA42.A"; an empty chain drops the dot ("ALA42"). Insertion codes stay attached when present.
 _RESIDUE_ID = re.compile(
     r"^(?P<name>[A-Za-z0-9]{1,5}?)(?P<seq>-?\d+)(?P<icode>[A-Za-z]?)(?:\.(?P<chain>[A-Za-z0-9_]*))?$")
+# 长时程轨迹（200 ns 可到 20 万帧）不能整段载入内存或逐帧跑指纹；
+# 用户 stride 只作为下限，超过该采样数时自动抬高 stride 并写入 warnings。
+MAX_INTERACTION_SAMPLES = 500
+
+
+def _bounded_stride(stride: int, source_total_frames: int | None, warnings: list[str]) -> int:
+    stride = max(1, int(stride))
+    if not source_total_frames or source_total_frames <= 0:
+        return stride
+    if math.ceil(source_total_frames / stride) <= MAX_INTERACTION_SAMPLES:
+        return stride
+    effective = math.ceil(source_total_frames / MAX_INTERACTION_SAMPLES)
+    warnings.append(
+        f"trajectory has {source_total_frames} frames; interaction stride raised from "
+        f"{stride} to {effective} to keep at most {MAX_INTERACTION_SAMPLES} sampled frames"
+    )
+    return effective
+
+
 @dataclass(frozen=True)
 class InteractionConfig:
     mode: str = "auto"
@@ -737,14 +756,18 @@ def _extract_with_mdtraj_fallback(topology_pdb, trajectory_path, config, ligand_
     return contacts, times, warnings
 def analyze_trajectory(topology_pdb: Path, trajectory_path: Path, *, output_contacts_csv: Path, output_summary_json: Path,
                        config: InteractionConfig | None = None, ligand_template_sdf: Path | None = None,
-                       frame_extractor: Callable[..., Any] | None = None) -> dict[str, Any]:
+                       frame_extractor: Callable[..., Any] | None = None,
+                       source_total_frames: int | None = None) -> dict[str, Any]:
     config = config or InteractionConfig()
     topology, trajectory = Path(topology_pdb), Path(trajectory_path)
     if not topology.is_file():
         raise FileNotFoundError(f"topology not found: {topology}")
     if not trajectory.is_file():
         raise FileNotFoundError(f"trajectory not found: {trajectory}")
-    stride, warnings = max(1, int(config.stride)), []
+    warnings: list[str] = []
+    stride = _bounded_stride(config.stride, source_total_frames, warnings)
+    if stride != config.stride:
+        config = replace(config, stride=stride)
     mode = (config.mode if config.mode in ("protein_ligand", "protein_interface")
             else _detect_mode(topology, config.ligand_resname))
     cutoffs = {"hbond": config.hbond_cutoff_nm, "hydrophobic": config.hydrophobic_cutoff_nm,
