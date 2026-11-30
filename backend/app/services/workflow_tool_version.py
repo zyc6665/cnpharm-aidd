@@ -10,6 +10,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.exceptions import ValidationException
+from app.models.tools import ToolVersion
+
 
 def resolve_tool_version(
     state: dict[str, Any] | None,
@@ -36,3 +42,34 @@ def resolve_tool_version(
         getattr(tool, "current_version_id", None),
         getattr(current_version, "version", None),
     )
+
+
+async def load_resolved_tool_version(
+    db: AsyncSession,
+    *,
+    tool: Any,
+    resolved_version_id: Any,
+) -> Any | None:
+    """Load the exact ``ToolVersion`` a workflow node will execute with.
+
+    ``resolve_tool_version`` prefers the run snapshot; validation and input
+    projection must use that same snapshot instead of the tool's live
+    ``current_version``, or an old run can be checked against a newer contract.
+    """
+    current_version = getattr(tool, "current_version", None)
+    current_version_id = getattr(tool, "current_version_id", None) or getattr(
+        current_version, "id", None
+    )
+    if not resolved_version_id or str(resolved_version_id) == str(current_version_id or ""):
+        return current_version
+    result = await db.execute(
+        select(ToolVersion).where(ToolVersion.id == str(resolved_version_id))
+    )
+    version = result.scalar_one_or_none()
+    if version is None:
+        # Falling back to the live version here would validate an old run
+        # against a contract it was never pinned to.
+        raise ValidationException(
+            f"工具版本 {resolved_version_id} 不存在，无法校验运行参数"
+        )
+    return version
