@@ -14,13 +14,21 @@ class FakeStorage:
         self.objects = objects
         self.uploads: list[tuple[str, bytes, str | None]] = []
 
-    async def download(self, path: str) -> bytes:
-        return self.objects[path]
+    def open_stream(self, path: str, chunk_size: int = 1024 * 1024):
+        data = self.objects[path]
 
-    async def upload(self, content: bytes, path: str, content_type: str | None = None):
+        async def _iter():
+            for start in range(0, len(data), chunk_size):
+                yield data[start:start + chunk_size]
+
+        return _iter()
+
+    async def upload_stream(self, file_stream, path: str, size: int, content_type=None):
+        content = file_stream.read()
+        assert len(content) == size
         self.uploads.append((path, content, content_type))
         self.objects[path] = content
-        return SimpleNamespace(path=path, size=len(content))
+        return SimpleNamespace(path=path, size=size)
 
 
 class FakeResult:

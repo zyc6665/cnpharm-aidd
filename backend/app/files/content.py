@@ -50,8 +50,20 @@ async def ensure_local_file(file_record: Any, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     if _storage_backend_name(file_record) == "minio":
-        content = await read_file_bytes(file_record)
-        await asyncio.to_thread(destination.write_bytes, content)
+        # 大轨迹可达数十 GB：按块落盘再原子改名，峰值内存 = 1 个 chunk。
+        # 旧实现 read_file_bytes() 会把整个对象读进内存，标准产物输入一多就 OOM。
+        storage_path = _require_storage_path(file_record)
+        storage = get_storage_backend("minio")
+        part = destination.with_name(destination.name + ".part")
+        try:
+            with part.open("wb") as handle:
+                async for chunk in storage.open_stream(storage_path):
+                    if chunk:
+                        handle.write(chunk)
+            await asyncio.to_thread(part.replace, destination)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
         return destination
 
     source = file_storage_path(file_record)

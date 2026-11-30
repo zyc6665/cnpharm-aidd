@@ -43,6 +43,14 @@ async def test_minio_file_content_is_downloaded_before_local_execution(
             assert path == "inputs/files/file-remote/source.pdb"
             return b"ATOM\n"
 
+        def open_stream(self, path: str, chunk_size: int = 1024 * 1024):
+            assert path == "inputs/files/file-remote/source.pdb"
+
+            async def _iter():
+                yield b"ATOM\n"
+
+            return _iter()
+
     monkeypatch.setattr(
         "app.files.content.get_storage_backend",
         lambda backend: FakeStorage(),
