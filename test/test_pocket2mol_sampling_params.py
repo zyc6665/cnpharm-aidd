@@ -54,6 +54,7 @@ def test_seeded_pocket2mol_schema_exposes_sampling_params() -> None:
         assert props["seed"]["default"] == 2020
 
     assert specs[module.SLUG].version == module.NEW_VERSION
+    assert specs[module.SLUG].changelog == module.NEW_CHANGELOG
 
 
 def test_pocket2mol_sampling_params_migration_round_trip(tmp_path) -> None:
