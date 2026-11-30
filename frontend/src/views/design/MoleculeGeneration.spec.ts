@@ -637,6 +637,18 @@ describe('MoleculeGeneration', () => {
     expect(hidden('molecule-generation-modes')).toBe(false)
   })
 
+  it('does not consume a pocket handoff when only the tool query is present', async () => {
+    wrapper.unmount()
+    mocks.query = { tool: LDDM }
+    wrapper = mountPage()
+    await flushPromises()
+    const picker = wrapper.getComponent(PocketPicker)
+    expect(picker.props('initialTargetId')).toBe('')
+    expect(picker.props('initialProteinId')).toBe('')
+    expect(picker.props('initialStructureId')).toBe('')
+    expect(picker.props('initialPocketId')).toBe('')
+  })
+
   it('forwards pocket hierarchy query parameters to PocketPicker on handoff', async () => {
     wrapper.unmount()
     mocks.query = {
