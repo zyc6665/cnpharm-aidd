@@ -219,6 +219,81 @@ async def test_invalid_node_fails_without_aborting_other_nodes(
 
 
 @pytest.mark.asyncio
+async def test_failed_branch_does_not_close_run_with_task_in_flight(
+    db_session: AsyncSession,
+) -> None:
+    owner, run = await _create_run(
+        db_session,
+        node_states={
+            "broken": {"status": "pending"},
+            "slow": {"status": "waiting_task", "task_id": "task-1"},
+        },
+        execution_order=["broken", "slow"],
+        nodes=[
+            {"id": "broken", "kind": "tool", "tool_slug": "missing-tool"},
+            {"id": "slow", "kind": "tool", "tool_slug": "slow-tool"},
+        ],
+    )
+
+    scheduled = await start_ready_workflow_nodes(
+        db_session,
+        current_user=owner,
+        run=run,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    # The broken branch fails, but the sibling task is still running: closing
+    # the run now would strand that task's result.
+    assert scheduled == 0
+    assert run.node_states["broken"]["status"] == "failure"
+    assert run.node_states["slow"]["status"] == "waiting_task"
+    assert run.status == "waiting_task"
+    assert run.finished_at is None
+    assert run.error_message is None
+
+
+@pytest.mark.asyncio
+async def test_active_pass_clears_stale_terminal_error(
+    db_session: AsyncSession,
+) -> None:
+    owner, run = await _create_run(
+        db_session,
+        status="failure",
+        node_states={
+            "broken": {"status": "failure", "error_message": "boom"},
+            "branch": {"status": "pending"},
+        },
+        execution_order=["broken", "branch"],
+        nodes=[
+            {"id": "broken", "kind": "tool", "tool_slug": "missing-tool"},
+            {
+                "id": "branch",
+                "kind": "condition",
+                "expression": {"op": "==", "left": "a", "right": "a"},
+            },
+        ],
+    )
+    run.error_message = "boom"
+    run.finished_at = utcnow()
+    await db_session.commit()
+
+    scheduled = await start_ready_workflow_nodes(
+        db_session,
+        current_user=owner,
+        run=run,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    # A later branch made progress, so the run is active again; the previous
+    # terminal error must not survive next to a cleared ``finished_at``.
+    assert scheduled == 1
+    assert run.node_states["branch"]["status"] == "success"
+    assert run.status == "waiting_task"
+    assert run.finished_at is None
+    assert run.error_message is None
+
+
+@pytest.mark.asyncio
 async def test_invalid_node_converges_run_to_failure(db_session: AsyncSession) -> None:
     owner, run = await _create_run(
         db_session,

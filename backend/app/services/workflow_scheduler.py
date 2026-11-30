@@ -149,8 +149,10 @@ async def start_ready_workflow_nodes(
         run.status = "waiting_task"
         # A node failure no longer stamps the run terminal, but another pass of
         # this function may have; the run is still active while branches make
-        # progress.
+        # progress.  A terminal error message would then describe a run that is
+        # no longer finished, so clear it together with ``finished_at``.
         run.finished_at = None
+        run.error_message = None
         run.started_at = run.started_at or utcnow()
     elif run.execution_order and all(
         (node_states.get(current_node_id) or {}).get("status")
@@ -165,6 +167,10 @@ async def start_ready_workflow_nodes(
         ]
         run.status = "failure" if failed_node_ids else "success"
         run.finished_at = utcnow()
+        if not failed_node_ids:
+            # A successful run must not keep the error of a branch that was
+            # retried or otherwise recovered.
+            run.error_message = None
         if failed_node_ids and not run.error_message:
             node_errors = [
                 str((node_states.get(failed_id) or {}).get("error_message") or "")
