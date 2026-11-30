@@ -25,6 +25,9 @@ def test_lddm_v2_package_validates_and_binds_to_k8s() -> None:
     assert isinstance(manifest, ToolPackageManifest)
     assert result.is_valid is True, result.errors
     assert manifest.metadata.slug == "lddm-pocket-ligand-generation"
+    assert manifest.metadata.version == "1.0.2"
+    modes = manifest.parameters_schema["properties"]["generation_mode"]["enum"]
+    assert modes == ["denovo", "fragment", "linking", "dock"]
     assert [item.type for item in manifest.artifacts.inputs] == [
         "protein_structure@1",
         "binding_pocket@1",

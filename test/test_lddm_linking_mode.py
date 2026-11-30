@@ -1,0 +1,143 @@
+"""LDDM ``linking`` 契约迁移的守护测试。
+
+不依赖真实数据库：用 SQLite 造出 ``tools`` / ``tool_versions`` 两行，验证
+upgrade 只给 ``generation_mode.enum`` 补 ``linking``（就地改版本与 changelog），
+downgrade 再对称移除。LDDM 不在启动必备清单里，因此还要验证“库里没有该工具”
+时迁移是干净的空操作。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+
+_VERSIONS_DIR = Path(__file__).resolve().parents[1] / "backend" / "alembic" / "versions"
+
+
+def _load_migration_module():
+    path = _VERSIONS_DIR / "20261201_02_lddm_linking_mode.py"
+    spec = importlib.util.spec_from_file_location("_lddm_linking_mode", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _base_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "generation_mode": {
+                "type": "string",
+                "enum": ["denovo", "fragment", "dock"],
+                "default": "denovo",
+            },
+            "n_samples": {"type": "integer", "default": 10},
+        },
+        "additionalProperties": False,
+    }
+
+
+def _create_tables(conn) -> None:
+    conn.execute(
+        sa.text("CREATE TABLE tools (id TEXT PRIMARY KEY, slug TEXT NOT NULL, current_version_id TEXT)")
+    )
+    conn.execute(
+        sa.text(
+            "CREATE TABLE tool_versions ("
+            "id TEXT PRIMARY KEY, version TEXT, changelog TEXT, config TEXT, updated_at DATETIME)"
+        )
+    )
+
+
+def _insert_tool(conn, module, schema: dict) -> None:
+    config = {
+        "parameters_schema": schema,
+        "tool_package_manifest": {"parameters_schema": json.loads(json.dumps(schema))},
+    }
+    conn.execute(
+        sa.text("INSERT INTO tools (id, slug, current_version_id) VALUES ('t1', :slug, 'v1')"),
+        {"slug": module.SLUG},
+    )
+    conn.execute(
+        sa.text(
+            "INSERT INTO tool_versions (id, version, changelog, config, updated_at) "
+            "VALUES ('v1', :version, :changelog, :config, :now)"
+        ),
+        {
+            "version": module.PREV_VERSION,
+            "changelog": module.PREV_CHANGELOG,
+            "config": json.dumps(config),
+            "now": datetime.now(timezone.utc).replace(tzinfo=None),
+        },
+    )
+
+
+def _run(module, conn, action: str) -> None:
+    original = module.op
+    module.op = Operations(MigrationContext.configure(conn))
+    try:
+        getattr(module, action)()
+    finally:
+        module.op = original
+
+
+def test_lddm_linking_migration_round_trip(tmp_path) -> None:
+    module = _load_migration_module()
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'lddm_linking.db'}")
+    with engine.begin() as conn:
+        _create_tables(conn)
+        _insert_tool(conn, module, _base_schema())
+
+        _run(module, conn, "upgrade")
+        row = conn.execute(
+            sa.text("SELECT version, changelog, config FROM tool_versions WHERE id='v1'")
+        ).one()
+        config = json.loads(row[2])
+        for schema in (
+            config["parameters_schema"],
+            config["tool_package_manifest"]["parameters_schema"],
+        ):
+            assert schema["properties"]["generation_mode"]["enum"] == [
+                "denovo",
+                "fragment",
+                "linking",
+                "dock",
+            ]
+        assert row[0] == module.NEW_VERSION
+        assert row[1] == module.NEW_CHANGELOG
+
+        _run(module, conn, "downgrade")
+        row = conn.execute(
+            sa.text("SELECT version, changelog, config FROM tool_versions WHERE id='v1'")
+        ).one()
+        config = json.loads(row[2])
+        for schema in (
+            config["parameters_schema"],
+            config["tool_package_manifest"]["parameters_schema"],
+        ):
+            assert schema["properties"]["generation_mode"]["enum"] == [
+                "denovo",
+                "fragment",
+                "dock",
+            ]
+        assert row[0] == module.PREV_VERSION
+        assert row[1] == module.PREV_CHANGELOG
+    engine.dispose()
+
+
+def test_lddm_linking_migration_noops_when_tool_absent(tmp_path) -> None:
+    module = _load_migration_module()
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'lddm_missing.db'}")
+    with engine.begin() as conn:
+        _create_tables(conn)
+        _run(module, conn, "upgrade")
+        _run(module, conn, "downgrade")
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM tools")).scalar_one() == 0
+    engine.dispose()
