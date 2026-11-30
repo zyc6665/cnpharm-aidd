@@ -91,6 +91,10 @@ const EXAMPLE_SMILES = [
   'CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CCC(O)CC(O)CC(=O)O' // Atorvastatin
 ]
 
+// 工具页 / 项目单步工具通过 ?type=&tool= 进入时，预选对应能力族的模型。
+const routeTool = typeof route.query.tool === 'string' ? route.query.tool : undefined
+const routePredictType: 'admet' | 'affinity' = route.query.type === 'affinity' ? 'affinity' : 'admet'
+
 // 同类 ADMET/性质预测模型可自由选择；默认 molp-pc。
 const {
   options: modelOptions,
@@ -98,7 +102,10 @@ const {
   selectedOption: admetSelected,
   loading: modelLoading,
   load: loadModels
-} = useModelOptions('admet_prediction', { defaultSlug: ADMET_TOOL_SLUG })
+} = useModelOptions('admet_prediction', {
+  defaultSlug: ADMET_TOOL_SLUG,
+  initialSlug: routePredictType === 'admet' ? routeTool : undefined
+})
 
 // 预测类型：ADMET 分子性质 / 结合亲和力（亲和力属于评估验证→性质预测环节）。
 // 宿主可以固定初始类型，避免"点了亲和力这一步却停在上传 SMILES 的表单上"。
@@ -115,7 +122,10 @@ const {
   selectedOption: affinitySelected,
   loading: affinityLoading,
   load: loadAffinityModels
-} = useModelOptions('affinity', { defaultSlug: 'msign-affinity-prediction' })
+} = useModelOptions('affinity', {
+  defaultSlug: 'msign-affinity-prediction',
+  initialSlug: routePredictType === 'affinity' ? routeTool : undefined
+})
 
 const proteinPdbFile = ref<File | null>(null)
 const proteinPdbName = ref('')
