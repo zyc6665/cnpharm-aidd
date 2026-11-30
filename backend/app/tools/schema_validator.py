@@ -7,6 +7,7 @@
 
 from typing import Any, Dict, Iterator, List, Optional
 import logging
+from urllib.parse import unquote
 
 try:
     from jsonschema import Draft7Validator
@@ -27,21 +28,71 @@ except ImportError:  # pragma: no cover - requirements pin jsonschema 4.25.1
 logger = logging.getLogger(__name__)
 
 
+#: Schema keywords whose value is a map of subschemas.
+_SCHEMA_MAP_KEYWORDS = ("properties", "patternProperties", "definitions", "$defs")
+#: Schema keywords whose value is a single subschema.
+_SCHEMA_SINGLE_KEYWORDS = (
+    "additionalProperties",
+    "additionalItems",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+)
+#: Schema keywords whose value is a list of subschemas.
+_SCHEMA_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf")
+
+
+def _iter_schema_objects(node: Any) -> Iterator[Dict[str, Any]]:
+    """Yield every subschema object, visiting schema positions only.
+
+    ``default``/``const``/``enum``/``examples`` hold instance values, not
+    schemas: recursing into them mistakes data such as ``{"$ref": "literal"}``
+    for a real reference.
+    """
+    if not isinstance(node, dict):
+        return
+    yield node
+    for key, value in node.items():
+        if key in _SCHEMA_MAP_KEYWORDS:
+            if isinstance(value, dict):
+                for subschema in value.values():
+                    yield from _iter_schema_objects(subschema)
+        elif key in _SCHEMA_SINGLE_KEYWORDS:
+            yield from _iter_schema_objects(value)
+        elif key == "items":
+            if isinstance(value, list):
+                for subschema in value:
+                    yield from _iter_schema_objects(subschema)
+            else:
+                yield from _iter_schema_objects(value)
+        elif key == "dependencies":
+            if isinstance(value, dict):
+                for subschema in value.values():
+                    if isinstance(subschema, dict):
+                        yield from _iter_schema_objects(subschema)
+        elif key in _SCHEMA_LIST_KEYWORDS:
+            if isinstance(value, list):
+                for subschema in value:
+                    yield from _iter_schema_objects(subschema)
+
+
 def _iter_schema_refs(node: Any) -> Iterator[str]:
-    """Yield every ``$ref`` string in a schema document."""
-    if isinstance(node, dict):
-        ref = node.get("$ref")
+    """Yield every ``$ref`` string declared in a schema position."""
+    for subschema in _iter_schema_objects(node):
+        ref = subschema.get("$ref")
         if isinstance(ref, str):
             yield ref
-        for value in node.values():
-            yield from _iter_schema_refs(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_schema_refs(item)
 
 
 def _resolve_local_ref(schema: Dict[str, Any], ref: str) -> Any:
-    """Resolve a local ``#/...`` JSON Pointer against ``schema``."""
+    """Resolve a local ``#/...`` JSON Pointer against ``schema``.
+
+    A URI fragment percent-encodes the JSON Pointer, so decode before the
+    RFC 6901 ``~1``/``~0`` escapes (``#/definitions/a%20b`` names ``a b``).
+    """
     pointer = ref[1:]
     if not pointer:
         return schema
@@ -49,7 +100,7 @@ def _resolve_local_ref(schema: Dict[str, Any], ref: str) -> Any:
         raise ValueError(f"unsupported local reference {ref!r}")
     node: Any = schema
     for raw_token in pointer[1:].split("/"):
-        token = raw_token.replace("~1", "/").replace("~0", "~")
+        token = unquote(raw_token).replace("~1", "/").replace("~0", "~")
         if isinstance(node, dict):
             node = node[token]
         elif isinstance(node, list):
@@ -59,6 +110,51 @@ def _resolve_local_ref(schema: Dict[str, Any], ref: str) -> Any:
     return node
 
 
+def _resolve_ref_chain(schema: Dict[str, Any], ref: str, field_name: str) -> None:
+    """Follow a local ``$ref`` chain and reject what cannot validate at run time.
+
+    - a target that is not a schema object (e.g. ``#/type``) crashes validation
+      with ``AttributeError``;
+    - a chain that loops back on itself (A → B → A) never terminates;
+    - references nested under a relative ``$id`` are resolved against that
+      ``$id`` at run time, not against the document root used here.
+    """
+    visited: set[str] = set()
+    current = ref
+    while True:
+        if current in visited:
+            raise ValueError(
+                f"{field_name} contains a circular local reference chain at "
+                f"{current!r}"
+            )
+        visited.add(current)
+        try:
+            target = _resolve_local_ref(schema, current)
+        except (KeyError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"{field_name} contains an unresolvable local reference: {current!r}"
+            ) from exc
+        if not isinstance(target, dict):
+            raise ValueError(
+                f"{field_name} local reference {current!r} must point to a "
+                "schema object"
+            )
+        inner_ref = target.get("$ref")
+        if not isinstance(inner_ref, str):
+            return
+        if not inner_ref.startswith("#"):
+            raise ValueError(
+                f"{field_name} must not reference external schemas: {inner_ref!r} "
+                "(only local '#/...' references are supported)"
+            )
+        if inner_ref == "#":
+            raise ValueError(
+                f"{field_name} must not reference the whole document with '#': "
+                "it makes validation recurse without progress"
+            )
+        current = inner_ref
+
+
 def _check_schema_refs(schema: Dict[str, Any], field_name: str) -> None:
     """Reject references the offline runtime cannot resolve.
 
@@ -66,6 +162,13 @@ def _check_schema_refs(schema: Dict[str, Any], field_name: str) -> None:
     external ``$ref`` would either trigger an outbound request or fail at run
     time.  Both cases must be rejected when the schema is registered.
     """
+    for subschema in _iter_schema_objects(schema):
+        if "$id" in subschema:
+            raise ValueError(
+                f"{field_name} must not declare '$id': local references are "
+                "resolved against the document root, and a nested '$id' would "
+                "change the base URI when the schema is validated"
+            )
     for ref in _iter_schema_refs(schema):
         if not ref.startswith("#"):
             raise ValueError(
@@ -77,12 +180,7 @@ def _check_schema_refs(schema: Dict[str, Any], field_name: str) -> None:
                 f"{field_name} must not reference the whole document with '#': "
                 "it makes validation recurse without progress"
             )
-        try:
-            _resolve_local_ref(schema, ref)
-        except (KeyError, ValueError, IndexError) as exc:
-            raise ValueError(
-                f"{field_name} contains an unresolvable local reference: {ref!r}"
-            ) from exc
+        _resolve_ref_chain(schema, ref, field_name)
 
 
 def validate_json_schema_definition(
@@ -194,6 +292,18 @@ class ToolSchemaValidator:
                         message=(
                             "schema reference cannot be resolved offline: "
                             f"{exc}"
+                        ),
+                        schema_path="$ref",
+                    ) from exc
+                # Schemas stored before registration-time checks existed may
+                # still contain a non-schema reference target (AttributeError)
+                # or a reference cycle (RecursionError).  Fail closed with a
+                # 422-shaped error instead of crashing the request with 500.
+                if isinstance(exc, (AttributeError, RecursionError)):
+                    raise SchemaValidationError(
+                        message=(
+                            "schema cannot be validated offline: "
+                            f"{type(exc).__name__}: {exc}"
                         ),
                         schema_path="$ref",
                     ) from exc

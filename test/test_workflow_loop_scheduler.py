@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +13,10 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+import app.services.workflow_loop_scheduler as loop_scheduler_module  # noqa: E402
+from app.common.exceptions import ValidationException  # noqa: E402
 from app.models.workflows import WorkflowRun  # noqa: E402
+from app.services.run_preparation import PreparedRun  # noqa: E402
 from app.services.workflow_loop_scheduler import (  # noqa: E402
     reconcile_loop_body,
     schedule_loop_node,
@@ -36,6 +40,73 @@ async def test_schedule_loop_node_marks_empty_body_failure():
     assert scheduled is False
     assert node_states["loop"]["status"] == "failure"
     assert node_states["loop"]["error_message"] == "Loop node has no body nodes"
+
+
+@pytest.mark.asyncio
+async def test_schedule_loop_node_prepares_all_body_nodes_before_scheduling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def prepared(params):
+        return PreparedRun(
+            ready=True,
+            project_id="project-1",
+            params=params,
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+            binding_decisions={},
+        )
+
+    async def fake_load_tool(db, *, node):
+        return SimpleNamespace(id="tool-1", slug=node.get("tool_slug"))
+
+    def fake_resolve(state, node, tool):
+        return "version-1", "1.0.0"
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id=resolved_version_id)
+
+    async def fake_prepare(
+        db, *, run, node_id, node, node_states, tool, current_user, params, tool_version
+    ):
+        if node_id.endswith("bad[1]"):
+            raise ValidationException("参数校验失败：bad")
+        return prepared(dict(params))
+
+    async def fail_schedule(**kwargs):  # pragma: no cover - must never run
+        raise AssertionError("no task may be scheduled before all body nodes validate")
+
+    monkeypatch.setattr(loop_scheduler_module, "load_available_workflow_tool", fake_load_tool)
+    monkeypatch.setattr(loop_scheduler_module, "resolve_tool_version", fake_resolve)
+    monkeypatch.setattr(loop_scheduler_module, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(loop_scheduler_module, "prepare_workflow_node_run", fake_prepare)
+
+    node_states = {"loop": {"status": "pending"}}
+    with pytest.raises(ValidationException, match="参数校验失败"):
+        await schedule_loop_node(
+            None,
+            current_user=SimpleNamespace(id="user-1"),
+            run=SimpleNamespace(
+                id="run-1",
+                name="run",
+                project_id="project-1",
+                workflow_definition_id="wf-1",
+            ),
+            node_id="loop",
+            node={
+                "id": "loop",
+                "kind": "loop",
+                "body": [
+                    {"id": "good", "tool_slug": "tool"},
+                    {"id": "bad", "tool_slug": "tool"},
+                ],
+            },
+            node_states=node_states,
+            schedule_task_fn=fail_schedule,
+        )
+
+    # Nothing was persisted: the failed loop has no half-tracked sub-tasks.
+    assert node_states == {"loop": {"status": "pending"}}
 
 
 @pytest.mark.asyncio

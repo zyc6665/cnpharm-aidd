@@ -72,3 +72,91 @@ def test_input_params_report_external_reference_as_validation_error() -> None:
 
     assert exc_info.value.schema_path == "$ref"
     assert "offline" in exc_info.value.message
+
+
+def test_definition_decodes_percent_encoded_pointer_tokens() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"mode": {"$ref": "#/definitions/a%20b"}},
+        "definitions": {"a b": {"type": "string", "enum": ["fast"]}},
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+
+
+def test_definition_ignores_ref_like_literals_in_default_values() -> None:
+    # ``default`` holds an instance value, not a schema: a literal object with a
+    # ``$ref`` key must not be treated as a reference.
+    schema = {
+        "type": "object",
+        "properties": {
+            "mode": {
+                "type": "object",
+                "default": {"$ref": "#/definitions/missing"},
+            },
+        },
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+
+
+def test_definition_rejects_circular_local_reference_chain() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$ref": "#/definitions/a"}},
+        "definitions": {
+            "a": {"$ref": "#/definitions/b"},
+            "b": {"$ref": "#/definitions/a"},
+        },
+    }
+
+    with pytest.raises(ValueError, match="circular"):
+        validate_json_schema_definition(schema)
+
+
+def test_definition_rejects_reference_to_non_schema_value() -> None:
+    # ``#/type`` resolves to the string "object"; at run time jsonschema would
+    # crash with AttributeError instead of reporting a validation error.
+    schema = {"type": "object", "properties": {"x": {"$ref": "#/type"}}}
+
+    with pytest.raises(ValueError, match="must point to a schema object"):
+        validate_json_schema_definition(schema)
+
+
+def test_definition_rejects_nested_id_declaration() -> None:
+    # A nested ``$id`` changes the base URI, so the root-resolved check here
+    # could pass while run-time resolution points elsewhere.
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$id": "nested/", "type": "string"}},
+    }
+
+    with pytest.raises(ValueError, match="must not declare '\\$id'"):
+        validate_json_schema_definition(schema)
+
+
+def test_input_params_fail_closed_for_non_schema_reference_target() -> None:
+    schema = {"type": "object", "properties": {"x": {"$ref": "#/type"}}}
+
+    with pytest.raises(SchemaValidationError) as exc_info:
+        ToolSchemaValidator.validate_input_params({"x": 1}, schema, raise_exception=True)
+
+    assert exc_info.value.schema_path == "$ref"
+    assert "cannot be validated offline" in exc_info.value.message
+
+
+def test_input_params_fail_closed_for_reference_cycle() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$ref": "#/definitions/a"}},
+        "definitions": {
+            "a": {"$ref": "#/definitions/b"},
+            "b": {"$ref": "#/definitions/a"},
+        },
+    }
+
+    with pytest.raises(SchemaValidationError) as exc_info:
+        ToolSchemaValidator.validate_input_params({"x": 1}, schema, raise_exception=True)
+
+    assert exc_info.value.schema_path == "$ref"
+    assert "cannot be validated offline" in exc_info.value.message

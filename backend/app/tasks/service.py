@@ -436,12 +436,6 @@ async def _prepare_tool_task_run(
     task_extra_data = dict(extra_data or {})
     if tool_package_declares_mock(tool_version.config):
         task_extra_data["mock"] = True
-    task_extra_data["resource_snapshot"] = build_task_resource_snapshot(
-        tool_version.config,
-        gpu_required=tool.gpu_required,
-        gpu_memory_mb=tool.gpu_memory_mb,
-        params=task_data.params,
-    )
     project_id = task_data.project_id
     if project_id:
         await require_project_action(
@@ -507,6 +501,16 @@ async def _prepare_tool_task_run(
             input_bindings=input_bindings,
             standard_input_uploads=standard_input_uploads,
         ),
+    )
+    # Admission must see the same parameters the runner receives: ``prepare_run``
+    # applies schema defaults (e.g. ``device=cpu``) that change the resource
+    # profile, so building the snapshot from the raw request let quota and
+    # scheduling disagree with execution.
+    task_extra_data["resource_snapshot"] = build_task_resource_snapshot(
+        tool_version.config,
+        gpu_required=tool.gpu_required,
+        gpu_memory_mb=tool.gpu_memory_mb,
+        params=prepared.params,
     )
     return tool, tool_version, version_id, prepared, task_extra_data
 

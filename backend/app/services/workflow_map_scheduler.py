@@ -14,7 +14,10 @@ from app.models.tasks import Task, TaskStatus
 from app.models.users import User
 from app.models.workflows import WorkflowRun
 from app.schemas.tasks import TaskCreate
-from app.services.run_preparation import prepare_workflow_node_run
+from app.services.run_preparation import (
+    prepare_workflow_node_run,
+    validate_parameters_schema,
+)
 from app.services.workflow_map_items import resolve_map_items
 from app.services.workflow_task_lookup import find_existing_workflow_node_task
 from app.services.workflow_tool_lookup import load_available_workflow_tool
@@ -68,6 +71,18 @@ async def schedule_map_node(
 
     items: list[dict[str, Any]] = state["map_items"]
 
+    if not items:
+        # Mapping over an empty collection produces no work.  Loading the tool
+        # and validating base params here would fail runs that should converge
+        # trivially—per-item params are the only valid instance for some tools.
+        state["sub_tasks"] = sub_tasks
+        state["status"] = "success"
+        state["map_completed"] = 0
+        state["map_failed"] = 0
+        state["finished_at"] = utcnow_iso()
+        node_states[node_id] = state
+        return False
+
     tool = await load_available_workflow_tool(db, node=node)
     resolved_version_id, _ = resolve_tool_version(state, node, tool)
     resolved_version = await load_resolved_tool_version(
@@ -79,6 +94,11 @@ async def schedule_map_node(
         "workflow_node_id": str(node_id),
         "workflow_definition_id": str(run.workflow_definition_id),
         "workflow_node_type": "map",
+        # The shared preparation pass validates one concrete instance; use the
+        # first item as a placeholder so schemas that require per-item values
+        # can pass.  Every scheduled item is re-validated below.
+        "map_item": items[0],
+        "map_index": 0,
     }
     prepared = await prepare_workflow_node_run(
         db,
@@ -118,9 +138,13 @@ async def schedule_map_node(
         if st.get("status") in ("waiting_task", "running")
     )
 
-    scheduled = False
+    # Assemble and validate every per-item parameter set before submitting any
+    # task.  A bad value in a later item used to fail the map node after
+    # earlier items were already queued, so the failed node lost track of live
+    # sub-tasks and a retry submitted duplicates.
+    plans: list[tuple[str, int, dict[str, Any]]] = []
     for i in range(len(items)):
-        if running_count >= max_parallelism:
+        if running_count + len(plans) >= max_parallelism:
             break
 
         sub_node_id = f"{node_id}[{i}]"
@@ -136,7 +160,11 @@ async def schedule_map_node(
             "map_item": items[i],
             "map_index": i,
         }
+        validate_parameters_schema(resolved_version, node_params)
+        plans.append((sub_node_id, i, node_params))
 
+    scheduled = False
+    for sub_node_id, i, node_params in plans:
         existing_task = await find_existing_workflow_node_task(
             db,
             run_id=str(run.id),

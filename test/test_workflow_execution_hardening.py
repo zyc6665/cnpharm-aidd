@@ -213,8 +213,8 @@ async def test_invalid_node_fails_without_aborting_other_nodes(
     assert run.node_states["broken"]["finished_at"] is not None
     assert run.node_states["branch"]["status"] == "success"
     assert run.status == "waiting_task"
-    # The failed node marks the run finished while scheduling continues; the
-    # still-active run must not keep that timestamp.
+    # Another branch is still making progress; the run may not be closed while
+    # that work is in flight.
     assert run.finished_at is None
 
 
@@ -241,6 +241,41 @@ async def test_invalid_node_converges_run_to_failure(db_session: AsyncSession) -
 
 
 @pytest.mark.asyncio
+async def test_failed_node_skips_downstream_and_converges_run(
+    db_session: AsyncSession,
+) -> None:
+    owner, run = await _create_run(
+        db_session,
+        node_states={"broken": {"status": "pending"}, "after": {"status": "pending"}},
+        execution_order=["broken", "after"],
+        nodes=[
+            {"id": "broken", "kind": "tool", "tool_slug": "missing-tool"},
+            {"id": "after", "kind": "tool", "tool_slug": "never-runs"},
+        ],
+    )
+    run.definition = {
+        **run.definition,
+        "edges": [{"source": "broken", "target": "after"}],
+    }
+
+    scheduled = await start_ready_workflow_nodes(
+        db_session,
+        current_user=owner,
+        run=run,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert scheduled == 0
+    assert run.node_states["broken"]["status"] == "failure"
+    # A node whose only upstream failed can never run; it must be recorded as
+    # skipped so the run can converge instead of waiting for the 12h timeout.
+    assert run.node_states["after"]["status"] == "skipped"
+    assert "broken" in run.node_states["after"]["skip_reason"]
+    assert run.status == "failure"
+    assert run.finished_at is not None
+
+
+@pytest.mark.asyncio
 async def test_reconcile_continues_after_one_run_raises(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -264,6 +299,10 @@ async def test_reconcile_continues_after_one_run_raises(
     async def fake_sync(db, *, current_user, run_id, schedule_task_fn):
         visited.append(str(run_id))
         if str(run_id) == broken_id:
+            # Mimic a downstream failure that rolled the session back before
+            # raising: the run object is expired and reading attributes would
+            # raise MissingGreenlet in the async session.
+            await db.rollback()
             raise RuntimeError("invalid node contract")
 
     monkeypatch.setattr(workflow_reconciliation_module, "sync_workflow_run", fake_sync)

@@ -53,7 +53,11 @@ async def schedule_loop_node(
 
     iteration = state["loop_iteration"]
 
-    scheduled = False
+    # Validate and prepare every body node that still needs scheduling BEFORE
+    # submitting any task.  A bad parameter contract on the second body node
+    # used to fail the loop after the first task was already queued, leaving
+    # sub-tasks that the (never-persisted) loop state did not track.
+    plans: list[tuple[str, str, Any, Any]] = []
     for body_node in body:
         body_node_id = body_node.get("id")
         sub_node_id = f"{node_id}/{body_node_id}[{iteration}]"
@@ -110,9 +114,14 @@ async def schedule_loop_node(
             )
             node_states[node_id] = state
             return False
+        plans.append((body_node_id, sub_node_id, prepared, resolved_version_id))
+
+    scheduled = False
+    body_states = state.setdefault("loop_body_states", {})
+    for body_node_id, sub_node_id, prepared, resolved_version_id in plans:
+        node_params = prepared.params
         state["input_file_ids"] = prepared.file_ids
         state["input_bindings"] = prepared.input_bindings
-        node_params = prepared.params
 
         existing_task = await find_existing_workflow_node_task(
             db,

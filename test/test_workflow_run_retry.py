@@ -57,6 +57,55 @@ def test_prepare_workflow_node_retry_resets_failed_node_and_lineage():
     assert run.artifact_lineage == {}
 
 
+def test_prepare_workflow_node_retry_restores_downstream_skipped_by_failure():
+    definition = {
+        "nodes": [
+            {"id": "prepare", "kind": "tool", "tool_slug": "protein-prep"},
+            {"id": "dock", "kind": "tool", "tool_slug": "docking"},
+            {"id": "score", "kind": "tool", "tool_slug": "scoring"},
+            {"id": "other_branch", "kind": "tool", "tool_slug": "other"},
+        ],
+        "edges": [
+            {"source": "prepare", "target": "dock"},
+            {"source": "dock", "target": "score"},
+        ],
+    }
+    run = SimpleNamespace(
+        status="failure",
+        error_message="prepare failed",
+        finished_at="2026-11-30T00:00:00Z",
+        definition=definition,
+        execution_order=["prepare", "dock", "score", "other_branch"],
+        node_states={
+            "prepare": {"status": "failure", "error_message": "prepare failed"},
+            "dock": {
+                "status": "skipped",
+                "skip_reason": "Upstream node prepare failed",
+            },
+            "score": {
+                "status": "skipped",
+                "skip_reason": "Upstream node prepare failed",
+            },
+            "other_branch": {
+                "status": "skipped",
+                "skip_reason": "Condition branch not selected",
+            },
+        },
+        artifact_lineage={},
+    )
+
+    prepare_workflow_node_retry(run, node_id="prepare")
+
+    # Everything skipped solely because ``prepare`` failed can run again.
+    assert run.node_states["dock"]["status"] == "pending"
+    assert run.node_states["score"]["status"] == "pending"
+    # A branch skipped by a condition stays unreachable after the retry.
+    assert run.node_states["other_branch"] == {
+        "status": "skipped",
+        "skip_reason": "Condition branch not selected",
+    }
+
+
 def test_prepare_workflow_node_retry_preserves_pinned_tool_version():
     definition = {
         "nodes": [{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],

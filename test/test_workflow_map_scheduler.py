@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,8 +13,10 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+import app.services.workflow_map_scheduler as map_scheduler_module  # noqa: E402
 from app.common.exceptions import ValidationException  # noqa: E402
 from app.models.workflows import WorkflowRun  # noqa: E402
+from app.services.run_preparation import PreparedRun  # noqa: E402
 from app.services.workflow_map_scheduler import (  # noqa: E402
     reconcile_map_sub_tasks,
     schedule_map_node,
@@ -34,6 +37,109 @@ async def test_schedule_map_node_rejects_missing_over():
             node_states=node_states,
             schedule_task_fn=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_schedule_map_node_converges_empty_item_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve_items(db, *, over, run, node_states):
+        return []
+
+    async def fail_load_tool(db, *, node):  # pragma: no cover - must never run
+        raise AssertionError("tool must not be loaded for an empty map")
+
+    monkeypatch.setattr(map_scheduler_module, "resolve_map_items", fake_resolve_items)
+    monkeypatch.setattr(map_scheduler_module, "load_available_workflow_tool", fail_load_tool)
+
+    node_states = {"map": {"status": "pending"}}
+    scheduled = await schedule_map_node(
+        None,
+        current_user=None,
+        run=SimpleNamespace(
+            id="run-1",
+            name="run",
+            project_id="project-1",
+            workflow_definition_id="wf-1",
+        ),
+        node_id="map",
+        node={"id": "map", "kind": "map", "over": "upstream.items"},
+        node_states=node_states,
+        schedule_task_fn=None,
+    )
+
+    assert scheduled is False
+    assert node_states["map"]["status"] == "success"
+    assert node_states["map"]["map_total"] == 0
+    assert node_states["map"]["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_schedule_map_node_validates_every_item_before_scheduling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = [{"ligand": "a"}, {"ligand": "b"}]
+
+    async def fake_resolve_items(db, *, over, run, node_states):
+        return items
+
+    async def fake_load_tool(db, *, node):
+        return SimpleNamespace(id="tool-1", slug="map-tool")
+
+    def fake_resolve(state, node, tool):
+        return "version-1", "1.0.0"
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id=resolved_version_id)
+
+    async def fake_prepare(
+        db, *, run, node_id, node, node_states, tool, current_user, params, tool_version
+    ):
+        # The shared pass must validate a concrete placeholder instance.
+        assert params["map_item"] == items[0]
+        assert params["map_index"] == 0
+        return PreparedRun(
+            ready=True,
+            project_id="project-1",
+            params=dict(params),
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+            binding_decisions={},
+        )
+
+    def fake_validate(version, params):
+        if params["map_index"] == 1:
+            raise ValidationException("参数校验失败：bad item")
+
+    async def fail_schedule(**kwargs):  # pragma: no cover - must never run
+        raise AssertionError("no task may be scheduled before every item validates")
+
+    monkeypatch.setattr(map_scheduler_module, "resolve_map_items", fake_resolve_items)
+    monkeypatch.setattr(map_scheduler_module, "load_available_workflow_tool", fake_load_tool)
+    monkeypatch.setattr(map_scheduler_module, "resolve_tool_version", fake_resolve)
+    monkeypatch.setattr(map_scheduler_module, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(map_scheduler_module, "prepare_workflow_node_run", fake_prepare)
+    monkeypatch.setattr(map_scheduler_module, "validate_parameters_schema", fake_validate)
+
+    node_states = {"map": {"status": "pending"}}
+    with pytest.raises(ValidationException, match="参数校验失败"):
+        await schedule_map_node(
+            None,
+            current_user=SimpleNamespace(id="user-1"),
+            run=SimpleNamespace(
+                id="run-1",
+                name="run",
+                project_id="project-1",
+                workflow_definition_id="wf-1",
+            ),
+            node_id="map",
+            node={"id": "map", "kind": "map", "over": "upstream.items"},
+            node_states=node_states,
+            schedule_task_fn=fail_schedule,
+        )
+
+    assert node_states == {"map": {"status": "pending"}}
 
 
 @pytest.mark.asyncio

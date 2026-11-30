@@ -5,7 +5,7 @@ from __future__ import annotations
 from app.common.exceptions import NotFoundException, ValidationException
 from app.models.workflows import WorkflowRun
 from app.services.workflow_node_states import initial_node_states
-from app.services.workflow_validation import nodes_by_id
+from app.services.workflow_validation import nodes_by_id, workflow_edges
 
 
 def prepare_workflow_node_retry(run: WorkflowRun, *, node_id: str) -> None:
@@ -34,6 +34,20 @@ def prepare_workflow_node_retry(run: WorkflowRun, *, node_id: str) -> None:
             retry_state[key] = value
     node_states[node_id] = retry_state
 
+    # Descendants skipped only because this node failed can run again once the
+    # retry succeeds.  Leave nodes skipped by an inactive condition branch
+    # alone—their reason is different and they remain unreachable.
+    retry_reason = f"Upstream node {node_id} failed"
+    for descendant_id in _downstream_node_ids(definition, node_id):
+        descendant_state = node_states.get(descendant_id) or {}
+        if (
+            descendant_state.get("status") == "skipped"
+            and descendant_state.get("skip_reason") == retry_reason
+        ):
+            node_states[descendant_id] = dict(
+                initial_states.get(descendant_id) or {"status": "pending"}
+            )
+
     artifact_lineage = dict(run.artifact_lineage or {})
     artifact_lineage.pop(node_id, None)
 
@@ -42,3 +56,23 @@ def prepare_workflow_node_retry(run: WorkflowRun, *, node_id: str) -> None:
     run.finished_at = None
     run.node_states = node_states
     run.artifact_lineage = artifact_lineage
+
+
+def _downstream_node_ids(definition: dict, node_id: str) -> list[str]:
+    """Return every node reachable from ``node_id`` following edges."""
+    downstream: list[str] = []
+    seen = {node_id}
+    queue = [node_id]
+    edges = workflow_edges(definition)
+    while queue:
+        source = queue.pop(0)
+        for edge in edges:
+            if str(edge.get("source") or "") != source:
+                continue
+            target = str(edge.get("target") or "")
+            if not target or target in seen:
+                continue
+            seen.add(target)
+            downstream.append(target)
+            queue.append(target)
+    return downstream

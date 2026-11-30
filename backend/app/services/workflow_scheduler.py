@@ -15,6 +15,7 @@ from app.services.workflow_dependencies import dependencies_satisfied
 from app.services.workflow_loop_scheduler import schedule_loop_node
 from app.services.workflow_map_scheduler import schedule_map_node
 from app.services.workflow_run_failures import mark_workflow_node_failed
+from app.services.workflow_skip import mark_unreachable_nodes_skipped
 from app.services.workflow_tool_scheduler import schedule_workflow_node
 from app.services.workflow_validation import (
     is_condition_node,
@@ -22,6 +23,7 @@ from app.services.workflow_validation import (
     is_map_node,
     is_tool_node,
     nodes_by_id,
+    workflow_edges,
 )
 
 
@@ -113,10 +115,15 @@ async def start_ready_workflow_nodes(
             )
 
     run.node_states = node_states
+    # A failed/blocked node can never satisfy its dependents.  Without marking
+    # them skipped the run would wait for work that can never start, and only
+    # the 12h timeout would end it.
+    _skip_descendants_of_failed_nodes(definition=definition, node_states=node_states)
     if scheduled_count > 0:
         run.status = "waiting_task"
-        # A failed node may have stamped the run as finished above; the run is
-        # still active as long as another branch made progress.
+        # A node failure no longer stamps the run terminal, but another pass of
+        # this function may have; the run is still active while branches make
+        # progress.
         run.finished_at = None
         run.started_at = run.started_at or utcnow()
     elif run.execution_order and all(
@@ -133,9 +140,18 @@ async def start_ready_workflow_nodes(
         run.status = "failure" if failed_node_ids else "success"
         run.finished_at = utcnow()
         if failed_node_ids and not run.error_message:
+            node_errors = [
+                str((node_states.get(failed_id) or {}).get("error_message") or "")
+                for failed_id in failed_node_ids
+            ]
+            node_errors = [message for message in node_errors if message]
             run.error_message = (
-                "Workflow run stopped because node(s) failed or blocked: "
-                + ", ".join(failed_node_ids)
+                node_errors[0]
+                if node_errors
+                else (
+                    "Workflow run stopped because node(s) failed or blocked: "
+                    + ", ".join(failed_node_ids)
+                )
             )
     elif run.status == "pending":
         run.status = "pending"
@@ -143,3 +159,29 @@ async def start_ready_workflow_nodes(
     await db.commit()
     await db.refresh(run)
     return scheduled_count
+
+
+def _skip_descendants_of_failed_nodes(
+    *,
+    definition: dict[str, Any],
+    node_states: dict[str, Any],
+) -> None:
+    """Mark everything downstream of a failed/blocked node as skipped."""
+    failed_node_ids = [
+        node_id
+        for node_id, state in node_states.items()
+        if isinstance(state, dict) and state.get("status") in FAILED_NODE_STATUSES
+    ]
+    for failed_node_id in failed_node_ids:
+        reason = f"Upstream node {failed_node_id} failed"
+        for edge in workflow_edges(definition):
+            if str(edge.get("source") or "") != failed_node_id:
+                continue
+            target = str(edge.get("target") or "")
+            if target:
+                mark_unreachable_nodes_skipped(
+                    node_states,
+                    target,
+                    reason,
+                    definition=definition,
+                )
