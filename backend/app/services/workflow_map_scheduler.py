@@ -91,7 +91,9 @@ async def schedule_map_node(
     base_params = {
         **dict(node.get("params") or {}),
         "workflow_run_id": str(run.id),
-        "workflow_node_id": str(node_id),
+        # Must match the placeholder item below (index 0), otherwise schemas
+        # that validate the node id against the item reject the preparation.
+        "workflow_node_id": f"{node_id}[0]",
         "workflow_definition_id": str(run.workflow_definition_id),
         "workflow_node_type": "map",
         # The shared preparation pass validates one concrete instance; use the
@@ -133,30 +135,30 @@ async def schedule_map_node(
     state["input_file_ids"] = input_file_ids
     state["input_bindings"] = task_input_bindings
 
+    active_statuses = ("pending", "waiting_task", "running")
     running_count = sum(
         1 for st in sub_tasks.values()
-        if st.get("status") in ("waiting_task", "running")
+        if st.get("status") in active_statuses
     )
+    attempt = _workflow_node_attempt(state)
 
     # Assemble and validate every per-item parameter set before submitting any
-    # task.  A bad value in a later item used to fail the map node after
-    # earlier items were already queued, so the failed node lost track of live
-    # sub-tasks and a retry submitted duplicates.
+    # task.  Validating only the current batch meant a bad value in a later
+    # item failed the map node after earlier items were already queued, so the
+    # failed node lost track of live sub-tasks and a retry submitted duplicates.
     plans: list[tuple[str, int, dict[str, Any]]] = []
     for i in range(len(items)):
-        if running_count + len(plans) >= max_parallelism:
-            break
-
         sub_node_id = f"{node_id}[{i}]"
         existing_sub = sub_tasks.get(sub_node_id, {})
 
-        if existing_sub.get("status") in ("waiting_task", "running", "success", "failure"):
+        if existing_sub.get("status") in (*active_statuses, "success", "failure"):
             continue
 
         node_params = {
             **prepared_base_params,
             "workflow_node_id": str(sub_node_id),
             "workflow_node_type": "map",
+            "workflow_node_attempt": attempt,
             "map_item": items[i],
             "map_index": i,
         }
@@ -164,22 +166,34 @@ async def schedule_map_node(
         plans.append((sub_node_id, i, node_params))
 
     scheduled = False
+    # Adopt tasks left behind by an interrupted scheduler pass before creating
+    # new ones: they already occupy capacity and must not be duplicated.
+    pending_plans: list[tuple[str, int, dict[str, Any]]] = []
     for sub_node_id, i, node_params in plans:
         existing_task = await find_existing_workflow_node_task(
             db,
             run_id=str(run.id),
             node_id=str(sub_node_id),
+            attempt=attempt,
         )
 
-        if existing_task:
-            sub_tasks[sub_node_id] = {
-                "task_id": existing_task.id,
-                "status": existing_task.status.lower(),
-                "map_index": i,
-            }
-            running_count += 1
-            scheduled = True
+        if existing_task is None:
+            pending_plans.append((sub_node_id, i, node_params))
             continue
+
+        sub_status = _normalized_sub_status(existing_task.status)
+        sub_tasks[sub_node_id] = {
+            "task_id": existing_task.id,
+            "status": sub_status,
+            "map_index": i,
+        }
+        if sub_status in active_statuses:
+            running_count += 1
+        scheduled = True
+
+    for sub_node_id, i, node_params in pending_plans:
+        if running_count >= max_parallelism:
+            break
 
         task = await schedule_task_fn(
             db=db,
@@ -216,6 +230,20 @@ async def schedule_map_node(
 
     node_states[node_id] = state
     return scheduled
+
+
+def _workflow_node_attempt(state: dict[str, Any]) -> int:
+    """Return the retry attempt the map node is currently on."""
+    try:
+        return max(1, int(state.get("workflow_node_attempt") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _normalized_sub_status(task_status: Any) -> str:
+    lowered = str(getattr(task_status, "value", task_status) or "").lower()
+    # 子任务状态词表只有 pending/running，排队中按 pending 呈现
+    return "pending" if lowered in ("pending", "queued") else lowered
 
 
 async def reconcile_map_sub_tasks(

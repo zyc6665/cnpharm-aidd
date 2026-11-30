@@ -590,10 +590,13 @@ async def _enforce_project_quota(
         # ``project_usage_*`` 按 ``Task.project_id_expression()`` 过滤）。
         # 对它们做配额校验只会拿一个空 project_id 去查库，没有意义。
         return
+    requires_dcu = _snapshot_gpu_required(extra_data)
+    if requires_dcu is None:
+        requires_dcu = bool(tool.gpu_required)
     await check_submission_allowed(
         db,
         project_id=project_id,
-        requires_dcu=bool(tool.gpu_required),
+        requires_dcu=requires_dcu,
         timeout_sec=_snapshot_timeout_sec(extra_data),
     )
 
@@ -632,6 +635,9 @@ async def _record_quota_rejection(
     本函数吞掉自身异常：记录失败不应该把一次明确的 429 变成 500。
     """
     try:
+        workflow_run_id, workflow_node_id, workflow_node_attempt = _workflow_node_key(
+            command.task_input["params"]
+        )
         task = Task(
             user_id=command.user_id,
             project_id=(command.extra_data or {}).get("project_id"),
@@ -641,6 +647,9 @@ async def _record_quota_rejection(
             priority=command.priority,
             progress=0.0,
             extra_data=dict(command.extra_data),
+            workflow_run_id=workflow_run_id,
+            workflow_node_id=workflow_node_id,
+            workflow_node_attempt=workflow_node_attempt,
         )
         db.add(task)
         await db.flush()
@@ -690,6 +699,21 @@ def _snapshot_timeout_sec(extra_data: dict[str, object]) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _snapshot_gpu_required(extra_data: dict[str, object]) -> bool | None:
+    """Return the resolved GPU requirement from this submission's snapshot.
+
+    ``Tool.gpu_required`` is the static template flag; the resource profile can
+    resolve a different value for the exact tool version the task will run.
+    Quota admission must use the same resolved value the executor sees, or a
+    GPU-bound submission is accounted as a CPU task (and vice versa).
+    """
+    snapshot = extra_data.get("resource_snapshot")
+    if not isinstance(snapshot, dict):
+        return None
+    value = snapshot.get("gpu_required")
+    return value if isinstance(value, bool) else None
 
 
 def _workflow_node_key(params: dict[str, object]) -> tuple[str | None, str | None, int | None]:

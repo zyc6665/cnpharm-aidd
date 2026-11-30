@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.exceptions import ValidationException
+from app.common.exceptions import QuotaExceededException, ValidationException
 from app.common.time import utcnow
 from app.models.users import User
 from app.models.workflows import WorkflowRun
@@ -15,7 +15,7 @@ from app.services.workflow_dependencies import dependencies_satisfied
 from app.services.workflow_loop_scheduler import schedule_loop_node
 from app.services.workflow_map_scheduler import schedule_map_node
 from app.services.workflow_run_failures import mark_workflow_node_failed
-from app.services.workflow_skip import mark_unreachable_nodes_skipped
+from app.services.workflow_skip import skip_dependents_of_failed_nodes
 from app.services.workflow_tool_scheduler import schedule_workflow_node
 from app.services.workflow_validation import (
     is_condition_node,
@@ -23,7 +23,6 @@ from app.services.workflow_validation import (
     is_map_node,
     is_tool_node,
     nodes_by_id,
-    workflow_edges,
 )
 
 
@@ -47,18 +46,31 @@ async def start_ready_workflow_nodes(
     indexed_nodes = nodes_by_id(definition)
     scheduled_count = 0
 
+    # Kill unreachable branches before scheduling: a node whose dependency
+    # already failed (detected by an earlier sync, possibly in another branch)
+    # must never be submitted in this pass.
+    skip_dependents_of_failed_nodes(node_states, definition=definition)
+
     for current_node_id in run.execution_order or []:
         state = dict(node_states.get(current_node_id) or {})
-        if state.get("status") not in {None, "pending", "ready"}:
+        node = indexed_nodes[current_node_id]
+        resuming_map = is_map_node(node) and state.get("status") == "waiting_task"
+        if state.get("status") not in {None, "pending", "ready"} and not resuming_map:
             continue
-        if not dependencies_satisfied(
+        if resuming_map:
+            # A map node keeps its ``waiting_task`` status while its first
+            # batch runs.  Without re-entering the scheduler here, items that
+            # never fit under ``max_parallelism`` were never submitted and the
+            # map waited forever.
+            if not _map_has_pending_items(state, node):
+                continue
+        elif not dependencies_satisfied(
             definition=definition,
             node_states=node_states,
             node_id=current_node_id,
         ):
             continue
 
-        node = indexed_nodes[current_node_id]
         try:
             if is_condition_node(node):
                 if await schedule_condition_node(
@@ -113,12 +125,26 @@ async def start_ready_workflow_nodes(
                 state=dict(node_states.get(current_node_id) or state),
                 error_message=exc.message or str(exc),
             )
+        except QuotaExceededException as exc:
+            # Quota rejection is deterministic for this node too.  Letting it
+            # escape aborted the whole run *and* every other run sharing the
+            # reconciliation batch; leaving the node pending made it retry the
+            # same doomed submission on every sync.
+            mark_workflow_node_failed(
+                run,
+                node_states=node_states,
+                node_id=current_node_id,
+                state=dict(node_states.get(current_node_id) or state),
+                error_message=exc.message or str(exc),
+            )
+
+        # Any failure produced above (invalid contract, quota, condition
+        # evaluation error) must kill its dependents before the next node is
+        # examined: a failed loop body’s downstream used to be schedulable in
+        # the very same pass.
+        skip_dependents_of_failed_nodes(node_states, definition=definition)
 
     run.node_states = node_states
-    # A failed/blocked node can never satisfy its dependents.  Without marking
-    # them skipped the run would wait for work that can never start, and only
-    # the 12h timeout would end it.
-    _skip_descendants_of_failed_nodes(definition=definition, node_states=node_states)
     if scheduled_count > 0:
         run.status = "waiting_task"
         # A node failure no longer stamps the run terminal, but another pass of
@@ -161,27 +187,30 @@ async def start_ready_workflow_nodes(
     return scheduled_count
 
 
-def _skip_descendants_of_failed_nodes(
-    *,
-    definition: dict[str, Any],
-    node_states: dict[str, Any],
-) -> None:
-    """Mark everything downstream of a failed/blocked node as skipped."""
-    failed_node_ids = [
-        node_id
-        for node_id, state in node_states.items()
-        if isinstance(state, dict) and state.get("status") in FAILED_NODE_STATUSES
-    ]
-    for failed_node_id in failed_node_ids:
-        reason = f"Upstream node {failed_node_id} failed"
-        for edge in workflow_edges(definition):
-            if str(edge.get("source") or "") != failed_node_id:
-                continue
-            target = str(edge.get("target") or "")
-            if target:
-                mark_unreachable_nodes_skipped(
-                    node_states,
-                    target,
-                    reason,
-                    definition=definition,
-                )
+def _map_has_pending_items(state: dict[str, Any], node: dict[str, Any]) -> bool:
+    """Whether a running map node still has items that were never submitted.
+
+    ``schedule_map_node`` only starts one batch at a time (``max_parallelism``);
+    the remaining items are submitted by later scheduler passes.  A map node
+    keeps ``waiting_task`` during its first batch, so the scheduler must look
+    inside ``sub_tasks`` instead of skipping every non-pending node.
+    """
+    items = state.get("map_items")
+    if not isinstance(items, list):
+        # Not expanded yet; let schedule_map_node resolve the items.
+        return True
+    sub_tasks = {
+        key: value for key, value in (state.get("sub_tasks") or {}).items()
+        if isinstance(value, dict)
+    }
+    if len(sub_tasks) >= len(items):
+        return False
+    active = sum(
+        1 for sub_state in sub_tasks.values()
+        if sub_state.get("status") in ("pending", "waiting_task", "running")
+    )
+    try:
+        max_parallelism = int(node.get("max_parallelism", 10))
+    except (TypeError, ValueError):
+        max_parallelism = 10
+    return active < max_parallelism

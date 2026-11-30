@@ -143,6 +143,108 @@ async def test_schedule_map_node_validates_every_item_before_scheduling(
 
 
 @pytest.mark.asyncio
+async def test_schedule_map_node_adopts_pending_tasks_against_parallelism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = [{"ligand": "a"}, {"ligand": "b"}, {"ligand": "c"}]
+
+    async def fake_load_tool(db, *, node):
+        return SimpleNamespace(id="tool-1", slug="map-tool")
+
+    def fake_resolve(state, node, tool):
+        return "version-1", "1.0.0"
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id=resolved_version_id)
+
+    async def fake_prepare(
+        db, *, run, node_id, node, node_states, tool, current_user, params, tool_version
+    ):
+        # The shared pass uses the first item with the matching placeholder id.
+        assert params["workflow_node_id"] == "map[0]"
+        assert params["map_item"] == items[0]
+        return PreparedRun(
+            ready=True,
+            project_id="project-1",
+            params=dict(params),
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+            binding_decisions={},
+        )
+
+    validated_indexes: list[int] = []
+
+    def fake_validate(version, params):
+        validated_indexes.append(params["map_index"])
+
+    lookups: list[tuple[str, int]] = []
+
+    async def fake_find_existing(db, *, run_id, node_id, attempt):
+        lookups.append((node_id, attempt))
+        if node_id == "map[0]":
+            return SimpleNamespace(id="existing-task", status="pending")
+        return None
+
+    submitted = []
+
+    async def fake_schedule(**kwargs):
+        submitted.append(kwargs["task_data"])
+        return SimpleNamespace(id="new-task")
+
+    monkeypatch.setattr(map_scheduler_module, "load_available_workflow_tool", fake_load_tool)
+    monkeypatch.setattr(map_scheduler_module, "resolve_tool_version", fake_resolve)
+    monkeypatch.setattr(map_scheduler_module, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(map_scheduler_module, "prepare_workflow_node_run", fake_prepare)
+    monkeypatch.setattr(map_scheduler_module, "validate_parameters_schema", fake_validate)
+    monkeypatch.setattr(
+        map_scheduler_module, "find_existing_workflow_node_task", fake_find_existing
+    )
+
+    node_states = {
+        "map": {
+            "status": "pending",
+            "workflow_node_attempt": 2,
+            "map_items": items,
+            "map_total": 3,
+        }
+    }
+    scheduled = await schedule_map_node(
+        None,
+        current_user=SimpleNamespace(id="user-1"),
+        run=SimpleNamespace(
+            id="run-1",
+            name="run",
+            project_id="project-1",
+            workflow_definition_id="wf-1",
+        ),
+        node_id="map",
+        node={"id": "map", "kind": "map", "over": "upstream.items", "max_parallelism": 2},
+        node_states=node_states,
+        schedule_task_fn=fake_schedule,
+    )
+
+    assert scheduled is True
+    # Every item is validated before any submission, even the ones beyond the
+    # current parallelism window.
+    assert validated_indexes == [0, 1, 2]
+    assert [lookup[1] for lookup in lookups] == [2, 2, 2]
+    # The adopted pending task occupies one of two slots; only one new task may
+    # be queued and the third item waits for the next pass.
+    assert len(submitted) == 1
+    new_task = submitted[0]
+    assert new_task.tool_id == "tool-1"
+    assert new_task.params["workflow_node_id"] == "map[1]"
+    assert new_task.params["workflow_node_attempt"] == 2
+    sub_tasks = node_states["map"]["sub_tasks"]
+    assert sub_tasks["map[0]"]["task_id"] == "existing-task"
+    assert sub_tasks["map[0]"]["status"] == "pending"
+    assert sub_tasks["map[1]"]["task_id"] == "new-task"
+    assert "map[2]" not in sub_tasks
+    assert node_states["map"]["status"] == "waiting_task"
+
+
+@pytest.mark.asyncio
 async def test_reconcile_map_sub_tasks_returns_false_without_sub_tasks():
     state = {"status": "waiting_task"}
     node_states = {"map": state}

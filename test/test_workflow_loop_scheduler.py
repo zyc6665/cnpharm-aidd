@@ -110,6 +110,94 @@ async def test_schedule_loop_node_prepares_all_body_nodes_before_scheduling(
 
 
 @pytest.mark.asyncio
+async def test_schedule_loop_node_submits_each_body_node_with_its_own_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_load_tool(db, *, node):
+        return SimpleNamespace(id=f"tool-{node.get('tool_slug')}", slug=node.get("tool_slug"))
+
+    def fake_resolve(state, node, tool):
+        return f"version-{tool.id}", "1.0.0"
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id=resolved_version_id)
+
+    async def fake_prepare(
+        db, *, run, node_id, node, node_states, tool, current_user, params, tool_version
+    ):
+        return PreparedRun(
+            ready=True,
+            project_id="project-1",
+            params=dict(params),
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+            binding_decisions={},
+        )
+
+    lookups: list[tuple[str, int]] = []
+
+    async def fake_find_existing(db, *, run_id, node_id, attempt):
+        lookups.append((node_id, attempt))
+        return None
+
+    submitted = []
+
+    async def fake_schedule(**kwargs):
+        task_data = kwargs["task_data"]
+        submitted.append(task_data)
+        return SimpleNamespace(id=f"task-{len(submitted)}")
+
+    monkeypatch.setattr(loop_scheduler_module, "load_available_workflow_tool", fake_load_tool)
+    monkeypatch.setattr(loop_scheduler_module, "resolve_tool_version", fake_resolve)
+    monkeypatch.setattr(loop_scheduler_module, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(loop_scheduler_module, "prepare_workflow_node_run", fake_prepare)
+    monkeypatch.setattr(
+        loop_scheduler_module, "find_existing_workflow_node_task", fake_find_existing
+    )
+
+    node_states = {"loop": {"status": "pending", "workflow_node_attempt": 2}}
+    scheduled = await schedule_loop_node(
+        None,
+        current_user=SimpleNamespace(id="user-1"),
+        run=SimpleNamespace(
+            id="run-1",
+            name="run",
+            project_id="project-1",
+            workflow_definition_id="wf-1",
+        ),
+        node_id="loop",
+        node={
+            "id": "loop",
+            "kind": "loop",
+            "body": [
+                {"id": "prep", "tool_slug": "protein-prep"},
+                {"id": "md", "tool_slug": "gromacs-md"},
+            ],
+        },
+        node_states=node_states,
+        schedule_task_fn=fake_schedule,
+    )
+
+    assert scheduled is True
+    # Each body node must run its own tool, not the last one iterated.
+    assert [task.tool_id for task in submitted] == ["tool-protein-prep", "tool-gromacs-md"]
+    assert [task.params["workflow_node_id"] for task in submitted] == [
+        "loop/prep[1]",
+        "loop/md[1]",
+    ]
+    # A retried loop must use the incremented attempt for both the idempotency
+    # lookup and the new task rows, otherwise it collides with the old attempt.
+    assert [lookup[1] for lookup in lookups] == [2, 2]
+    assert [task.params["workflow_node_attempt"] for task in submitted] == [2, 2]
+    assert node_states["loop"]["status"] == "waiting_task"
+    assert node_states["loop"]["loop_body_states"] == {
+        "prep": {"task_id": "task-1", "status": "waiting_task"},
+        "md": {"task_id": "task-2", "status": "waiting_task"},
+    }
+
+
+@pytest.mark.asyncio
 async def test_reconcile_loop_body_returns_false_without_body_states():
     state = {"status": "waiting_task"}
     node_states = {"loop": state}

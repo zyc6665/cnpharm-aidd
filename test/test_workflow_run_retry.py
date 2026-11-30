@@ -43,6 +43,7 @@ def test_prepare_workflow_node_retry_resets_failed_node_and_lineage():
     assert run.finished_at is None
     assert retried_state == {
         "status": "pending",
+        "workflow_node_attempt": 2,
         "tool_slug": "protein-prep",
         "tool_id": None,
         "tool_version_id": None,
@@ -55,6 +56,35 @@ def test_prepare_workflow_node_retry_resets_failed_node_and_lineage():
     }
     assert run.node_states["dock"] == {"status": "pending"}
     assert run.artifact_lineage == {}
+
+
+def test_prepare_workflow_node_retry_increments_attempt_from_previous_attempt():
+    definition = {
+        "nodes": [{"id": "dock", "kind": "tool", "tool_slug": "docking"}],
+        "edges": [],
+    }
+    run = SimpleNamespace(
+        status="failure",
+        error_message="second failure",
+        finished_at="2026-11-30T00:00:00Z",
+        definition=definition,
+        execution_order=["dock"],
+        node_states={
+            "dock": {
+                "status": "failure",
+                "workflow_node_attempt": 2,
+                "task_id": "attempt-two-task",
+            }
+        },
+        artifact_lineage={},
+    )
+
+    prepare_workflow_node_retry(run, node_id="dock")
+
+    # The retry must get a fresh (run, node, attempt) key; reusing attempt 2
+    # would collide with the failed task row and the node would never rerun.
+    assert run.node_states["dock"]["workflow_node_attempt"] == 3
+    assert "task_id" not in run.node_states["dock"]
 
 
 def test_prepare_workflow_node_retry_restores_downstream_skipped_by_failure():
