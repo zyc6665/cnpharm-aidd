@@ -88,7 +88,7 @@
 
 > **参数契约（v1.29，2026-11-30）**：所有建任务入口（单项任务、结构预测/口袋预测、工作流节点）都会按所选工具版本的 `parameters_schema` 校验 `params`：类型、枚举、`minimum`/`maximum`、`additionalProperties` 一律以服务端 schema 为准，UI 的输入上限只是同一份 schema 的渲染结果。工作流注入字段（`workflow_run_id`、`workflow_definition_id`、`workflow_node_id`、`workflow_node_type`、`workflow_node_attempt`、`loop_iteration`、`map_item`、`map_index`、`input_files`、`builtin_inputs`）与值为 `null` 的可选字段不参与校验。不满足时返回 `422`，`detail` 含 `field` 与 `schema_path`。
 >
-> `gromacs-md` 自 1.1.0+（迁移 `20261130_01`）起 `nsteps.maximum=100000000`（2 fs/步、200 ns），并新增 `output_interval`（默认 500 步，长时程模拟可调大以控制轨迹体积）。
+> `gromacs-md` 自 1.1.0+（迁移 `20261130_01`）起 `nsteps.maximum=100000000`（模拟时长为 `nsteps × dt`，2 fs 下即 200 ns），并新增 `output_interval`（默认 500 步，长时程模拟可调大以控制轨迹体积）。
 
 ---
 
