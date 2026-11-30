@@ -163,7 +163,7 @@
                     type="primary"
                     size="small"
                     class="tool-use-button"
-                    @click.stop="goToDetail(tool)"
+                    @click.stop="goToWorkspace(tool)"
                   >
                     <PlayCircleOutlined />
                     {{ t('tools.useNow') }}
@@ -344,14 +344,14 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   }
 
   const goToDetail = (tool: Tool) => {
-    // 有专用工作台的能力族（分子生成 / 多肽 / 虚拟筛选 / 性质预测 / MD）走专用页；
-    // 其余工具走通用 /tools/:id 表单。项目内「单步工具」使用同一套页面。
-    const workspace = resolveToolWorkspace(tool)
-    if (workspace) {
-      router.push(workspace)
-      return
-    }
     router.push(`/tools/${tool.id}`)
+  }
+
+  const goToWorkspace = (tool: Tool) => {
+    // 「立即使用」优先进入专用工作台（分子生成 / 多肽 / 虚拟筛选 / 性质预测 / MD）；
+    // 没有专用页的工具回落到通用 /tools/:id 表单。卡片主体始终进详情页。
+    const workspace = resolveToolWorkspace(tool)
+    router.push(workspace ?? `/tools/${tool.id}`)
   }
 
   onMounted(async () => {

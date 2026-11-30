@@ -100,8 +100,14 @@ export function useModelOptions(
       const storedValid = next.some(option => option.slug === stored)
       const initialValid = Boolean(initialSlug) && next.some(option => option.slug === initialSlug)
       const fallback = next.find(option => option.slug === defaultSlug)?.slug ?? next[0]?.slug ?? defaultSlug
-      selectedSlug.value = initialValid ? (initialSlug as string) : (storedValid ? stored : fallback)
-      if (selectedSlug.value) persist(selectedSlug.value)
+      if (initialValid) {
+        // URL 指定的模型只作为本次打开页面的预选，不覆盖用户记住的默认模型；
+        // 用户之后手动切换时仍由下面的 watch 正常持久化。
+        selectedSlug.value = initialSlug as string
+      } else {
+        selectedSlug.value = storedValid ? stored : fallback
+        if (selectedSlug.value) persist(selectedSlug.value)
+      }
     } catch {
       error.value = 'load-failed'
       options.value = []
