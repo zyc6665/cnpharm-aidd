@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -527,6 +528,11 @@ async def test_minio_download_streams_without_loading_whole_file(
             assert path == object_path
             return True
 
+        async def get_info(self, path: str):
+            assert path == object_path
+            # 对象实际大小与数据库记录不同：响应头必须采用这里的大小。
+            return SimpleNamespace(size=len(content))
+
         def open_stream(self, path: str, chunk_size: int = 1024 * 1024):
             assert path == object_path
 
@@ -543,12 +549,13 @@ async def test_minio_download_streams_without_loading_whole_file(
         owner_id=current_user.id,
         filename="trajectory.dcd",
         content_type="application/octet-stream",
-        size_bytes=len(content),
         sha256=hashlib.sha256(content).hexdigest(),
         source_type=FileSourceType.TOOL_OUTPUT.value,
         storage_backend="minio",
         storage_path=object_path,
         is_public=True,
+        # 故意写旧值：下载响应必须按 MinIO 对象的实际大小返回 Content-Length。
+        size_bytes=1,
     )
     db_session.add(file_record)
     await db_session.commit()

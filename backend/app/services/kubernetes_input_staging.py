@@ -75,49 +75,54 @@ async def stage_kubernetes_inputs(
             seen_file_ids.add(normalized_file_id)
             record = records[normalized_file_id]
             staged_path = Path(staging_dir) / f"input-{index}.bin"
-            actual_sha, size_bytes = await _stage_input(
-                storage,
-                record,
-                destination=staged_path,
-            )
-            expected_sha = str(record.sha256 or "").lower()
-            if actual_sha != expected_sha:
-                raise KubernetesInputStagingError(
-                    f"Kubernetes input checksum mismatch for file {normalized_file_id}"
+            try:
+                actual_sha, size_bytes = await _stage_input(
+                    storage,
+                    record,
+                    destination=staged_path,
                 )
+                expected_sha = str(record.sha256 or "").lower()
+                if actual_sha != expected_sha:
+                    raise KubernetesInputStagingError(
+                        f"Kubernetes input checksum mismatch for file {normalized_file_id}"
+                    )
 
-            slot_name = slot_by_file_id.get(normalized_file_id)
-            input_name = _safe_segment(slot_name or f"file-{index}")
-            filename = _input_filename(str(record.filename or "file"), normalized_file_id)
-            binding = binding_by_file_id.get(normalized_file_id, {})
-            object_key = "/".join(
-                (
-                    normalized_prefix,
-                    _safe_segment(str(task.id)),
-                    _safe_segment(attempt_id),
-                    input_name,
-                    _safe_segment(filename),
+                slot_name = slot_by_file_id.get(normalized_file_id)
+                input_name = _safe_segment(slot_name or f"file-{index}")
+                filename = _input_filename(str(record.filename or "file"), normalized_file_id)
+                binding = binding_by_file_id.get(normalized_file_id, {})
+                object_key = "/".join(
+                    (
+                        normalized_prefix,
+                        _safe_segment(str(task.id)),
+                        _safe_segment(attempt_id),
+                        input_name,
+                        _safe_segment(filename),
+                    )
                 )
-            )
-            with staged_path.open("rb") as handle:
-                await storage.upload_stream(
-                    handle,
-                    object_key,
-                    size_bytes,
-                    getattr(record, "content_type", None),
+                with staged_path.open("rb") as handle:
+                    await storage.upload_stream(
+                        handle,
+                        object_key,
+                        size_bytes,
+                        getattr(record, "content_type", None),
+                    )
+                inputs.append(
+                    ExecutionInput(
+                        artifact_version_id=str(version_by_slot.get(slot_name) or normalized_file_id),
+                        name=input_name,
+                        uri=object_key,
+                        sha256=actual_sha,
+                        role=binding.get("role"),
+                        artifact_type=binding.get("artifact_type"),
+                        content_type=getattr(record, "content_type", None),
+                        metadata=binding.get("metadata"),
+                    )
                 )
-            inputs.append(
-                ExecutionInput(
-                    artifact_version_id=str(version_by_slot.get(slot_name) or normalized_file_id),
-                    name=input_name,
-                    uri=object_key,
-                    sha256=actual_sha,
-                    role=binding.get("role"),
-                    artifact_type=binding.get("artifact_type"),
-                    content_type=getattr(record, "content_type", None),
-                    metadata=binding.get("metadata"),
-                )
-            )
+            finally:
+                # 每个输入上传/校验完立即删除；否则数十 GB 的临时文件会
+                # 一直堆到整批输入处理结束。
+                staged_path.unlink(missing_ok=True)
     return inputs
 
 

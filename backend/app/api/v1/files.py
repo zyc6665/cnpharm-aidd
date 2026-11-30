@@ -487,12 +487,16 @@ async def download_file(
 
     if file.storage_backend == "minio":
         storage = get_storage_backend("minio")
-        if not await storage.exists(file.storage_path):
+        # 以对象实际大小为准：数据库里的 size_bytes 可能落后于对象（重传或修复后），
+        # 写错 Content-Length 会让客户端按旧长度截断或一直等待。
+        stored = await storage.get_info(file.storage_path)
+        if stored is None:
             raise NotFoundException("文件已被删除")
         # 轨迹/大产物可达数十 GB：按块转发，不能整文件读入内存。
-        headers = {"Content-Disposition": content_disposition(file.filename)}
-        if file.size_bytes:
-            headers["Content-Length"] = str(file.size_bytes)
+        headers = {
+            "Content-Disposition": content_disposition(file.filename),
+            "Content-Length": str(stored.size),
+        }
         response = StreamingResponse(
             open_stored_stream(file, storage),
             media_type=file.content_type,
