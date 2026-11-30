@@ -131,6 +131,8 @@ def _replace_digest(config: dict, source: str, target: str) -> bool:
 
 
 def _rewrite(bind, *, forward: bool) -> None:
+    # 只迁移 tools.current_version_id 指向的当前版本；同 slug 的历史版本行
+    # 不参与调度，保留旧 digest 不会影响运行，故不做批量回写。
     row = bind.execute(
         sa.text(
             "SELECT v.id, v.version, v.changelog, v.config FROM tools t "
