@@ -733,6 +733,92 @@ async def test_prepare_run_uses_selected_candidate_version_contract(
         )
 
 
+def _bounded_ssh_config() -> dict:
+    return {
+        "type": "ssh_job",
+        "parameters_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "nsteps": {"type": "integer", "minimum": 1, "maximum": 100000000},
+                "device": {"type": "string", "enum": ["auto", "cpu", "gpu"]},
+            },
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_enforces_parameters_schema_upper_bound(
+    db_session: AsyncSession,
+) -> None:
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="bounded-schema-ssh",
+        config=_bounded_ssh_config(),
+    )
+
+    with pytest.raises(ValidationException, match="参数校验失败") as exc_info:
+        await prepare_run(
+            db_session,
+            input=RunPreparationInput(
+                tool=tool,
+                tool_version=version,
+                context=RunContext(
+                    surface="tool_detail",
+                    user_id=str(owner.id),
+                    project_id="project-1",
+                ),
+                params={"nsteps": 100000001},
+                file_ids=[],
+                input_bindings={},
+                standard_input_uploads={},
+            ),
+        )
+
+    assert exc_info.value.detail["field"] == "nsteps"
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_ignores_platform_params_and_null_optional_values(
+    db_session: AsyncSession,
+) -> None:
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="bounded-schema-platform-keys",
+        config=_bounded_ssh_config(),
+    )
+
+    prepared = await prepare_run(
+        db_session,
+        input=RunPreparationInput(
+            tool=tool,
+            tool_version=version,
+            context=RunContext(
+                surface="workflow_node",
+                user_id=str(owner.id),
+                project_id="project-1",
+            ),
+            params={
+                "nsteps": 2500,
+                "device": None,
+                "workflow_node_type": "tool",
+                "workflow_node_attempt": 1,
+            },
+            file_ids=[],
+            input_bindings={},
+            standard_input_uploads={},
+        ),
+    )
+
+    assert prepared.ready is True
+    assert prepared.params["nsteps"] == 2500
+    assert prepared.params["device"] is None
+
+
 @pytest.mark.asyncio
 async def test_prepare_workflow_node_run_projects_workflow_input_to_builtin(
     db_session: AsyncSession,

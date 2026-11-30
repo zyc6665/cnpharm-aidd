@@ -535,9 +535,10 @@ async def submit_structure_prediction(
         slugs=STRUCTURE_PREDICT_TOOL_SLUGS,
         requested_slug=data.model_ref.name if data.model_ref else None,
     )
+    # ``parameters_schema`` 校验对 boltz2 等工具是 ``additionalProperties: false``：
+    # ``seq_length`` 只是蛋白质元数据（界面展示用），不能混进执行参数。
     params: dict[str, Any] = {
         "sequence": protein.sequence,
-        "seq_length": protein.seq_length,
         **data.params,
     }
     return await create_and_schedule_tool_task(

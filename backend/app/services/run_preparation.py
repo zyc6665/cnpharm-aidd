@@ -8,6 +8,7 @@ from typing import Any, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.exceptions import ValidationException
 from app.models.files import File as FileModel
 from app.services.artifact_binding_resolver import resolve_artifact_binding
 from app.services.run_input_validation import (
@@ -32,9 +33,26 @@ from app.services.workflow_run_input_sources import (
     WorkflowInputSources,
     resolve_workflow_input_sources,
 )
+from app.tools.schema_validator import SchemaValidationError, ToolSchemaValidator
 
 
 RunSurface = Literal["tool_detail", "standalone_node", "workflow_node", "agent_plan"]
+
+# Keys the platform (not the user) injects into task params: workflow routing,
+# loop/map state, and legacy executor inputs.  They are not part of any tool's
+# user-facing ``parameters_schema`` and must not trip ``additionalProperties``.
+_PLATFORM_INJECTED_PARAM_KEYS = frozenset({
+    "workflow_run_id",
+    "workflow_node_id",
+    "workflow_definition_id",
+    "workflow_node_type",
+    "workflow_node_attempt",
+    "loop_iteration",
+    "map_item",
+    "map_index",
+    "input_files",
+    "builtin_inputs",
+})
 
 
 @dataclass(frozen=True)
@@ -88,6 +106,7 @@ async def prepare_run(db: AsyncSession, *, input: RunPreparationInput) -> Prepar
         file_ids=file_ids,
         project_id=project_id,
     )
+    _validate_parameters_schema(input.tool_version, params)
     input_bindings = normalize_string_mapping(input.input_bindings)
     standard_input_uploads = normalize_string_mapping(input.standard_input_uploads)
 
@@ -182,6 +201,54 @@ async def prepare_run(db: AsyncSession, *, input: RunPreparationInput) -> Prepar
         binding_decisions=binding_decisions,
         blocked_reason=blocked_reason,
     )
+
+
+def _parameters_schema(tool_version: Any) -> dict[str, Any] | None:
+    """Return the run-time parameter schema for the exact tool version, if any."""
+    if tool_version is None:
+        return None
+    config = tool_version_config(tool_version)
+    candidates: list[Any] = [config.get("parameters_schema")]
+    manifest = config.get("tool_package_manifest")
+    if isinstance(manifest, dict):
+        candidates.append(manifest.get("parameters_schema"))
+    for schema in candidates:
+        if (
+            isinstance(schema, dict)
+            and isinstance(schema.get("properties"), dict)
+            and schema["properties"]
+        ):
+            return schema
+    return None
+
+
+def _validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> None:
+    """Enforce ``parameters_schema`` so API creation and the UI share one limit set.
+
+    Only user-controlled keys are validated: workflow routing/loop/map keys and
+    legacy executor inputs are platform-injected.  ``None`` values are treated
+    as "not provided" because optional form fields submit null.
+    """
+    schema = _parameters_schema(tool_version)
+    if schema is None:
+        return
+    instance = {
+        key: value
+        for key, value in params.items()
+        if key not in _PLATFORM_INJECTED_PARAM_KEYS and value is not None
+    }
+    try:
+        ToolSchemaValidator.validate_input_params(instance, schema, raise_exception=True)
+    except SchemaValidationError as exc:
+        detail = {
+            key: value
+            for key, value in {"field": exc.field, "schema_path": exc.schema_path}.items()
+            if value is not None
+        }
+        raise ValidationException(
+            f"参数校验失败：{exc.field or 'params'} {exc.message}",
+            detail=detail,
+        ) from exc
 
 
 async def _include_legacy_input_files(
