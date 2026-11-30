@@ -84,6 +84,66 @@ def test_definition_decodes_percent_encoded_pointer_tokens() -> None:
     assert validate_json_schema_definition(schema) is schema
 
 
+def test_definition_decodes_encoded_slash_before_pointer_split() -> None:
+    # ``%2F`` is a separator once the whole fragment is percent-decoded, so it
+    # must address a nested schema position, not a definition literally named
+    # ``x/properties/y``.  Registration and run time must agree on this.
+    schema = {
+        "type": "object",
+        "properties": {"mode": {"$ref": "#/definitions/nested%2Fproperties%2Fmode"}},
+        "definitions": {
+            "nested": {
+                "type": "object",
+                "properties": {"mode": {"type": "string", "enum": ["fast"]}},
+            },
+        },
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+    ToolSchemaValidator.validate_input_params(
+        {"mode": "fast"}, schema, raise_exception=True
+    )
+
+
+def test_definition_resolves_slash_named_definition_via_rfc6901_escape() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$ref": "#/definitions/a~1b"}},
+        "definitions": {"a/b": {"type": "string"}},
+    }
+
+    assert validate_json_schema_definition(schema) is schema
+
+
+def test_definition_rejects_reference_into_instance_value() -> None:
+    # ``#/properties/x/default`` resolves to an object that merely looks like a
+    # schema; the runtime rejects it, so registration must reject it too.
+    schema = {
+        "type": "object",
+        "properties": {
+            "x": {"type": "object", "default": {"type": "string"}},
+        },
+        "definitions": {},
+    }
+    schema["properties"]["y"] = {"$ref": "#/properties/x/default"}
+
+    with pytest.raises(ValueError, match="not to a value"):
+        validate_json_schema_definition(schema)
+
+
+def test_definition_rejects_reference_cycle_through_all_of() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$ref": "#/definitions/a"}},
+        "definitions": {
+            "a": {"allOf": [{"$ref": "#/definitions/a"}]},
+        },
+    }
+
+    with pytest.raises(ValueError, match="circular"):
+        validate_json_schema_definition(schema)
+
+
 def test_definition_ignores_ref_like_literals_in_default_values() -> None:
     # ``default`` holds an instance value, not a schema: a literal object with a
     # ``$ref`` key must not be treated as a reference.

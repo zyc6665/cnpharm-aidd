@@ -36,7 +36,12 @@ from app.services.workflow_run_input_sources import (
     resolve_workflow_input_sources,
 )
 from app.tool_packages.config_resolver import tool_package_manifest_data
-from app.tools.schema_validator import SchemaValidationError, ToolSchemaValidator
+from app.tools.schema_validator import (
+    SchemaValidationError,
+    ToolSchemaValidator,
+    resolve_local_schema_ref,
+    schema_accepts_null,
+)
 
 
 RunSurface = Literal["tool_detail", "standalone_node", "workflow_node", "agent_plan"]
@@ -230,16 +235,41 @@ def parameters_schema_for_version(tool_version: Any) -> dict[str, Any] | None:
     return _parameters_schema(tool_version)
 
 
-def _schema_declares_parameter(schema: Any, key: str) -> bool:
+def _schema_declares_parameter(
+    schema: Any,
+    key: str,
+    *,
+    root: dict[str, Any] | None = None,
+    visited: set[str] | None = None,
+) -> bool:
     """Return whether a schema declares ``key`` anywhere it constrains instances.
 
     Platform-injected keys must only be exempt from validation when the tool
     contract does not mention them.  A schema may declare a colliding name
-    through ``allOf``/``anyOf``/``oneOf`` branches or ``patternProperties``;
-    missing those forms silently strips a value the contract requires.
+    through ``$ref``, ``allOf``/``anyOf``/``oneOf`` branches, or
+    ``patternProperties``; missing those forms silently strips a value the
+    contract requires.
     """
     if not isinstance(schema, dict):
         return False
+    if root is None:
+        root = schema
+    if visited is None:
+        visited = set()
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#") and ref != "#" and ref not in visited:
+        visited.add(ref)
+        try:
+            target = resolve_local_schema_ref(root, ref)
+        except (KeyError, ValueError, IndexError):
+            target = None
+        if isinstance(target, dict) and _schema_declares_parameter(
+            target,
+            key,
+            root=root,
+            visited=visited,
+        ):
+            return True
     properties = schema.get("properties")
     if isinstance(properties, dict) and key in properties:
         return True
@@ -254,7 +284,7 @@ def _schema_declares_parameter(schema: Any, key: str) -> bool:
     for combinator in ("allOf", "anyOf", "oneOf"):
         branches = schema.get(combinator)
         if isinstance(branches, list) and any(
-            _schema_declares_parameter(branch, key)
+            _schema_declares_parameter(branch, key, root=root, visited=visited)
             for branch in branches
             if isinstance(branch, dict)
         ):
@@ -267,38 +297,58 @@ def schema_declares_parameter(schema: Any, key: str) -> bool:
     return _schema_declares_parameter(schema, key)
 
 
-def _schema_allows_null(schema: Any) -> bool:
-    """Return whether ``null`` is a valid instance for this schema."""
+def _schema_allows_null(schema: Any, *, root: dict[str, Any] | None = None) -> bool:
+    """Return whether ``null`` is a valid instance for this schema.
+
+    Delegated to the same offline Draft-07 validator used to enforce the
+    contract, so ``$ref`` targets, ``oneOf`` exclusivity, and ``allOf``
+    intersections are evaluated exactly instead of approximated.  ``root`` is
+    required for field schemas that reference the document's ``definitions``.
+    """
+    return schema_accepts_null(schema, root=root)
+
+
+def _unconditionally_required_names(
+    schema: Any,
+    *,
+    root: dict[str, Any] | None = None,
+    visited: set[str] | None = None,
+) -> set[str]:
+    """Collect ``required`` names that apply to every valid instance.
+
+    ``allOf`` combines schemas with AND, so a ``required`` declared in any
+    branch (or behind a local ``$ref``) is unconditional.  ``anyOf``/``oneOf``
+    requirements are conditional and deliberately ignored: treating them as
+    unconditional would reject valid instances.
+    """
     if not isinstance(schema, dict):
-        return False
-    schema_type = schema.get("type")
-    if schema_type == "null":
-        return True
-    if isinstance(schema_type, list) and "null" in schema_type:
-        return True
-    if "const" in schema and schema.get("const") is None:
-        return True
-    enum = schema.get("enum")
-    if isinstance(enum, list) and any(item is None for item in enum):
-        return True
-    for combinator in ("anyOf", "oneOf"):
-        branches = schema.get(combinator)
-        if isinstance(branches, list) and any(
-            _schema_allows_null(branch) for branch in branches
-        ):
-            return True
+        return set()
+    if root is None:
+        root = schema
+    if visited is None:
+        visited = set()
+    names: set[str] = set()
+    required = schema.get("required")
+    if isinstance(required, list):
+        names.update(str(name) for name in required)
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#") and ref != "#" and ref not in visited:
+        visited.add(ref)
+        try:
+            target = resolve_local_schema_ref(root, ref)
+        except (KeyError, ValueError, IndexError):
+            target = None
+        if isinstance(target, dict):
+            names.update(
+                _unconditionally_required_names(target, root=root, visited=visited)
+            )
     all_of = schema.get("allOf")
-    if isinstance(all_of, list) and all_of and all(
-        _schema_allows_null(branch) for branch in all_of
-    ):
-        return True
-    if not schema_type and not any(
-        keyword in schema
-        for keyword in ("const", "enum", "anyOf", "oneOf", "allOf", "$ref")
-    ):
-        # No type constraint: JSON Schema accepts any instance, null included.
-        return True
-    return False
+    if isinstance(all_of, list):
+        for branch in all_of:
+            names.update(
+                _unconditionally_required_names(branch, root=root, visited=visited)
+            )
+    return names
 
 
 def _platform_parameter_keys(
@@ -337,8 +387,7 @@ def _normalized_parameters(schema: dict[str, Any], params: dict[str, Any]) -> di
     """
     properties = schema.get("properties")
     properties = properties if isinstance(properties, dict) else {}
-    required = schema.get("required")
-    required_names = set(required) if isinstance(required, list) else set()
+    required_names = _unconditionally_required_names(schema)
     platform_keys = _platform_parameter_keys(schema, params)
     instance: dict[str, Any] = {}
     for key, value in params.items():
@@ -349,7 +398,7 @@ def _normalized_parameters(schema: dict[str, Any], params: dict[str, Any]) -> di
             value is None
             and key in properties
             and key not in required_names
-            and not _schema_allows_null(field_schema)
+            and not _schema_allows_null(field_schema, root=schema)
         ):
             continue
         instance[key] = value
@@ -359,7 +408,7 @@ def _normalized_parameters(schema: dict[str, Any], params: dict[str, Any]) -> di
         if "default" not in field_schema:
             continue
         default = field_schema["default"]
-        if default is None and not _schema_allows_null(field_schema):
+        if default is None and not _schema_allows_null(field_schema, root=schema):
             continue
         instance[key] = copy.deepcopy(default)
     return instance
