@@ -14,8 +14,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -354,6 +358,204 @@ def test_parse_gnina_stdout_key_value_lines():
 
 def test_parse_gnina_stdout_ignores_noise():
     assert gnina.parse_gnina_stdout("Reading receptor...\nDone.\n") == []
+
+
+@pytest.mark.parametrize("mode", ["minimize", "score_only"])
+def test_pose_modes_accept_missing_box(mode):
+    assert gnina.resolve_box_plan({}, mode=mode) is None
+    command = _box(mode=mode, box=None)
+    assert f"--{mode}" in command
+    assert not any(arg.startswith(("--center_", "--size_", "--autobox_")) for arg in command)
+    assert gnina.resolve_box_plan(
+        {"center_x": 1, "center_y": 2, "center_z": 3}, mode=mode
+    ).source == "explicit"
+    with pytest.raises(SystemExit, match="docking box is undefined"):
+        gnina.resolve_box_plan({"center_x": 1}, mode=mode)
+
+
+@pytest.mark.parametrize("mode", ["dock", "template_dock"])
+def test_docking_modes_require_box(mode):
+    with pytest.raises(SystemExit, match="docking box is undefined"):
+        gnina.resolve_box_plan({}, mode=mode)
+    with pytest.raises(SystemExit, match="docking box is undefined"):
+        _box(mode=mode, box=None)
+
+
+def test_parse_gnina_stdout_accepts_scientific_notation():
+    expected = {
+        "minimized_affinity": -1.23e-05,
+        "cnn_score": 8e-2,
+        "cnn_affinity": 7.5e1,
+    }
+    text = "Affinity: -1.23e-05 kcal/mol\nCNNscore = +.8E-1\nCNNaffinity: 7.5e+1\n"
+    assert gnina.parse_gnina_stdout(text) == [pytest.approx(expected)]
+    table = "1 -1.23e-05 0 +.8E-1 7.5e+1\n"
+    assert gnina.parse_gnina_stdout(table) == [pytest.approx(dict(expected, mode=1))]
+
+
+def test_prepare_receptor_converts_cif_before_stripping(tmp_path, monkeypatch):
+    cif = tmp_path / "receptor.cif"
+    cif.touch()
+    calls = []
+
+    def mock_run(command, **kwargs):
+        calls.append(command[0])
+        assert kwargs["timeout"] == gnina.RECEPTOR_PREP_TIMEOUT_SEC
+        assert kwargs["check"] is True
+        if command[0] == "obabel":
+            assert command[1:4] == ["-immcif", str(cif), "-opdb"]
+            _receptor_pdb(Path(command[-1]))
+        else:
+            assert command[0] == "mk_prepare_receptor.py"
+            cleaned = Path(command[command.index("--read_pdb") + 1])
+            content = cleaned.read_text(encoding="utf-8")
+            assert "HOH" not in content and "LIG" not in content
+            assert "MET" in content and " MSE " in content
+            (tmp_path / "receptor.pdbqt").touch()
+
+    monkeypatch.setattr(gnina.subprocess, "run", mock_run)
+    receptor, removed = gnina.prepare_receptor(cif, tmp_path)
+    assert receptor == tmp_path / "receptor.pdbqt"
+    # Waters are removed silently. Other non-polymer heterogens are recorded.
+    assert removed == ["LIG:A:301"]
+    assert calls == ["obabel", "mk_prepare_receptor.py"]
+
+
+@pytest.mark.parametrize("failure,match", [
+    ("missing", "not installed"),
+    ("invalid", "no PDB atom records"),
+    ("error", "exited with 2"),
+    ("timeout", "timed out"),
+])
+def test_prepare_receptor_rejects_failed_cif_conversion(tmp_path, monkeypatch, failure, match):
+    def mock_run(command, **kwargs):
+        assert command[0] == "obabel"
+        if failure == "missing":
+            raise FileNotFoundError
+        if failure == "error":
+            raise subprocess.CalledProcessError(2, command, stderr="invalid CIF")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        Path(command[-1]).write_text("END\n", encoding="utf-8")
+
+    monkeypatch.setattr(gnina.subprocess, "run", mock_run)
+    with pytest.raises(SystemExit, match=f"cannot convert CIF receptor.*{match}"):
+        gnina.prepare_receptor(tmp_path / "broken.cif", tmp_path)
+
+
+def test_prepare_receptor_rejects_meeko_timeout(tmp_path, monkeypatch):
+    def mock_run(command, **kwargs):
+        assert command[0] == "mk_prepare_receptor.py"
+        assert kwargs["timeout"] == gnina.RECEPTOR_PREP_TIMEOUT_SEC
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(gnina.subprocess, "run", mock_run)
+    with pytest.raises(SystemExit, match="mk_prepare_receptor.py timed out"):
+        gnina.prepare_receptor(_receptor_pdb(tmp_path / "receptor.pdb"), tmp_path)
+
+
+def test_run_gnina_uses_timeout_and_logs_partial_output(tmp_path, monkeypatch):
+    def mock_run(command, **kwargs):
+        assert kwargs["timeout"] == 7
+        raise subprocess.TimeoutExpired(command, 7, output=b"partial score", stderr=b"warning")
+
+    monkeypatch.setenv("GNINA_CMD_TIMEOUT_SEC", "7")
+    monkeypatch.setattr(gnina.subprocess, "run", mock_run)
+    log = tmp_path / "gnina.log"
+    with pytest.raises(RuntimeError, match="gnina timed out after 7s"):
+        gnina.run_gnina(["gnina"], log)
+    assert log.read_text(encoding="utf-8") == "partial score\nwarning\ngnina timed out after 7s\n"
+
+
+@pytest.mark.parametrize("mode,successes", [("minimize", 0), ("minimize", 1), ("score_only", 1)])
+def test_main_reports_batch_status_and_accepts_pose_input_without_box(
+    tmp_path, monkeypatch, mode, successes
+):
+    Chem = pytest.importorskip("rdkit.Chem")
+    from app.execution.standard_contracts import StandardExecutionResult
+
+    work = tmp_path / "work"
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+    output = tmp_path / "output"
+    _receptor_pdb(inputs / "protein.pdb")
+    # An unrelated file must not be selected as the pose mode's pocket or template.
+    (inputs / "unrelated_pocket.pdb").touch()
+    params = tmp_path / "params.json"
+    params.write_text(json.dumps({"params": {"mode": mode, "device": "cpu"}}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "gnina_platform.py", "--input-dir", str(inputs), "--work-dir", str(work),
+        "--output-dir", str(output), "--params-json", str(params),
+    ])
+    monkeypatch.setattr(gnina, "prepare_receptor", lambda *_: (work / "receptor.pdbqt", []))
+    molecule = Chem.MolFromSmiles("CCO")
+    monkeypatch.setattr(gnina, "load_ligands", lambda *_: [("one", molecule), ("two", molecule)])
+    calls = []
+
+    def mock_run(command, log):
+        calls.append(command)
+        if len(calls) > successes:
+            raise RuntimeError("simulated GNINA failure")
+        if mode == "minimize":
+            shutil.copyfile(_flag_value(command, "--ligand"), _flag_value(command, "--out"))
+        return "Affinity: -7.42\n"
+
+    monkeypatch.setattr(gnina, "run_gnina", mock_run)
+    assert gnina.main() == (0 if successes else 1)
+    assert len(calls) == 2
+    assert all("--center_x" not in command and "--autobox_ligand" not in command for command in calls)
+    report = json.loads((output / "artifacts" / "report.json").read_text(encoding="utf-8"))
+    result = StandardExecutionResult.model_validate_json((output / "result.json").read_bytes())
+    assert result.summary["status"] == report["status"] == ("succeeded" if successes else "failed")
+    assert result.metrics["docked_count"] == report["docked_count"] == successes
+    assert result.metrics["box_source"] is None
+
+
+def test_gnina_dockerfile_uses_vendored_libtorch_and_runtime_libraries():
+    dockerfile = (GNINA_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY vendor/libtorch.zip /tmp/libtorch.zip" in dockerfile
+    assert "unzip -q /tmp/libtorch.zip -d /opt" in dockerfile
+    assert "-DCMAKE_PREFIX_PATH=/opt/libtorch" in dockerfile
+    assert "COPY --from=gnina-build /opt/libtorch/lib/ /opt/libtorch/lib/" in dockerfile
+    assert re.search(r"\blibopenbabel7 openbabel\b", dockerfile)
+    assert not re.search(r"https?://", dockerfile)
+
+
+@pytest.mark.parametrize("docker_exit", [0, 42])
+def test_build_script_stages_dependencies_and_cleans_up(tmp_path, docker_exit):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash is unavailable")
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "gnina-1.3.2.tar.gz").write_text("source", encoding="utf-8")
+    (vendor / "libtorch.zip").write_text("libtorch", encoding="utf-8")
+    completed = subprocess.run(
+        [bash, "-c", r'''
+            docker() {
+                [[ "$#" == 4 && "$1" == build && "$2" == -t && "$3" == gnina:test ]] || return 90
+                local context="$4"
+                printf '%s\n' "$context" > recorded-context
+                local file
+                for file in Dockerfile gnina_platform.py platform_adaptor/entrypoint.sh \
+                    shared/template_docking.py vendor/libtorch.zip vendor/gnina-1.3.2.tar.gz; do
+                    [[ -f "$context/$file" ]] || return 91
+                done
+                return "$EXPECTED_DOCKER_EXIT"
+            }
+            export -f docker
+            bash "$0" -t gnina:test
+            status=$?
+            [[ -f recorded-context && ! -e "$(cat recorded-context)" ]] || exit 92
+            exit "$status"
+        ''', (GNINA_DIR / "build.sh").as_posix()],
+        cwd=tmp_path,
+        env=dict(os.environ, GNINA_VENDOR_DIR="vendor", EXPECTED_DOCKER_EXIT=str(docker_exit)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == docker_exit, completed.stdout + completed.stderr
 
 
 def test_core_rmsd_is_zero_for_identical_pose():

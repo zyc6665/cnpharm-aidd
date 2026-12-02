@@ -14,6 +14,12 @@ import numpy as np
 from rdkit import Chem
 
 
+_NON_PROTEIN_RESIDUES = frozenset({
+    "HOH", "WAT", "DOD", "TIP", "TIP3", "SOL",  # crystallographic waters
+    "SO4", "PO4", "GOL", "EDO", "DMS", "CL", "NA", "K",  # buffers and salts
+})
+
+
 class DockScore(NamedTuple):
     rank: int
     mol_index: int  # one-based index into the supplied pose sequence
@@ -53,8 +59,8 @@ def _stereo_smiles(mol: Chem.Mol, *, from_3d: bool = False) -> str:
 
 
 def check_stereo_preserved(input_mol: Chem.Mol, pose_mol: Chem.Mol) -> bool:
-    """Compare canonical isomeric SMILES, taking pose stereo from 3D if present."""
-    return _stereo_smiles(input_mol) == _stereo_smiles(pose_mol, from_3d=True)
+    """Compare canonical isomeric SMILES, using 3D stereo when available."""
+    return _stereo_smiles(input_mol, from_3d=True) == _stereo_smiles(pose_mol, from_3d=True)
 
 
 def _protein_coordinates(protein_pdb_path: str | Path) -> np.ndarray:
@@ -65,6 +71,10 @@ def _protein_coordinates(protein_pdb_path: str | Path) -> np.ndarray:
             if record == "ENDMDL":
                 break  # multiple models are alternatives, not simultaneous atoms
             if record not in {"ATOM", "HETATM"}:
+                continue
+            # PDB has a three-character residue field; accept TIP3 in the
+            # adjacent blank column as well, as emitted by some exporters.
+            if line[17:21].strip().upper() in _NON_PROTEIN_RESIDUES:
                 continue
             atom_name = line[12:16].upper()
             element = line[76:78].strip().upper()
@@ -281,7 +291,7 @@ def score_docked_poses(
     input_mol = next(iter(supplier), None)
     if input_mol is None:
         raise ValueError(f"Unable to read the first ligand record: {input_ligand_path}")
-    input_smiles = _stereo_smiles(input_mol)
+    input_smiles = _stereo_smiles(input_mol, from_3d=True)
 
     scores = []
     gnina = shutil.which("gnina") if prefer_backend in {"auto", "gnina"} else None

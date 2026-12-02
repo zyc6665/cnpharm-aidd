@@ -162,6 +162,28 @@ def test_shape_aligns_and_ranks_poses(monkeypatch, use_shape_align):
         assert 1 - docking.rdShapeHelpers.ShapeTanimotoDist(template, pose) > 0.75
 
 
+def test_shape_o3a_fallback_handles_different_atom_counts(monkeypatch):
+    """O3A must align molecules with different heavy-atom counts/orders."""
+    monkeypatch.setattr(docking, "rdShapeAlign", None)
+    template = _translate(_embed("c1ccccc1"), 12, -4, 7)
+    target = Chem.MolFromSmiles("Cc1ccccc1O")
+    target_atom_count = Chem.AddHs(target).GetNumAtoms()
+    assert template.GetNumAtoms() != target_atom_count
+
+    bundle = docking.generate_template_conformers(template, target, mode="shape", num_confs=3)
+
+    assert bundle.mode == "shape"
+    assert bundle.template_atom_indices == bundle.target_atom_indices == ()
+    assert len(bundle.conformers) == len(bundle.shape_scores) == 3
+    assert list(bundle.shape_scores) == sorted(bundle.shape_scores, reverse=True)
+    assert 0.5 < bundle.shape_scores[0] <= 1.0
+    for pose in bundle.conformers:
+        assert pose.GetNumAtoms() == target_atom_count
+        assert pose.GetNumConformers() == 1
+        assert pose.GetConformer().Is3D()
+    assert target.GetNumConformers() == 0
+
+
 def test_core_rmsd_is_in_place_and_respects_mapping():
     template = _embed("CCO")
     reordered = Chem.RenumberAtoms(template, [2, 0, 1, *range(3, template.GetNumAtoms())])
@@ -171,6 +193,25 @@ def test_core_rmsd_is_in_place_and_respects_mapping():
     positions_before = moved.GetConformer().GetPositions().copy()
     assert docking.compute_in_place_core_rmsd(template, moved, *mapping) == pytest.approx(5)
     assert (moved.GetConformer().GetPositions() == positions_before).all()
+
+
+def test_symmetric_core_rmsd_uses_best_automorphism():
+    template = _embed("c1ccccc1")
+    ring = tuple(next(iter(template.GetRingInfo().AtomRings())))
+    flipped = Chem.Mol(template)
+    conformer = flipped.GetConformer()
+    center = conformer.GetPositions()[list(ring)].mean(axis=0)
+    for index in ring:
+        x, y, z = conformer.GetAtomPosition(index)
+        conformer.SetAtomPosition(index, (2 * center[0] - x, 2 * center[1] - y, z))
+
+    assert docking.compute_in_place_core_rmsd(
+        template, flipped, ring, ring,
+    ) == pytest.approx(0, abs=0.05)
+    moved = _translate(flipped, 5, 0, 0)
+    assert docking.compute_in_place_core_rmsd(
+        template, moved, ring, ring,
+    ) == pytest.approx(5, abs=1e-3)
 
 
 @pytest.mark.parametrize("indices", [((), ()), ((0,), (0, 1))])

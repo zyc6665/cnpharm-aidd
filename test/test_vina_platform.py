@@ -277,19 +277,47 @@ def test_template_box_center_and_input_exclusion(tmp_path, suffix):
     vina.write_pose_sdf(mol, reference)
     files = {"template_ligand": template.name, "ref_ligand": reference.name}
     template_mol = vina.load_template_molecule(vina.load_template_path(files, tmp_path))
-    center = vina.resolve_docking_center({}, None, template_mol=template_mol)
+    center = vina.resolve_docking_center(
+        {}, None, mode="template_dock", template_mol=template_mol,
+    )
     assert center == pytest.approx(mol.GetConformer().GetPositions().mean(axis=0), abs=5e-5)
     pocket = _receptor_pdb(tmp_path / "pocket.pdb")
-    assert vina.resolve_docking_center({}, pocket, template_mol=template_mol) == vina.pocket_center(pocket)
+    assert vina.resolve_docking_center(
+        {}, pocket, mode="template_dock", template_mol=template_mol,
+    ) == vina.pocket_center(pocket)
     explicit = {"center_x": 1, "center_y": 2, "center_z": 3}
-    assert vina.resolve_docking_center(explicit, pocket, template_mol=template_mol) == [1, 2, 3]
+    assert vina.resolve_docking_center(
+        explicit, pocket, mode="template_dock", template_mol=template_mol,
+    ) == [1, 2, 3]
 
     # Not even the directory scan may pick either input when no ligand is present.
     with pytest.raises(SystemExit, match="no readable ligand input"):
-        vina.load_ligands(files, tmp_path, 42, tmp_path)
+        vina.load_ligands(
+            files, tmp_path, 42, tmp_path, exclude_non_screening_ligands=True,
+        )
     (tmp_path / "library.csv").write_text("molecule_id,smiles\nprobe,CCO\n", encoding="utf-8")
     files["ligand_smiles"] = "library.csv"
-    assert [name for name, _ in vina.load_ligands(files, tmp_path, 42, tmp_path)] == ["probe"]
+    assert [
+        name for name, _ in vina.load_ligands(
+            files, tmp_path, 42, tmp_path, exclude_non_screening_ligands=True,
+        )
+    ] == ["probe"]
+
+
+def test_template_ligand_does_not_supply_center_in_dock_mode(tmp_path):
+    """P2-5: only template_dock may derive the box centre from template_ligand."""
+    pytest.importorskip("rdkit")
+
+    mol = _embedded_ethanol()
+    template = tmp_path / "template.sdf"
+    vina.write_pose_sdf(mol, template)
+    template_mol = vina.load_template_molecule(template)
+
+    with pytest.raises(SystemExit, match="center"):
+        vina.resolve_docking_center({}, None, mode="dock", template_mol=template_mol)
+    assert vina.resolve_docking_center(
+        {}, None, mode="template_dock", template_mol=template_mol,
+    ) == pytest.approx(mol.GetConformer().GetPositions().mean(axis=0), abs=5e-5)
 
 
 @pytest.mark.parametrize("source", [None, "TEMPLATE_DOCKING_MODULE", "PLATFORM_SHARED_DIR"])
@@ -446,3 +474,78 @@ def test_template_dock_optimizes_and_filters_poses(tmp_path, monkeypatch, mode, 
             assert float(row["core_rmsd"]) == pytest.approx(0.4, abs=0.001)
         else:
             assert row["core_rmsd"] == ""
+
+
+def _pdbqt_atoms(coordinates):
+    return "\n".join(
+        _pdb_line("ATOM", serial, "C", "LIG", "A", 1, *point)
+        for serial, point in sorted(coordinates.items())
+    )
+
+
+def test_optimized_core_coordinates_parses_wrapped_meeko_index_map(tmp_path):
+    """Meeko 0.6.1 wraps INDEX MAP over several lines (same prefix each line)."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles("CCCO")
+    conformer = Chem.Conformer(mol.GetNumAtoms())
+    conformer.Set3D(True)
+    for index in range(mol.GetNumAtoms()):
+        conformer.SetAtomPosition(index, (float(index), 0.0, 0.0))
+    mol.AddConformer(conformer)
+    before = mol.GetConformer().GetPositions().copy()
+
+    ligand = tmp_path / "ligand.pdbqt"
+    ligand.write_text(
+        "REMARK SMILES IDX 1 1 2 2\n"
+        "REMARK INDEX MAP 1 3 2 1 3 4\n"
+        "REMARK INDEX MAP 4 2\n"
+        "REMARK H PARENT 1 5\n",
+        encoding="utf-8",
+    )
+    pose = tmp_path / "pose.pdbqt"
+    pose.write_text(
+        _pdbqt_atoms({
+            1: (30.0, 0.0, 0.0),
+            2: (40.0, 0.0, 0.0),
+            3: (10.0, 0.0, 0.0),
+            4: (20.0, 0.0, 0.0),
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    result = vina._optimized_core_coordinates(mol, ligand, pose, (0, 1, 2, 3))
+
+    expected = [(10.0, 0.0, 0.0), (30.0, 0.0, 0.0), (20.0, 0.0, 0.0), (40.0, 0.0, 0.0)]
+    for index, point in enumerate(expected):
+        position = result.GetConformer().GetAtomPosition(index)
+        assert (position.x, position.y, position.z) == pytest.approx(point)
+    assert (mol.GetConformer().GetPositions() == before).all()
+
+
+def test_optimized_core_coordinates_accepts_real_meeko_output(tmp_path):
+    """Use Meeko itself when available; otherwise the wrapped sample above runs."""
+    pytest.importorskip("rdkit")
+    MoleculePreparation = pytest.importorskip("meeko").MoleculePreparation
+    PDBQTWriterLegacy = pytest.importorskip("meeko").PDBQTWriterLegacy
+
+    mol = _embedded_ethanol()
+    preparations = MoleculePreparation().prepare(mol)
+    assert preparations
+    pdbqt, success, error = PDBQTWriterLegacy.write_string(
+        preparations[0], add_index_map=True,
+    )
+    assert success, error
+    assert "REMARK INDEX MAP" in pdbqt
+    ligand = tmp_path / "meeko-ligand.pdbqt"
+    ligand.write_text(pdbqt, encoding="utf-8")
+
+    result = vina._optimized_core_coordinates(mol, ligand, ligand, (0, 1, 2))
+
+    for index in (0, 1, 2):
+        actual = result.GetConformer().GetAtomPosition(index)
+        expected = mol.GetConformer().GetAtomPosition(index)
+        assert (actual.x, actual.y, actual.z) == pytest.approx(
+            (expected.x, expected.y, expected.z), abs=1e-3,
+        )

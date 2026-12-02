@@ -119,11 +119,15 @@ def pick_input(
     *,
     allow_fallback: bool = True,
     exclude_non_screening_ligands: bool = False,
+    exclude_template_inputs: bool = False,
 ) -> Optional[Path]:
     excluded = set()
     for key, value in files.items():
         low = key.lower()
-        if exclude_non_screening_ligands and _non_screening_ligand_input(low):
+        if (
+            (exclude_non_screening_ligands and _non_screening_ligand_input(low))
+            or (exclude_template_inputs and _is_template_or_reference_key(low))
+        ):
             if Path(value).suffix.lower() in suffixes:
                 try:
                     excluded.add(resolve_input(input_dir, value).resolve())
@@ -139,8 +143,10 @@ def pick_input(
         if not path.is_file() or path.suffix.lower() not in suffixes:
             continue
         parts = path.relative_to(input_dir).parts
-        if exclude_non_screening_ligands and (
-            path.resolve() in excluded or any(_non_screening_ligand_input(part) for part in parts)
+        if (
+            path.resolve() in excluded
+            or (exclude_non_screening_ligands and any(map(_non_screening_ligand_input, parts)))
+            or (exclude_template_inputs and any(map(_is_template_or_reference_key, parts)))
         ):
             continue
         if not allow_fallback:
@@ -351,7 +357,8 @@ def ensure_3d(mol, seed: int):
 
 
 def load_ligands(
-    files: dict[str, str], input_dir: Path, seed: int, work: Path
+    files: dict[str, str], input_dir: Path, seed: int, work: Path,
+    *, exclude_non_screening_ligands: bool = False,
 ) -> List[Tuple[str, Any]]:
     from rdkit import Chem
 
@@ -360,7 +367,7 @@ def load_ligands(
         input_dir,
         ("ligand_sdf", "ligand", "sdf"),
         (".sdf",),
-        exclude_non_screening_ligands=True,
+        exclude_non_screening_ligands=exclude_non_screening_ligands,
     )
     if sdf is not None:
         supplier = Chem.SDMolSupplier(str(sdf), removeHs=False)
@@ -378,7 +385,7 @@ def load_ligands(
         input_dir,
         ("ligand_smiles", "smiles", "csv"),
         (".csv",),
-        exclude_non_screening_ligands=True,
+        exclude_non_screening_ligands=exclude_non_screening_ligands,
     )
     if table is not None:
         molecules = []
@@ -481,8 +488,15 @@ def _optimized_core_coordinates(conformer, ligand_pdbqt: Path, pose_pdbqt: Path,
     atom_serials = {}
     for line in ligand_pdbqt.read_text(encoding="utf-8").splitlines():
         if line.startswith(prefix):
-            indices = [int(part) for part in line[len(prefix):].split()]
+            try:
+                indices = [int(part) for part in line[len(prefix):].split()]
+            except ValueError as exc:
+                raise RuntimeError(f"invalid REMARK INDEX MAP line: {line!r}") from exc
+            if len(indices) % 2:
+                raise RuntimeError(f"odd number of indices in REMARK INDEX MAP line: {line!r}")
             atom_serials.update(zip((index - 1 for index in indices[::2]), indices[1::2]))
+    if not atom_serials:
+        raise RuntimeError(f"{ligand_pdbqt.name} has no REMARK INDEX MAP entries")
     coordinates = {
         int(line[6:11]): (float(line[30:38]), float(line[38:46]), float(line[46:54]))
         for line in pose_pdbqt.read_text(encoding="utf-8").splitlines()
@@ -671,11 +685,14 @@ def resolve_docking_center(
     run_params: dict[str, Any],
     pocket_file: Optional[Path],
     *,
+    mode: str = "dock",
     template_mol=None,
     receptor_pdb: Optional[Path] = None,
     box_size: float = 22.0,
 ) -> List[float]:
     """Resolve the box centre without falling back to blind docking."""
+    if mode not in MODES:
+        raise SystemExit(f"invalid mode {mode!r}; expected one of {', '.join(MODES)}")
     explicit = [
         _finite_float(run_params.get("center_x")),
         _finite_float(run_params.get("center_y")),
@@ -687,13 +704,16 @@ def resolve_docking_center(
         center = pocket_center(pocket_file)
         if center is not None and not all(map(math.isfinite, center)):
             center = None
-        if center is None and template_mol is not None:
+        if center is None and mode == "template_dock" and template_mol is not None:
             center = centroid_of_mol(template_mol)
 
     if center is None or not all(map(math.isfinite, center)):
+        hint = (
+            "center_x/center_y/center_z, a binding pocket file with coordinates, "
+            "or (template_dock only) a template_ligand"
+        )
         raise SystemExit(
-            "docking box center is undefined: provide center_x/center_y/center_z, "
-            "a binding pocket file with coordinates, or a template_ligand"
+            f"docking box center is undefined: provide {hint}"
         )
 
     bounds = _receptor_bounds(receptor_pdb)
@@ -789,19 +809,30 @@ def main() -> int:
     mode = str(param("mode", "dock"))
     if mode not in MODES:
         raise SystemExit(f"invalid mode {mode!r}; expected one of {', '.join(MODES)}")
-    template_mode = str(param("template_mode", "mcs"))
-    if template_mode not in TEMPLATE_MODES:
-        raise SystemExit(
-            f"invalid template_mode {template_mode!r}; "
-            f"expected one of {', '.join(TEMPLATE_MODES)}"
-        )
-    core_smarts = str(param("core_smarts", ""))
-    max_core_rmsd = float(param("max_core_rmsd", 2.0))
-    if not math.isfinite(max_core_rmsd) or max_core_rmsd < 0:
-        raise SystemExit("max_core_rmsd must be finite and non-negative")
-    template_num_confs = int(param("template_num_confs", 10))
-    if template_num_confs < 1:
-        raise SystemExit("template_num_confs must be positive")
+    template_mol = None
+    if mode == "template_dock":
+        template_mode = str(param("template_mode", "mcs"))
+        if template_mode not in TEMPLATE_MODES:
+            raise SystemExit(
+                f"invalid template_mode {template_mode!r}; "
+                f"expected one of {', '.join(TEMPLATE_MODES)}"
+            )
+        core_smarts = str(param("core_smarts", ""))
+        max_core_rmsd = float(param("max_core_rmsd", 2.0))
+        if not math.isfinite(max_core_rmsd) or max_core_rmsd < 0:
+            raise SystemExit("max_core_rmsd must be finite and non-negative")
+        template_num_confs = int(param("template_num_confs", 10))
+        if template_num_confs < 1:
+            raise SystemExit("template_num_confs must be positive")
+
+        template_file = load_template_path(files, input_dir)
+        if template_file is None:
+            raise SystemExit("template_dock mode requires a template_ligand SDF or MOL input")
+        template_mol = load_template_molecule(template_file)
+        template_module = _shared_template_module()
+        if template_module is None:
+            raise SystemExit("template_dock mode requires shared template_docking.py")
+
     box_size = float(param("box_size", 22.0))
     exhaustiveness = int(param("exhaustiveness", 8))
     n_poses = int(param("n_poses", 9))
@@ -810,32 +841,28 @@ def main() -> int:
     score_cutoff = float(param("docking_score_cutoff", -8.0))
     top_n = max(0, int(param("top_n", 100)))
 
-    template_ligand_file = load_template_path(files, input_dir)
-    if mode == "template_dock" and template_ligand_file is None:
-        raise SystemExit("template_dock mode requires a template_ligand SDF or MOL input")
-    template_mol = load_template_molecule(template_ligand_file) if template_ligand_file else None
-    template_module = _shared_template_module() if mode == "template_dock" else None
-    if mode == "template_dock" and template_module is None:
-        raise SystemExit("template_dock mode requires shared template_docking.py")
-
     protein = pick_input(files, input_dir, ("protein", "receptor", "pdb"), (".pdb", ".cif"))
     if protein is None:
         raise SystemExit("no protein input found")
     pocket_file = pick_input(
-        files, input_dir, ("pocket",), (".pdb", ".mol2", ".sdf"), allow_fallback=False
+        files, input_dir, ("pocket",), (".pdb", ".mol2", ".sdf"),
+        allow_fallback=False, exclude_template_inputs=True,
     )
     # Resolve before preparing the receptor or reading screened ligands; a missing
     # centre is an input error, never a reason to fall back to blind docking.
     docking_center = resolve_docking_center(
         run_params,
         pocket_file,
+        mode=mode,
         template_mol=template_mol,
         receptor_pdb=protein,
         box_size=box_size,
     )
 
     receptor_pdbqt, stripped_heterogens = prepare_receptor(protein, work)
-    ligands = load_ligands(files, input_dir, seed, work)
+    ligands = load_ligands(
+        files, input_dir, seed, work, exclude_non_screening_ligands=mode == "template_dock",
+    )
 
     rows: List[Dict[str, Any]] = []
     pose_files: Dict[str, Path] = {}

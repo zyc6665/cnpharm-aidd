@@ -62,6 +62,19 @@ def write_pdb(path, *atoms):
     return path
 
 
+def write_pdb_records(path, *records):
+    """Write PDB records with an explicit record name and residue name."""
+    with path.open("w", encoding="ascii") as handle:
+        for idx, (record, resname, element, x, y, z) in enumerate(records, 1):
+            resname_field = f"{resname:<4}" if len(resname) == 4 else f"{resname:>3} "
+            handle.write(
+                f"{record:<6}{idx:5d} {element:>4} {resname_field}A{idx:4d}    "
+                f"{x:8.3f}{y:8.3f}{z:8.3f}{1:6.2f}{20:6.2f}          {element:>2}\n"
+            )
+        handle.write("END\n")
+    return path
+
+
 def write_sdf(chem, path, *molecules):
     with chem.SDWriter(str(path)) as writer:
         for molecule in molecules:
@@ -89,6 +102,32 @@ def test_stereo_retained_and_3d_inverted(chem, scoring):
     assert not scoring.check_stereo_preserved(ligand, inverted)
 
 
+def test_input_stereo_is_derived_from_3d_without_chiral_tags(chem, scoring, tmp_path):
+    ligand = embedded(chem, "N[C@@](C)(O)F")
+    chem.RemoveStereochemistry(ligand)
+    assert all(
+        atom.GetChiralTag() == chem.ChiralType.CHI_UNSPECIFIED
+        for atom in ligand.GetAtoms()
+    )
+    sdf = write_sdf(chem, tmp_path / "ligand.sdf", ligand)
+    protein = write_pdb(tmp_path / "protein.pdb", ("C", 100, 0, 0))
+
+    inverted = chem.Mol(ligand)
+    conf = inverted.GetConformer()
+    first, second = conf.GetAtomPosition(0), conf.GetAtomPosition(2)
+    conf.SetAtomPosition(0, second)
+    conf.SetAtomPosition(2, first)
+
+    summary = scoring.score_docked_poses(
+        protein, sdf, [ligand, inverted], prefer_backend="geometry_only",
+    )
+
+    by_index = {row.mol_index: row for row in summary.scores}
+    assert by_index[1].stereo_preserved is True
+    assert by_index[2].stereo_preserved is False
+    assert summary.stereo_preserved_count == 1
+
+
 def test_clashes_count_all_heavy_pairs_and_exclude_threshold(chem, scoring, tmp_path):
     ligand = embedded(chem, "CC")
     conf = ligand.GetConformer()
@@ -101,6 +140,34 @@ def test_clashes_count_all_heavy_pairs_and_exclude_threshold(chem, scoring, tmp_
     )
     assert scoring.count_steric_clashes(receptor, ligand) == 2
     assert scoring.count_steric_clashes(receptor, ligand, cutoff_angstrom=1.5) == 0
+
+
+def test_crystallographic_waters_and_salts_do_not_count_as_clashes(chem, scoring, tmp_path):
+    ligand = embedded(chem, "CC")
+    conf = ligand.GetConformer()
+    conf.SetAtomPosition(0, (0, 0, 0))
+    conf.SetAtomPosition(1, (3, 0, 0))
+    hetero = (
+        ("HETATM", "HOH", "O", 0, 0, 0),
+        ("HETATM", "TIP3", "O", 3, 0, 0),
+        ("HETATM", "SO4", "S", 0, 0, 0),
+        ("HETATM", "NA", "NA", 3, 0, 0),
+        ("HETATM", "CL", "CL", 1.5, 0, 0),
+    )
+
+    clean = write_pdb_records(
+        tmp_path / "clean.pdb",
+        ("ATOM", "ALA", "N", 10, 0, 0),
+        *hetero,
+    )
+    assert scoring.count_steric_clashes(clean, ligand) == 0
+
+    overlapping = write_pdb_records(
+        tmp_path / "overlapping.pdb",
+        ("ATOM", "ALA", "C", 0, 0, 0),
+        *hetero,
+    )
+    assert scoring.count_steric_clashes(overlapping, ligand) == 1
 
 
 def test_fixed_atoms_rmsd_is_not_aligned(chem, scoring):

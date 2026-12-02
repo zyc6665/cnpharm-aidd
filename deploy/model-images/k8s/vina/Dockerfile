@@ -1,3 +1,6 @@
+# 从任意目录运行 bash /path/to/vina/build.sh [docker build options]；
+# 脚本会校验输入并在临时上下文中准备 platform_adaptor/ 与 shared/template_docking.py，
+# 因此请勿直接 docker build 本目录（缺少相邻共享文件）。
 FROM python:3.10-slim
 
 ENV DEBIAN_FRONTEND=noninteractive

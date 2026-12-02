@@ -27,7 +27,8 @@ Box placement is deliberate and never blind:
   1. explicit finite ``center_x/y/z`` -> ``--center_x/y/z`` + ``--size_x/y/z``
   2. ``template_ligand``              -> ``--autobox_ligand`` + ``--autobox_add``
   3. ``binding_pocket`` with coords   -> box centred on the pocket geometry
-  4. none of the above                -> SystemExit (no protein-centre fallback)
+  4. none of the above                -> no box for minimize/score_only;
+                                         SystemExit for dock/template_dock (no blind docking)
 """
 
 from __future__ import annotations
@@ -50,6 +51,9 @@ from typing import Any, Dict, List, Optional, Tuple
 MODES = ("dock", "template_dock", "minimize", "score_only")
 CNN_SCORING_MODES = ("rescore", "refinement", "all", "none")
 TEMPLATE_MODES = ("mcs", "shape")
+POSE_MODES = {"minimize", "score_only"}
+RECEPTOR_PREP_TIMEOUT_SEC = 300
+DEFAULT_GNINA_CMD_TIMEOUT_SEC = 1800
 
 # 结晶水与溶剂：进受体前必须清掉，否则网格里多出占据点，盒子中心/打分都被带偏。
 WATER_RESIDUES = frozenset({"HOH", "WAT", "DOD", "TIP", "TIP3", "SOL"})
@@ -132,6 +136,7 @@ def pick_input(
     suffixes: tuple,
     *,
     allow_fallback: bool = True,
+    discover: bool = True,
 ) -> Optional[Path]:
     for key, value in files.items():
         low = key.lower()
@@ -139,6 +144,8 @@ def pick_input(
             candidate = resolve_input(input_dir, value)
             if candidate.suffix.lower() in suffixes:
                 return candidate
+    if not discover:
+        return None
     if not allow_fallback:
         for path in sorted(input_dir.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in suffixes:
@@ -180,10 +187,10 @@ def strip_receptor_heterogens(
     4. 聚合物型 ``HETATM``（如 MSE、SEP 等修饰残基）——残基内有 ``CA`` 原子。
 
     其余 ``HETATM``（缓冲液、去污剂、非辅因子共晶配体）一律剔除并可记录到
-    ``removed_out``。非 PDB 输入（CIF）原样返回。
+    ``removed_out``。受体必须已转为 PDB。
     """
     if pdb.suffix.lower() != ".pdb":
-        return pdb
+        raise SystemExit(f"expected a PDB receptor, got: {pdb.name}")
 
     lines = pdb.read_text(encoding="utf-8", errors="ignore").splitlines()
     polymer_heter: set = set()
@@ -223,28 +230,63 @@ def strip_receptor_heterogens(
     return target
 
 
+def _convert_cif_receptor(cif: Path, target: Path) -> Path:
+    error = f"cannot convert CIF receptor '{cif.name}' to PDB"
+    target.unlink(missing_ok=True)
+    try:
+        subprocess.run(
+            ["obabel", "-immcif", str(cif), "-opdb", "-O", str(target)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=RECEPTOR_PREP_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{error}: Open Babel timed out after {RECEPTOR_PREP_TIMEOUT_SEC}s") from None
+    except FileNotFoundError:
+        raise SystemExit(f"{error}: Open Babel (obabel) is not installed") from None
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()[-500:]
+        raise SystemExit(f"{error}: Open Babel exited with {exc.returncode}: {detail}") from None
+    try:
+        with target.open(encoding="utf-8", errors="replace") as handle:
+            if any(line.startswith(("ATOM  ", "HETATM")) for line in handle):
+                return target
+    except OSError as exc:
+        raise SystemExit(f"{error}: cannot read Open Babel output ({exc.strerror})") from None
+    raise SystemExit(f"{error}: Open Babel produced no PDB atom records")
+
+
 def prepare_receptor(pdb: Path, work: Path) -> Tuple[Path, List[str]]:
-    """清理异源原子并生成 GNINA 可直接读取的 PDBQT 受体。"""
+    """将 CIF 转成 PDB（如有），清理异源原子并生成 PDBQT 受体。"""
+    if pdb.suffix.lower() == ".cif":
+        pdb = _convert_cif_receptor(pdb, work / "receptor_converted.pdb")
     stripped: List[str] = []
     receptor_input = strip_receptor_heterogens(
         pdb, work / "receptor_input.pdb", removed_out=stripped
     )
-    subprocess.run(
-        [
-            "mk_prepare_receptor.py",
-            "--read_pdb",
-            str(receptor_input),
-            "-o",
-            str(work / "receptor"),
-            "-p",
-            "--allow_bad_res",
-            "--default_altloc",
-            "A",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        subprocess.run(
+            [
+                "mk_prepare_receptor.py",
+                "--read_pdb",
+                str(receptor_input),
+                "-o",
+                str(work / "receptor"),
+                "-p",
+                "--allow_bad_res",
+                "--default_altloc",
+                "A",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=RECEPTOR_PREP_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(
+            f"mk_prepare_receptor.py timed out after {RECEPTOR_PREP_TIMEOUT_SEC}s"
+        ) from None
     pdbqt = work / "receptor.pdbqt"
     if not pdbqt.is_file():
         raise SystemExit("receptor.pdbqt not produced by mk_prepare_receptor.py")
@@ -370,20 +412,18 @@ def resolve_box_plan(
     receptor_pdb: Optional[Path] = None,
     box_size: float = 22.0,
     autobox_add: float = 4.0,
-) -> BoxPlan:
-    """确定对接盒策略的唯一入口；没有可靠来源时直接失败。
+    mode: str = "dock",
+) -> Optional[BoxPlan]:
+    """确定对接盒策略；原位优化/打分允许没有盒子。
 
     优先级（与需求规格一致）：
     1. 显式 ``center_x/y/z``（三轴均为有限数）；
     2. ``template_ligand`` -> GNINA 原生 ``--autobox_ligand``；
     3. ``binding_pocket`` 的几何中心；
-    4. 以上皆无 -> ``SystemExit``，禁止回退到全蛋白中心或待对接配体质心。
+    4. 没有提供任何来源时，原位模式返回 None；对接模式禁止盲对接。
     """
-    explicit = [
-        _finite_float(run_params.get("center_x")),
-        _finite_float(run_params.get("center_y")),
-        _finite_float(run_params.get("center_z")),
-    ]
+    center_values = [run_params.get(f"center_{axis}") for axis in "xyz"]
+    explicit = [_finite_float(value) for value in center_values]
     size = (float(box_size), float(box_size), float(box_size))
 
     if all(value is not None for value in explicit):
@@ -421,6 +461,9 @@ def resolve_box_plan(
             size=size,
             autobox_add=float(autobox_add),
         )
+
+    if mode in POSE_MODES and all(value is None or value == "" for value in center_values):
+        return None
 
     raise SystemExit(
         "docking box is undefined: provide center_x/center_y/center_z, "
@@ -476,7 +519,7 @@ def build_gnina_command(
     ligand: Path,
     output: Path,
     mode: str,
-    box: BoxPlan,
+    box: Optional[BoxPlan],
     cnn_scoring: str = "rescore",
     exhaustiveness: int = 8,
     n_poses: int = 9,
@@ -511,7 +554,11 @@ def build_gnina_command(
         "--out",
         str(output),
     ]
-    command += box_arguments(box)
+    if box is None:
+        if mode not in POSE_MODES:
+            raise SystemExit(f"docking box is undefined for {mode}")
+    else:
+        command += box_arguments(box)
     command += [
         "--exhaustiveness",
         str(int(exhaustiveness)),
@@ -605,7 +652,8 @@ def parse_gnina_sdf(path: Path) -> List[Dict[str, Any]]:
 
 
 _STDOUT_KV_RE = re.compile(
-    r"^\s*([A-Za-z][A-Za-z _]*?(?:affinity|score))\s*[:=]\s*(-?\d+(?:\.\d+)?)",
+    r"^\s*([A-Za-z _]*?(?:affinity|score))\s*[:=]\s*"
+    r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)(?=\s|$)",
     re.IGNORECASE,
 )
 
@@ -1060,9 +1108,25 @@ def write_sdf(molecules: List[Any], path: Path) -> None:
 
 
 def run_gnina(command: List[str], log_path: Path) -> str:
-    completed = subprocess.run(command, capture_output=True, text=True)
-    log_text = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    configured = os.environ.get("GNINA_CMD_TIMEOUT_SEC", str(DEFAULT_GNINA_CMD_TIMEOUT_SEC))
+    try:
+        timeout = int(configured)
+        if timeout <= 0:
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("GNINA_CMD_TIMEOUT_SEC must be a positive integer") from None
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        message = f"gnina timed out after {timeout}s"
+        # TimeoutExpired can carry bytes even when subprocess.run uses text=True.
+        output = [part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                  for part in (exc.stdout, exc.stderr)]
+        log_path.write_text("\n".join([*output, message]) + "\n", encoding="utf-8")
+        raise RuntimeError(message) from None
+    log_text = (completed.stdout or "") + "\n" + (completed.stderr or "")
     log_path.write_text(log_text, encoding="utf-8")
     if completed.returncode != 0:
         tail = " | ".join(log_text.strip().splitlines()[-5:])[:500]
@@ -1171,7 +1235,8 @@ def main() -> int:
     if protein is None:
         raise SystemExit("no protein input found")
     pocket_file = pick_input(
-        files, input_dir, ("pocket",), (".pdb", ".mol2", ".sdf"), allow_fallback=False
+        files, input_dir, ("pocket",), (".pdb", ".mol2", ".sdf"),
+        allow_fallback=False, discover=mode not in POSE_MODES,
     )
     template_ligand = pick_input(
         files,
@@ -1179,6 +1244,7 @@ def main() -> int:
         ("template_ligand", "template", "reference_ligand", "ref_ligand"),
         (".sdf", ".mol"),
         allow_fallback=False,
+        discover=mode not in POSE_MODES,
     )
     if template_ligand is None:
         configured_template = run_params.get("template_ligand")
@@ -1197,6 +1263,7 @@ def main() -> int:
         receptor_pdb=protein,
         box_size=box_size,
         autobox_add=autobox_add,
+        mode=mode,
     )
 
     receptor_pdbqt, stripped_heterogens = prepare_receptor(protein, work)
@@ -1235,7 +1302,7 @@ def main() -> int:
                 ligand_file = work / f"ligand_{index}.sdf"
                 write_sdf(conformers, ligand_file)
                 filter_core = resolved_core
-            elif mode in {"minimize", "score_only"}:
+            elif mode in POSE_MODES:
                 prepared = prepare_pose_molecule(molecule, seed)
                 if prepared is None:
                     raise RuntimeError("RDKit failed to generate 3D coordinates")
@@ -1266,7 +1333,11 @@ def main() -> int:
             )
             log_text = run_gnina(command, work / f"gnina_{index}.log")
             records = parse_gnina_sdf(pose_file) if pose_file.is_file() else []
-            _apply_stdout_fallback(records, parse_gnina_stdout(log_text))
+            stdout_scores = parse_gnina_stdout(log_text)
+            if mode == "score_only" and not records and stdout_scores:
+                # Score-only can report scores without exporting the unmodified pose.
+                records = [{"mol": prepared}]
+            _apply_stdout_fallback(records, stdout_scores)
 
             best = _best_record(
                 records,
@@ -1313,20 +1384,14 @@ def main() -> int:
         if row["minimized_affinity"] != ""
         else math.inf
     )
-    for rank, row in enumerate(docked_rows, start=1):
-        row["rank"] = rank
-
     poses_path = output_dir / "artifacts" / "docked_poses.sdf"
     from rdkit import Chem
 
     pose_writer = Chem.SDWriter(str(poses_path))
     try:
         for row in docked_rows:
-            pose = kept_poses.get(row["molecule_id"])
-            if pose is None:
-                continue
             try:
-                pose_writer.write(pose)
+                pose_writer.write(kept_poses[row["molecule_id"]])
             except Exception as exc:  # 单条构象写失败不应丢掉整批结果
                 row["error"] = f"pose_write_failed: {exc}"[:500]
                 row["passes"] = "false"
@@ -1334,6 +1399,13 @@ def main() -> int:
         pose_writer.close()
     if not poses_path.is_file():
         poses_path.write_text("", encoding="utf-8")
+
+    docked_rows = [row for row in docked_rows if row["passes"] == "true"]
+    for rank, row in enumerate(docked_rows, start=1):
+        row["rank"] = rank
+    docked_count = len(docked_rows)
+    status = "succeeded" if docked_count else "failed"
+    box_source = box.source if box else None
 
     table_path = output_dir / "artifacts" / "docking_results.csv"
     fieldnames = [
@@ -1374,11 +1446,11 @@ def main() -> int:
             "protein_file": protein.name,
             "pocket_file": pocket_file.name if pocket_file else None,
             "template_ligand": template_ligand.name if template_ligand else None,
-            "box_source": box.source,
-            "docking_center": list(box.center) if box.center else None,
-            "autobox_ligand": str(box.autobox_ligand) if box.autobox_ligand else None,
-            "autobox_add": box.autobox_add,
-            "box_size": box_size,
+            "box_source": box_source,
+            "docking_center": list(box.center) if box and box.center else None,
+            "autobox_ligand": str(box.autobox_ligand) if box and box.autobox_ligand else None,
+            "autobox_add": box.autobox_add if box else None,
+            "box_size": box_size if box else None,
             "stripped_heterogens": stripped_heterogens,
             "mode": mode,
             "cnn_scoring": cnn_scoring,
@@ -1399,11 +1471,11 @@ def main() -> int:
         {
             "source_task_id": args.task_id,
             "tool": "gnina",
-            "status": "succeeded",
+            "status": status,
             "num_ligands": len(rows),
-            "docked_count": len(docked_rows),
-            "kept_count": len(docked_rows),
-            "box_source": box.source,
+            "docked_count": docked_count,
+            "kept_count": docked_count,
+            "box_source": box_source,
             "best_minimized_affinity": min(affinities) if affinities else None,
             "best_cnn_score": max(cnn_scores) if cnn_scores else None,
             "mode": mode,
@@ -1420,6 +1492,7 @@ def main() -> int:
 
     result = {
         "result_version": "aidd.platform/result",
+        "summary": {"status": status},
         "artifacts": {
             "docking_results": {
                 "type": "molecule_table@1",
@@ -1442,18 +1515,19 @@ def main() -> int:
         "metrics": {
             "num_ligands": len(rows),
             "input_count": len(rows),
-            "docked_count": len(docked_rows),
-            "kept_count": len(docked_rows),
+            "docked_count": docked_count,
+            "kept_count": docked_count,
             "best_minimized_affinity": min(affinities) if affinities else None,
             "best_cnn_score": max(cnn_scores) if cnn_scores else None,
-            "box_source": box.source,
+            "box_source": box_source,
         },
     }
     write_json(output_dir / "result.json", result)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(0)
+    return 0 if docked_count else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    exit_code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(exit_code)

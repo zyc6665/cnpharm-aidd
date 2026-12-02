@@ -91,7 +91,7 @@ parameters_schema:
     box_size:
       type: number
       minimum: 10.0
-      maximum: 60.0
+      maximum: 40.0
       default: 22.0
       title: 盒子边长（Å）
       description: 显式中心与口袋中心开盒时三轴使用同一边长；模板配体自动开盒时由 --autobox_add 决定外扩量。
@@ -153,6 +153,7 @@ parameters_schema:
     center_z:
       type: number
       title: 盒子中心 Z
+  required: [mode]
   additionalProperties: false
 adapter:
   input:

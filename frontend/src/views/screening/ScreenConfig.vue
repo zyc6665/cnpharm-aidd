@@ -78,8 +78,10 @@ const isTemplateDock = computed(() => workflowMode.value === 'template-dock')
 const dockingEngine = ref<DockingEngine>(
   typeof route.query.tool === 'string' && route.query.tool === GNINA_TOOL_SLUG ? 'gnina' : 'vina'
 )
+/** 模板对接固定由 GNINA 执行：进入该工作流后引擎被锁定，不允许切回 Vina。 */
+const dockingEngineLocked = computed(() => isTemplateDock.value)
 const dockingEngineOptions = computed(() => [
-  { label: t('screening.config.engineVina'), value: 'vina' },
+  { label: t('screening.config.engineVina'), value: 'vina', disabled: dockingEngineLocked.value },
   { label: t('screening.config.engineGnina'), value: 'gnina' }
 ])
 /** 后端是否已注册并发布 gnina-docking；未注册时禁止用 GNINA 提交，避免 404。 */
@@ -819,6 +821,9 @@ function clearLigands(): void {
 
 function setWorkflowMode(mode: WorkflowMode): void {
   workflowMode.value = mode
+  // 模板对接由 GNINA（模板约束 + CNN 打分）执行：进入即锁定引擎，
+  // 避免提交 Vina 契约不认识的 template_* / cnn_scoring 等键。
+  if (mode === 'template-dock') dockingEngine.value = 'gnina'
   selectedSlug.value = mode === 'single-lddm' ? LDDM_GENERATION_TOOL_SLUG : engineToolSlug.value
   if (mode === 'single-vina') {
     if (ligandSource.value !== 'upload') {
@@ -843,6 +848,7 @@ function handleWorkflowChange(value: unknown): void {
 }
 
 function setDockingEngine(engine: DockingEngine): void {
+  if (dockingEngineLocked.value && engine !== 'gnina') return
   dockingEngine.value = engine
   if (!isLddmDock.value) selectedSlug.value = engine === 'gnina' ? GNINA_TOOL_SLUG : VINA_TOOL_SLUG
 }
@@ -923,6 +929,41 @@ async function buildCsvPayload(files: File[]): Promise<File> {
     })
   }
   return new File([output.join('\n')], 'ligands.csv', { type: 'text/csv' })
+}
+
+/** GNINA 契约中与 Vina 表单共用的键（Vina 漏斗参数不在 GNINA schema 里）。 */
+const GNINA_SHARED_PARAM_KEYS = ['box_size', 'exhaustiveness', 'n_poses', 'seed'] as const
+
+/**
+ * 只提交 gnina-docking `parameters_schema` 允许的键（该 schema 为 additionalProperties: false）：
+ * mode / cnn_scoring / box_size / exhaustiveness / n_poses / seed / device，
+ * template_dock 另加 template_mode / core_smarts / max_core_rmsd / template_num_confs / autobox_add，
+ * 填写了口袋中心时再加 center_x / center_y / center_z。
+ */
+function buildGninaParams(): ParameterValues {
+  const submission: ParameterValues = {}
+  for (const key of GNINA_SHARED_PARAM_KEYS) submission[key] = params[key]
+  submission.mode = isTemplateDock.value ? 'template_dock' : 'dock'
+  submission.cnn_scoring = cnnScoring.value
+  submission.device = gninaDevice.value
+  if (isTemplateDock.value) {
+    submission.template_mode = templateMode.value
+    if (coreSmarts.value.trim()) submission.core_smarts = coreSmarts.value.trim()
+    submission.max_core_rmsd = maxCoreRmsd.value
+    submission.template_num_confs = templateNumConfs.value
+    submission.autobox_add = autoboxAdd.value
+  }
+  const [centerX = null, centerY = null, centerZ = null] = vinaPocketValues.value
+  if (
+    canEncodePocketCoordinate(centerX) &&
+    canEncodePocketCoordinate(centerY) &&
+    canEncodePocketCoordinate(centerZ)
+  ) {
+    submission.center_x = centerX
+    submission.center_y = centerY
+    submission.center_z = centerZ
+  }
+  return submission
 }
 
 async function handleSubmit(): Promise<void> {
@@ -1023,20 +1064,10 @@ async function handleSubmit(): Promise<void> {
       return
     }
   }
-  const extraParams: Record<string, unknown> = {}
-  if (isTemplateDock.value) {
-    extraParams.mode = 'template_dock'
-    extraParams.template_mode = templateMode.value
-    if (coreSmarts.value.trim()) extraParams.core_smarts = coreSmarts.value.trim()
-    extraParams.max_core_rmsd = maxCoreRmsd.value
-    extraParams.template_num_confs = templateNumConfs.value
-  }
-  if (dockingEngine.value === 'gnina') {
-    if (!extraParams.mode) extraParams.mode = 'dock'
-    extraParams.cnn_scoring = cnnScoring.value
-    extraParams.device = gninaDevice.value
-    if (isTemplateDock.value) extraParams.autobox_add = autoboxAdd.value
-  }
+  // GNINA 的 parameters_schema 声明了 additionalProperties: false，只能提交它认识的键；
+  // Vina 契约同样没有 mode / template_* / cnn_scoring / device / autobox_add。
+  const submissionParams: ParameterValues =
+    dockingEngine.value === 'gnina' ? buildGninaParams() : { ...params }
   const snapshot = {
     receptorSource: receptorSource.value,
     receptorFile: receptorFile.value,
@@ -1051,7 +1082,7 @@ async function handleSubmit(): Promise<void> {
     pocketFile: vinaPocketInput(),
     templateFile: templateLigandFile.value,
     slug: effectiveToolSlug.value,
-    params: { ...params, ...extraParams }
+    params: submissionParams
   }
   if (snapshot.receptorSource === 'project') {
     if (!snapshot.projectId) { formError.value = t('screening.config.needProject'); return }
@@ -1168,6 +1199,13 @@ const paramFields = computed(() => [
           @update:value="handleEngineChange"
         />
         <p class="screen-config__hint">{{ t('screening.config.dockingEngineHint') }}</p>
+        <p
+          v-if="dockingEngineLocked"
+          class="screen-config__hint"
+          data-testid="screening-engine-locked-hint"
+        >
+          {{ t('screening.config.templateDockEngineLocked') }}
+        </p>
         <a-alert
           v-if="dockingEngine === 'gnina' && !gninaRegistered"
           type="warning"

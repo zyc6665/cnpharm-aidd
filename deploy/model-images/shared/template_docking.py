@@ -168,13 +168,23 @@ def _generate_shape_conformers(
         raise ValueError("Could not generate any shape conformers with ETKDGv3")
 
     shape_align = getattr(rdShapeAlign, "AlignMol", None)
+    if shape_align is None:
+        # Compute MMFF properties once. O3A matches atom types and charges even
+        # when the molecules have different atom counts and input atom orders.
+        template_props = AllChem.MMFFGetMoleculeProperties(template)
+        target_props = AllChem.MMFFGetMoleculeProperties(target)
     ranked = []
     for conf_id in conf_ids:
         pose = Chem.Mol(target, confId=conf_id)
         if shape_align is not None:
             score, _ = shape_align(template, pose, useColors=False)
         else:
-            rdMolAlign.GetO3A(pose, template).Align()
+            if template_props is not None and target_props is not None:
+                overlay = rdMolAlign.GetO3A(pose, template, target_props, template_props)
+            else:
+                # Crippen O3A still uses atom features when MMFF lacks coverage.
+                overlay = rdMolAlign.GetCrippenO3A(pose, template)
+            overlay.Align()
             score = 1.0 - rdShapeHelpers.ShapeTanimotoDist(template, pose)
         ranked.append((score, pose))
     ranked.sort(key=lambda item: item[0], reverse=True)
@@ -223,6 +233,37 @@ def generate_template_conformers(
     return _generate_shape_conformers(Chem.Mol(template_mol), target, num_confs, seed)
 
 
+def _core_automorphisms(mol: Chem.Mol, indices: Sequence[int]) -> set[tuple[int, ...]]:
+    """Find symmetries of the induced core, ignoring substituents outside it."""
+    core = Chem.RWMol()
+    core_indices = {idx: pos for pos, idx in enumerate(indices)}
+    for idx in indices:
+        source = mol.GetAtomWithIdx(int(idx))
+        atom = Chem.Atom(source.GetAtomicNum())
+        atom.SetFormalCharge(source.GetFormalCharge())
+        atom.SetIsotope(source.GetIsotope())
+        atom.SetIsAromatic(source.GetIsAromatic())
+        core.AddAtom(atom)
+    for bond in mol.GetBonds():
+        i = core_indices.get(bond.GetBeginAtomIdx())
+        j = core_indices.get(bond.GetEndAtomIdx())
+        if i is not None and j is not None:
+            core.AddBond(i, j, bond.GetBondType())
+    core.UpdatePropertyCache(strict=False)
+    # Use atom SMARTS with explicit charge, isotope and aromaticity so e.g.
+    # a neutral atom or an unlabeled atom cannot match a charged/isotopic one.
+    query = Chem.MolFromSmarts(Chem.MolToSmarts(core))
+    return {
+        perm for perm in core.GetSubstructMatches(query, uniquify=False, maxMatches=0)
+        if all(
+            core.GetAtomWithIdx(i).GetFormalCharge() == core.GetAtomWithIdx(j).GetFormalCharge()
+            and core.GetAtomWithIdx(i).GetIsotope() == core.GetAtomWithIdx(j).GetIsotope()
+            and core.GetAtomWithIdx(i).GetIsAromatic() == core.GetAtomWithIdx(j).GetIsAromatic()
+            for i, j in enumerate(perm)
+        )
+    }
+
+
 def compute_in_place_core_rmsd(
     template_mol: Chem.Mol,
     docked_mol: Chem.Mol,
@@ -232,15 +273,32 @@ def compute_in_place_core_rmsd(
     """Measure RMSD in Å in the current coordinates, without fitting either pose."""
     if len(template_indices) == 0 or len(template_indices) != len(target_indices):
         raise ValueError("Core index sequences must be non-empty and have the same length")
+    template_indices = tuple(int(index) for index in template_indices)
+    target_indices = tuple(int(index) for index in target_indices)
     template = _get_3d_conformer(template_mol, "template_mol")
     docked = _get_3d_conformer(docked_mol, "docked_mol")
-    squared_sum = 0.0
     for i, j in zip(template_indices, target_indices):
         if not (0 <= i < template.GetNumAtoms() and 0 <= j < docked.GetNumAtoms()):
             raise ValueError(f"Core atom index out of range: template={i}, target={j}")
-        displacement = template.GetAtomPosition(int(i)) - docked.GetAtomPosition(int(j))
-        squared_sum += displacement.LengthSq()
-    return sqrt(squared_sum / len(template_indices))
+
+    # A symmetric core can be docked in more than one equivalent orientation.
+    # Keep only mappings that are valid symmetries of both sides, then report
+    # the best in-place agreement instead of whichever atom order MCS picked.
+    identity = tuple(range(len(target_indices)))
+    permutations = (
+        _core_automorphisms(template_mol, template_indices)
+        & _core_automorphisms(docked_mol, target_indices)
+    ) or {identity}
+    best_squared_sum = float("inf")
+    for permutation in permutations:
+        squared_sum = 0.0
+        for i, position in zip(template_indices, permutation):
+            j = target_indices[position]
+            displacement = template.GetAtomPosition(i) - docked.GetAtomPosition(j)
+            squared_sum += displacement.LengthSq()
+        if squared_sum < best_squared_sum:
+            best_squared_sum = squared_sum
+    return sqrt(best_squared_sum / len(template_indices))
 
 
 def filter_poses_by_core_rmsd(
