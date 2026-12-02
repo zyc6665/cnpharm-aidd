@@ -63,17 +63,19 @@ vi.mock('@/components/design/ModelSelect.vue', () => ({
 }))
 
 const mockModelState = vi.hoisted(() => ({
+  optionsRef: null as { value: unknown[] } | null,
   selectedSlugRef: null as { value: string } | null,
   selectedOptionRef: null as { value: unknown } | null
 }))
 
 vi.mock('@/composables/useModelOptions', async () => {
   const { ref } = await import('vue')
+  mockModelState.optionsRef = ref([])
   mockModelState.selectedSlugRef = ref('autodock-vina-docking')
   mockModelState.selectedOptionRef = ref(null)
   return {
     useModelOptions: () => ({
-      options: ref([]),
+      options: mockModelState.optionsRef,
       selectedSlug: mockModelState.selectedSlugRef,
       selectedOption: mockModelState.selectedOptionRef,
       loading: ref(false),
@@ -144,6 +146,8 @@ function mountPage(props: Record<string, unknown> = {}, stubOverrides: Record<st
         'a-alert': { props: ['message'], template: '<div class="alert">{{ message }}</div>' },
         'a-row': { template: '<div><slot /></div>' },
         'a-col': { template: '<div><slot /></div>' },
+        'a-space': { template: '<div><slot /></div>' },
+        'a-divider': { template: '<div><slot /></div>' },
         ModelParameterForm: { props: ['modelValue', 'schema', 'overrides', 'primaryKeys', 'disabled'], template: '<div data-testid="lddm-param-form" />' },
         FragmentSketchModal: {
           name: 'FragmentSketchModal',
@@ -172,6 +176,7 @@ describe('ScreenConfig input sources', () => {
     route.query = {}
     listPocketsMock.mockReset()
     listPocketsMock.mockResolvedValue({ data: { items: [] } })
+    if (mockModelState.optionsRef) mockModelState.optionsRef.value = []
     if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'autodock-vina-docking'
     if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = null
     replaceMock.mockReset()
@@ -244,7 +249,7 @@ describe('ScreenConfig input sources', () => {
     await flushPromises()
 
     const radios = wrapper.find('[data-testid="screening-workflow-select"]').findAll('input[type="radio"]')
-    expect(radios).toHaveLength(3)
+    expect(radios).toHaveLength(4)
 
     await radios[1]!.setValue()
     await flushPromises()
@@ -742,5 +747,138 @@ describe('ScreenConfig input sources', () => {
     expect(vm.selectedStructureId).toBe('')
     expect(vm.vinaPocketId).toBeUndefined()
     expect(vm.vinaPocketCoordinates).toEqual({ x: null, y: null, z: null })
+  })
+
+  it('默认保持 Vina 引擎，并在非 LDDM 工作流下暴露引擎选择器', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const engineSelect = wrapper.find('[data-testid="screening-engine-select"]')
+    expect(engineSelect.exists()).toBe(true)
+    expect((engineSelect.element as HTMLSelectElement).value).toBe('vina')
+    expect(wrapper.find('[data-testid="workflow-template-dock"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screening-gnina-unavailable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-template-ligand-section"]').exists()).toBe(false)
+
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('update:value', 'single-lddm')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screening-engine-section"]').exists()).toBe(false)
+  })
+
+  it('GNINA 未注册时给出提示并阻止提交', async () => {
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'project')
+    groups[2]!.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('gnina')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screening-gnina-unavailable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+  })
+
+  it('模板对接 + GNINA：提交 gnina-docking 并携带模板与 CNN 参数', async () => {
+    route.query = { project_id: 'p1' }
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'gnina-docking' }
+    ]
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'project')
+    groups[2]!.vm.$emit('update:value', 'candidate')
+    groups[0]!.vm.$emit('update:value', 'template-dock')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+
+    // 未上传模板配体前不可提交
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+
+    const templateUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-template-ligand-upload')!
+    const templateFile = new File(['template'], 'template.sdf')
+    const accepted = (templateUpload.props('beforeUpload') as (file: File) => boolean)(templateFile)
+    expect(accepted).toBe(false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-template-ligand-name"]').text()).toContain('template.sdf')
+
+    // mcs 模式下才有核心 SMARTS 输入
+    expect(wrapper.find('[data-testid="screen-template-core-smarts"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="screen-template-core-smarts-input"]').setValue('c1ccccc1')
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('gnina')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screening-gnina-unavailable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screening-gnina-autobox-add"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      toolSlug: string
+      params: Record<string, unknown>
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.toolSlug).toBe('gnina-docking')
+    expect(payload.params).toEqual(expect.objectContaining({
+      mode: 'template_dock',
+      template_mode: 'mcs',
+      core_smarts: 'c1ccccc1',
+      max_core_rmsd: 2,
+      template_num_confs: 10,
+      cnn_scoring: 'rescore',
+      device: 'auto',
+      autobox_add: 4
+    }))
+    expect(payload.standardInputUploads.template_ligand).toBe('file-uploaded')
+    expect(pushMock).toHaveBeenCalledWith('/tasks/task-1/screening')
+  })
+
+  it('模板对接切到 shape 模式隐藏 SMARTS，且 Vina 引擎不带 GNINA 参数', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('update:value', 'template-dock')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-template-mode-select"]').setValue('shape')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-template-core-smarts"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-template-pocket-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screening-gnina-cnn-scoring"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('gnina')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screening-gnina-cnn-scoring"]').exists()).toBe(true)
+    // 没注册 gnina-docking 时会给出提示
+    expect(wrapper.find('[data-testid="screening-gnina-unavailable"]').exists()).toBe(true)
   })
 })

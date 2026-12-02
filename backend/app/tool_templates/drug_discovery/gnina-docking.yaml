@@ -1,0 +1,146 @@
+api_version: aidd.platform/tool-template
+kind: ToolTemplate
+metadata:
+  template_key: gnina-docking
+  slug: gnina-docking
+  name: GNINA CNN Docking & Template Docking
+  version: 1.0.0
+  description: Dock prepared ligands with GNINA CNN scoring, template docking, minimization, or score-only modes.
+  family: drug_discovery
+executor_types: [docker_image, k8s_job]
+input_schema:
+  type: object
+  properties:
+    mode:
+      type: string
+      enum: [dock, template_dock, minimize, score_only]
+      default: dock
+    cnn_scoring:
+      type: string
+      enum: [none, rescore, refinement, all]
+      default: rescore
+    exhaustiveness: { type: integer, minimum: 1, default: 8 }
+    n_poses: { type: integer, minimum: 1, default: 9 }
+    box_size: { type: array, minItems: 3, maxItems: 3, items: { type: number }, default: [22, 22, 22] }
+    center_x: { type: number }
+    center_y: { type: number }
+    center_z: { type: number }
+    template_mode:
+      type: string
+      enum: [mcs, shape]
+      default: mcs
+    core_smarts: { type: string }
+    max_core_rmsd: { type: number, minimum: 0, default: 2.0 }
+    device:
+      type: string
+      enum: [auto, gpu, cpu]
+      default: auto
+    seed: { type: integer, default: 42 }
+  required: [mode]
+output_schema:
+  type: object
+  properties:
+    result_version: { const: aidd.platform/result }
+    artifacts: { type: array }
+    summary: { type: object }
+agent_capability:
+  enabled: true
+  capability: molecular_docking
+  stage: docking_scoring
+  inputs:
+    - semantic_type: protein_structure@1
+      field: protein
+      accepted_extensions: [.pdb, .pdbqt]
+    - semantic_type: ligand_structure@1
+      field: ligand
+      accepted_extensions: [.sdf, .mol2, .pdbqt]
+    - semantic_type: binding_pocket@1
+      field: binding_pocket
+      required: false
+      accepted_extensions: [.pdb]
+    - semantic_type: ligand_structure@1
+      field: template_ligand
+      required: false
+      accepted_extensions: [.sdf, .mol, .mol2, .pdb]
+  outputs:
+    - semantic_type: ligand_structure@1
+      source: output_files
+      match: { filename_contains_any: [pose, docking, gnina] }
+    - semantic_type: run_report@1
+      source: output_files
+      match: { extension: .json, filename_contains_any: [docking, report] }
+    - semantic_type: molecule_table@1
+      source: output_files
+      match: { extension: .csv, filename_contains_any: [ranking, scores] }
+      required: false
+  defaults:
+    mode: dock
+    exhaustiveness: 8
+artifacts:
+  inputs:
+    - name: protein
+      type: protein_structure@1
+      required: true
+      role_preferences: [receptor_pdbqt, prepared_pdb]
+      required_roles: [receptor_pdbqt]
+      readiness_policy: require_receptor
+      suggested_preparation_tool: builtin-protein-preparation
+    - name: ligand
+      type: ligand_structure@1
+      required: true
+      role_preferences: [structure_3d_sdf, structure_file]
+      readiness_policy: prefer_3d_ligand
+      suggested_preparation_tool: builtin-rdkit-conformer
+    - name: binding_pocket
+      type: binding_pocket@1
+      required: false
+      role_preferences: [residue_pocket_pdb, atom_pocket_pdb]
+      readiness_policy: allow_raw
+    - name: template_ligand
+      type: ligand_structure@1
+      required: false
+      role_preferences: [structure_3d_sdf, structure_file]
+      readiness_policy: prefer_3d_ligand
+  outputs:
+    - name: docked_poses
+      type: ligand_structure@1
+      required: true
+    - name: report
+      type: run_report@1
+      required: true
+    - name: docking_results
+      type: molecule_table@1
+      required: false
+implementation:
+  source: open_source
+  provider: GNINA
+  runtime: gnina
+  project_url: https://github.com/gnina/gnina
+  recommended_executor: docker_image
+  notes: Run gnina with CNN rescoring for docking, template docking, minimization, or score-only evaluation.
+resource_profile:
+  tier: medium
+  cpu: 8
+  memory_gb: 16
+  gpu_required: false
+  gpu_memory_gb: 0
+  expected_minutes: 30
+  timeout_minutes: 240
+  scheduler_hint: future_cluster
+sample_inputs:
+  - name: smoke
+    params: { mode: dock, cnn_scoring: rescore, exhaustiveness: 1, n_poses: 1, box_size: [16, 16, 16], seed: 0 }
+    artifacts: { protein: examples/receptor.pdb, ligand: examples/ligand.sdf }
+smoke_test:
+  name: gnina-docking-smoke
+  params: { mode: dock, cnn_scoring: rescore, exhaustiveness: 1, n_poses: 1, box_size: [16, 16, 16], seed: 0 }
+  input_artifacts: { protein: examples/receptor.pdb, ligand: examples/ligand.sdf }
+  expected_result_version: aidd.platform/result
+  expected_outputs:
+    - semantic_type: ligand_structure@1
+      role: structure_file
+    - semantic_type: run_report@1
+      role: report_json
+    - semantic_type: molecule_table@1
+      role: table_file
+      required: false
