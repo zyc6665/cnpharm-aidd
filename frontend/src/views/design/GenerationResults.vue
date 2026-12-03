@@ -381,7 +381,7 @@
                     </th>
                     <th v-if="showScaffoldColumn" class="col-scaffold">
                       <a-tooltip :title="t('design.results.thresholds.scaffold.hint')">
-                        <span class="results-table__th">{{ scaffoldColumn?.title ?? t('design.results.scaffold.column') }}</span>
+                        <span class="results-table__th">{{ scaffoldColumn ? columnLabel(scaffoldColumn) : t('design.results.scaffold.column') }}</span>
                       </a-tooltip>
                     </th>
                     <th v-if="showDruglikenessColumn" class="col-druglikeness">
