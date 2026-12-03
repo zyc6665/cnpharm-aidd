@@ -2810,14 +2810,14 @@ export default {
       workflowSingleVina: '单分子对接 · Vina',
       workflowLibraryGeneric: '配体库虚拟筛选',
       workflowSingleGeneric: '单分子对接',
-      workflowSingleLddm: '单分子对接 · LDDM',
+      workflowSingleLddm: '局部原子重对接 · LDDM（高级）',
       workflowTemplateDock: '模板对接',
       workflowHint: {
         'library-vina': '对一个受体和一组候选配体逐个执行 Vina 对接、阈值过滤与排序。',
         'single-vina': '仅对一个 3D 配体执行 Vina 对接；请使用 SDF/MOL 文件，不支持候选集或批量输入。',
         'library-gnina': '对一个受体和一组候选配体逐个执行 GNINA 对接与 CNN 亲和力打分，并按最优亲和力排序。',
         'single-gnina': '仅对一个 3D 配体执行 GNINA 对接与 CNN 打分；请使用 SDF/MOL 文件，不支持候选集或批量输入。',
-        'single-lddm': '对单个 3D 配体生成口袋结合构象；支持全配体或局部原子重采样，不是配体库筛选。',
+        'single-lddm': '仅用于固定单个 3D 配体骨架、重采样局部柔性基团（也支持全配体扩散采样）；常规对接与批量筛选请使用 GNINA / Vina 或模板对接。',
         'template-dock': '以一个模板配体约束对接姿态：可限定 MCS 母核或按形状叠合，适合已知结合模式的骨架跃迁。'
       },
       dockingEngine: '对接引擎',

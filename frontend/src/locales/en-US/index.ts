@@ -2831,14 +2831,14 @@ export default {
       workflowSingleVina: 'Single-ligand docking · Vina',
       workflowLibraryGeneric: 'Ligand-library screening',
       workflowSingleGeneric: 'Single-ligand docking',
-      workflowSingleLddm: 'Single-ligand docking · LDDM',
+      workflowSingleLddm: 'Partial-atom redocking · LDDM (Advanced)',
       workflowTemplateDock: 'Template docking',
       workflowHint: {
         'library-vina': 'Run Vina docking for each ligand against one receptor, then apply score filtering and ranking.',
         'single-vina': 'Dock exactly one 3D ligand with Vina. Use an SDF/MOL file; candidate sets and batches are not supported.',
         'library-gnina': 'Run GNINA docking with CNN affinity scoring for each ligand against one receptor, ranked by best minimized affinity.',
         'single-gnina': 'Dock exactly one 3D ligand with GNINA and CNN scoring. Use an SDF/MOL file; candidate sets and batches are not supported.',
-        'single-lddm': 'Generate a pocket-bound pose for one 3D ligand; supports full-ligand or partial-atom resampling, not library screening.',
+        'single-lddm': 'Advanced mode for fixing a single 3D ligand scaffold and resampling local flexible groups (also supports full-ligand diffusion sampling); use GNINA / Vina or Template docking for standard docking and screening.',
         'template-dock': 'Constrain docking poses with a template ligand: restrict the MCS core or align by shape. Suited to scaffold hopping from a known binding mode.'
       },
       dockingEngine: 'Docking engine',
