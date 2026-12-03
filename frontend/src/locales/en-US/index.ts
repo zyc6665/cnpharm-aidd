@@ -2440,7 +2440,23 @@ export default {
       },
       columns: {
         toggle: 'Columns',
-        title: 'Choose the columns to display'
+        title: 'Choose the columns to display',
+        labels: {
+          mol_index: 'Molecule index',
+          smiles: 'SMILES',
+          sequence: 'Sequence',
+          score: 'Score',
+          molecular_weight: 'Molecular weight',
+          logp: 'LogP',
+          hbd: 'H-bond donors',
+          hba: 'H-bond acceptors',
+          tpsa: 'Topological polar surface area (TPSA)',
+          rotatable_bonds: 'Rotatable bonds',
+          qed: 'Drug-likeness (QED)',
+          sa_score: 'Synthetic accessibility score',
+          lipinski_violations: 'Lipinski violations',
+          scaffold: 'Scaffold'
+        }
       },
       marks: {
         column: 'Mark',

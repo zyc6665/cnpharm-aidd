@@ -13,6 +13,7 @@ export const uploadFile = (
   file: File,
   options?: {
     is_public?: boolean
+    project_id?: string
     onProgress?: (percent: number) => void
     signal?: AbortSignal
   }
@@ -21,6 +22,9 @@ export const uploadFile = (
   formData.append('file', file)
   if (options?.is_public !== undefined) {
     formData.append('is_public', String(options.is_public))
+  }
+  if (options?.project_id) {
+    formData.append('project_id', options.project_id)
   }
 
   return post<FileUploadResponse>('/files/upload', formData, {

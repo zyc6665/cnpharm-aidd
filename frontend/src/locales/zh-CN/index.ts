@@ -2422,7 +2422,23 @@ export default {
       },
       columns: {
         toggle: '显示列',
-        title: '勾选需要展示的列'
+        title: '勾选需要展示的列',
+        labels: {
+          mol_index: '分子序号',
+          smiles: 'SMILES',
+          sequence: '序列',
+          score: '评分',
+          molecular_weight: '分子量',
+          logp: '脂水分配系数（LogP）',
+          hbd: '氢键供体数',
+          hba: '氢键受体数',
+          tpsa: '拓扑极性表面积（TPSA）',
+          rotatable_bonds: '可旋转键数',
+          qed: '类药性（QED）',
+          sa_score: '合成可及性评分',
+          lipinski_violations: 'Lipinski 规则违反数',
+          scaffold: '分子骨架'
+        }
       },
       marks: {
         column: '标记',

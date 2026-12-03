@@ -480,6 +480,125 @@ describe('ScreenConfig input sources', () => {
     expect(pushMock).toHaveBeenCalledWith('/tasks/task-1/screening')
   })
 
+  it('uploads every screening file with the current project_id', async () => {
+    route.query = { project_id: 'p1' }
+    submitToolTaskMock.mockResolvedValue({ id: 'task-with-project' })
+
+    const makeTextFile = (name: string, text: string) => {
+      const file = new File([text], name)
+      Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+      return file
+    }
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    await (receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>)(
+      makeTextFile('receptor.pdb', 'ATOM      1  CA  GLY A   1      1.000  2.000  3.000  1.00  0.00           C\nEND\n')
+    )
+    const vm = wrapper.vm as unknown as {
+      ligandSource: string
+      inlineText: string
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    vm.ligandSource = 'inline'
+    vm.inlineText = 'CCO\tethanol'
+    vm.vinaPocketCoordinates.x = 10
+    vm.vinaPocketCoordinates.y = 20
+    vm.vinaPocketCoordinates.z = 30
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(uploadFileMock.mock.calls.length).toBeGreaterThan(0)
+    for (const call of uploadFileMock.mock.calls) {
+      expect(call[1]).toMatchObject({ project_id: 'p1' })
+    }
+  })
+
+  it('reuses the upstream receptor file and pocket center from route query', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-upstream-ligands',
+      filename: 'generated_molecules.csv',
+      receptor_file_id: 'file-upstream-receptor',
+      receptor_filename: 'upstream_receptor.pdb',
+      center_x: '1.5',
+      center_y: '2.5',
+      center_z: '3.5'
+    }
+    submitToolTaskMock.mockResolvedValue({ id: 'task-upstream-handoff' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      receptorName: string
+      preuploadedReceptorFileId: string
+      canSubmit: boolean
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    expect(vm.preuploadedReceptorFileId).toBe('file-upstream-receptor')
+    expect(vm.receptorName).toBe('upstream_receptor.pdb')
+    expect(vm.vinaPocketCoordinates).toEqual({ x: 1.5, y: 2.5, z: 3.5 })
+    expect(vm.canSubmit).toBe(true)
+    expect(wrapper.find('[data-testid="screen-config-preuploaded-receptor"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.standardInputUploads.protein_pdb).toBe('file-upstream-receptor')
+    expect(payload.standardInputUploads.ligand_smiles).toBe('file-upstream-ligands')
+    const uploadedNames = uploadFileMock.mock.calls.map(call => (call[0] as File).name)
+    expect(uploadedNames).not.toContain('upstream_receptor.pdb')
+  })
+
+  it('keeps the handoff pocket center when a local receptor replaces the upstream file', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-upstream-ligands',
+      filename: 'generated_molecules.csv',
+      receptor_file_id: 'file-upstream-receptor',
+      receptor_filename: 'upstream_receptor.pdb',
+      center_x: '4',
+      center_y: '5',
+      center_z: '6'
+    }
+
+    const makeTextFile = (name: string, text: string) => {
+      const file = new File([text], name)
+      Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+      return file
+    }
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    await (receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>)(
+      makeTextFile('local_receptor.pdb', 'ATOM      1  CA  GLY A   1      1.000  2.000  3.000  1.00  0.00           C\nEND\n')
+    )
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      receptorName: string
+      preuploadedReceptorFileId: string
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    expect(vm.preuploadedReceptorFileId).toBe('')
+    expect(vm.receptorName).toBe('local_receptor.pdb')
+    expect(vm.vinaPocketCoordinates).toEqual({ x: 4, y: 5, z: 6 })
+    expect(wrapper.find('[data-testid="screen-config-preuploaded-receptor"]').exists()).toBe(false)
+  })
+
   it('supports LDDM pocket & partial docking with sketch selection and ref_ligand submission', async () => {
     mockModelState.selectedSlugRef!.value = 'lddm-pocket-ligand-generation'
     mockModelState.selectedOptionRef!.value = {

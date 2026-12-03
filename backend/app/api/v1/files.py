@@ -5,7 +5,7 @@ import hashlib
 import re
 from pathlib import Path
 from urllib.parse import quote
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, case, or_
@@ -108,10 +108,18 @@ async def upload_file(
     file: UploadFile = File(...),
     is_public: bool = False,
     expires_hours: Optional[int] = None,
+    project_id: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """上传文件"""
+    normalized_project_id = project_id.strip() if project_id and project_id.strip() else None
+    if normalized_project_id and current_user.role != "admin":
+        if not await _project_member_exists(db, normalized_project_id, current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="无权向该项目上传文件",
+            )
     max_size = settings.MAX_FILE_SIZE_MB * 1024 * 1024
     filename = Path(file.filename or "upload").name
     staged_path, file_size, sha256, header = await stream_upload(
@@ -122,10 +130,16 @@ async def upload_file(
     try:
         validate_upload_content(filename, header)
 
+        project_scope_filter = (
+            FileModel.project_id == normalized_project_id
+            if normalized_project_id is not None
+            else FileModel.project_id.is_(None)
+        )
         result = await db.execute(
             select(FileModel).where(
                 FileModel.sha256 == sha256,
                 FileModel.owner_id == current_user.id,
+                project_scope_filter,
                 FileModel.deleted_at.is_(None),
                 or_(FileModel.is_corrupted.is_(False), FileModel.is_corrupted.is_(None)),
                 (FileModel.expires_at.is_(None)) |
@@ -162,6 +176,7 @@ async def upload_file(
             content_type=file.content_type,
             source_type=FileSourceType.UPLOAD,
             owner_id=current_user.id,
+            project_id=normalized_project_id,
             size_bytes=file_size,
             sha256=sha256,
             is_public=is_public,
