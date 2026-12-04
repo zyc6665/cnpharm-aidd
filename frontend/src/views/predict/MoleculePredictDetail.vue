@@ -481,7 +481,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--ant-color-border-secondary, #e5e7eb);
+  border-bottom: 1px solid var(--theme-border-strong, rgba(255, 255, 255, 0.14));
 }
 
 .admet-detail__smiles {
@@ -489,7 +489,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   word-break: break-all;
-  color: var(--ant-color-text-secondary, #6b7280);
+  color: var(--theme-text-secondary, #94a3b8);
 }
 
 .admet-detail__actions {
@@ -520,10 +520,10 @@ onBeforeUnmount(() => {
 .admet-block {
   break-inside: avoid;
   margin-bottom: 14px;
-  border: 1px solid var(--ant-color-border-secondary, #e5e7eb);
+  border: 1px solid var(--theme-border-strong, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   overflow: hidden;
-  background: var(--ant-color-bg-container, #fff);
+  background: var(--theme-bg-surface, #131318);
 }
 
 .admet-block h3 {
@@ -565,11 +565,11 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   font-size: 12px;
   line-height: 18px;
-  border-top: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border-top: 1px solid var(--theme-border, rgba(255, 255, 255, 0.06));
 }
 
 .admet-list dt {
-  color: var(--ant-color-text-secondary, #4b5563);
+  color: var(--theme-text-secondary, #94a3b8);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -581,7 +581,7 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 6px;
   font-variant-numeric: tabular-nums;
-  color: var(--ant-color-text, #111827);
+  color: var(--theme-text-primary, #f1f5f9);
 }
 
 .admet-value {
@@ -590,7 +590,7 @@ onBeforeUnmount(() => {
 
 .admet-unit {
   font-size: 10px;
-  color: var(--ant-color-text-tertiary, #9ca3af);
+  color: var(--theme-text-tertiary, #64748b);
 }
 
 .admet-mono {
@@ -626,9 +626,10 @@ onBeforeUnmount(() => {
 
 .admet-detail__radar-wrap {
   min-height: 420px;
-  border: 1px solid var(--ant-color-border-secondary, #e5e7eb);
+  border: 1px solid var(--theme-border-strong, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   padding: 12px;
+  background: var(--theme-bg-surface, #131318);
 }
 
 .admet-detail__radar {
@@ -642,7 +643,7 @@ onBeforeUnmount(() => {
   align-items: center;
   padding-top: 8px;
   font-size: 12px;
-  color: var(--ant-color-text-secondary, #6b7280);
+  color: var(--theme-text-secondary, #94a3b8);
 }
 
 .admet-detail__legend span {
