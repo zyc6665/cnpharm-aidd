@@ -15,6 +15,7 @@ const listStructuresMock = vi.fn()
 const listPocketsMock = vi.fn().mockResolvedValue({ data: { items: [] } })
 const submitToolTaskMock = vi.fn()
 const uploadFileMock = vi.fn()
+const getFileDetailMock = vi.fn()
 
 /**
  * example/gnina/tool-package/tool.yaml 中 gnina-docking 的 parameters_schema 允许键
@@ -87,7 +88,8 @@ vi.mock('@/api/screening', () => ({
 }))
 
 vi.mock('@/api/files', () => ({
-  uploadFile: (...args: unknown[]) => uploadFileMock(...args)
+  uploadFile: (...args: unknown[]) => uploadFileMock(...args),
+  getFileDetail: (...args: unknown[]) => getFileDetailMock(...args)
 }))
 
 vi.mock('@/components/design/ModelSelect.vue', () => ({
@@ -220,6 +222,8 @@ describe('ScreenConfig input sources', () => {
     pushMock.mockReset()
     uploadFileMock.mockReset()
     uploadFileMock.mockResolvedValue({ data: { id: 'file-uploaded' } })
+    getFileDetailMock.mockReset()
+    getFileDetailMock.mockResolvedValue({ data: { id: 'file-upstream-receptor', filename: 'upstream_receptor.pdb' } })
     submitToolTaskMock.mockReset()
     listCandidateSetsMock.mockReset()
     exportCandidateSetMock.mockReset()
@@ -546,7 +550,9 @@ describe('ScreenConfig input sources', () => {
     expect(vm.receptorName).toBe('upstream_receptor.pdb')
     expect(vm.vinaPocketCoordinates).toEqual({ x: 1.5, y: 2.5, z: 3.5 })
     expect(vm.canSubmit).toBe(true)
-    expect(wrapper.find('[data-testid="screen-config-preuploaded-receptor"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="screen-config-preuploaded-receptor"]').text()).toContain(
+      'screening.config.preuploadedReceptorHint'
+    )
 
     await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
     await flushPromises()
@@ -559,6 +565,39 @@ describe('ScreenConfig input sources', () => {
     const uploadedNames = uploadFileMock.mock.calls.map(call => (call[0] as File).name)
     expect(uploadedNames).not.toContain('upstream_receptor.pdb')
   })
+
+  it.each([403, 404])(
+    'blocks submit and explains why when the upstream receptor file is unavailable (%i)',
+    async status => {
+      route.query = {
+        project_id: 'p1',
+        file_id: 'file-upstream-ligands',
+        filename: 'generated_molecules.csv',
+        receptor_file_id: 'file-upstream-receptor',
+        receptor_filename: 'upstream_receptor.pdb',
+        center_x: '1.5',
+        center_y: '2.5',
+        center_z: '3.5'
+      }
+      getFileDetailMock.mockRejectedValue({ response: { status } })
+
+      const wrapper = mountPage()
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as {
+        receptorName: string
+        preuploadedReceptorFileId: string
+        canSubmit: boolean
+      }
+      expect(vm.preuploadedReceptorFileId).toBe('')
+      expect(vm.receptorName).toBe('')
+      expect(vm.canSubmit).toBe(false)
+      expect(wrapper.find('[data-testid="screen-config-preuploaded-receptor"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="screen-config-receptor-unavailable"]').text()).toContain(
+        'screening.config.receptorHandoffUnavailable'
+      )
+    }
+  )
 
   it('keeps the handoff pocket center when a local receptor replaces the upstream file', async () => {
     route.query = {

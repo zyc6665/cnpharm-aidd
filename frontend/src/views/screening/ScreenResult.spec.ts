@@ -183,6 +183,26 @@ describe('ScreenResult', () => {
     expect(failure.text()).toContain('design.results.inlinePreview.failureFallback')
   })
 
+  it('keeps only the first error line and truncates long failure messages', async () => {
+    mockRows([])
+    const firstLine = `E ${'x'.repeat(300)}`
+    getTaskDetail.mockResolvedValue({
+      data: {
+        id: 'task-1',
+        project_id: 'p1',
+        status: 'failure',
+        error_message: `${firstLine}\n  File "/srv/private/runner.py", line 9`
+      }
+    })
+
+    const wrapper = mountResult()
+    await flushPromises()
+
+    const description = wrapper.get(byTestId('screen-task-failure')).find('.a-alert-description').text()
+    expect(description).toBe(`${firstLine.slice(0, 240)}…`)
+    expect(description).not.toContain('/srv/private/runner.py')
+  })
+
   it('still shows the normal empty state for a successful task without results', async () => {
     mockRows([])
     getTaskDetail.mockResolvedValue({ data: { id: 'task-1', project_id: 'p1', status: 'success' } })

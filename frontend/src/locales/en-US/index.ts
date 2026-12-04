@@ -2322,6 +2322,9 @@ export default {
       loadFailed: 'Failed to load results. Please try again later.',
       statusLabel: 'Task status',
       taskFailed: 'Task execution failed',
+      inlinePreview: {
+        failureFallback: 'Task execution failed. Check the task detail logs for diagnostics.'
+      },
       moleculeCount: '{count} molecules',
       peptideCount: '{count} peptides',
       missingExcludedNotice: ' · {count} molecule(s) excluded due to missing property values',
@@ -2793,6 +2796,8 @@ export default {
       chooseFiles: 'Choose files',
       clearLigands: 'Clear ligand files',
       preuploadedLigands: 'Reusing the molecules produced upstream; no re-upload needed.',
+      preuploadedReceptorHint: 'Reusing the upstream receptor file; no re-upload needed.',
+      receptorHandoffUnavailable: 'The upstream receptor file is no longer available or accessible. Please upload a receptor file again.',
       ligandLibraryHint: 'One multi-molecule SDF; or one CSV with a SMILES column; or one SDF/MOL per molecule; multiple CSV files are merged. Use one format per batch.',
       ligandCountValue: '{count} molecules',
       onlySdfOrCsv: 'Only SDF, MOL or CSV files are supported.',

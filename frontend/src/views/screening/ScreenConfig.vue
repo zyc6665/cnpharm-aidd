@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
-import { uploadFile } from '@/api/files'
+import { getFileDetail, uploadFile } from '@/api/files'
 import { submitToolTask } from '@/api/screening'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
 import FragmentSketchModal from '@/components/design/FragmentSketchModal.vue'
@@ -60,7 +60,7 @@ import {
 const props = withDefaults(defineProps<{ projectIdOverride?: string }>(), { projectIdOverride: '' })
 const route = useRoute()
 const router = useRouter()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const { options: modelOptions, selectedSlug, selectedOption, load: loadModels } = useModelOptions('docking', {
   defaultSlug: VINA_TOOL_SLUG,
   includeSlugs: [LDDM_GENERATION_TOOL_SLUG, GNINA_TOOL_SLUG],
@@ -157,6 +157,17 @@ const inlineParsed = computed(() => parseInlineSmiles(inlineText.value))
 const preuploadedLigandFileId = ref('')
 const preuploadedLigandFilename = ref('')
 const preuploadedReceptorFileId = ref('')
+const receptorHandoffChecking = ref(false)
+const receptorHandoffUnavailable = ref(false)
+const receptorHandoffSequence = useRequestSequence()
+
+/** 任何本地替换或项目切换都要让在途的上游受体校验失效，避免旧响应回写。 */
+function resetReceptorHandoffState(): void {
+  receptorHandoffSequence.invalidate()
+  receptorHandoffChecking.value = false
+  receptorHandoffUnavailable.value = false
+}
+
 const targetOptions = computed(() => targets.value.map(item => ({ label: item.name, value: item.id })))
 const proteinOptions = computed(() => proteins.value.map(item => ({ label: item.name, value: item.id })))
 const structureOptions = computed(() => structures.value.filter(item => Boolean(item.prepared_file_id || item.structure_file_id)).map(item => ({ label: structureOptionLabel(item), value: item.id })))
@@ -186,6 +197,7 @@ function handleProjectChange(value: unknown): void {
     preuploadedLigandFileId.value = ''
     preuploadedLigandFilename.value = ''
     preuploadedReceptorFileId.value = ''
+    resetReceptorHandoffState()
     preuploadedCenter.value = null
     candidateSetId.value = ''
     ligandSource.value = 'upload'
@@ -232,6 +244,7 @@ watch(
       preuploadedLigandFileId.value = ''
       preuploadedLigandFilename.value = ''
       preuploadedReceptorFileId.value = ''
+      resetReceptorHandoffState()
       preuploadedCenter.value = null
       candidateSetId.value = ''
       ligandSource.value = 'upload'
@@ -340,6 +353,23 @@ function parseQueryCoord(value: unknown): number | null {
 let applyingReceptorHandoff = false
 let appliedReceptorHandoffKey = ''
 
+async function validateReceptorHandoff(fileId: string): Promise<void> {
+  const seq = receptorHandoffSequence.next()
+  receptorHandoffChecking.value = true
+  receptorHandoffUnavailable.value = false
+  try {
+    await getFileDetail(fileId)
+    if (!receptorHandoffSequence.isCurrent(seq) || preuploadedReceptorFileId.value !== fileId) return
+    receptorHandoffChecking.value = false
+  } catch {
+    if (!receptorHandoffSequence.isCurrent(seq) || preuploadedReceptorFileId.value !== fileId) return
+    receptorHandoffChecking.value = false
+    receptorHandoffUnavailable.value = true
+    preuploadedReceptorFileId.value = ''
+    receptorName.value = ''
+  }
+}
+
 /**
  * 接收分子生成结果页透传的受体与口袋中心：
  * - 有 receptor_file_id 且没有 structure_id 时，直接复用上游文件，不再重复上传；
@@ -373,12 +403,14 @@ function applyReceptorQueryHandoff(): void {
   applyingReceptorHandoff = true
   try {
     if (receptorFileId && !structureId) {
+      resetReceptorHandoffState()
       preuploadedReceptorFileId.value = receptorFileId
       receptorFile.value = null
       parsedReceptorFile = null
       detectedHetatm.value = null
       receptorSource.value = 'upload'
       receptorName.value = receptorFilename
+      void validateReceptorHandoff(receptorFileId)
     }
     if (center) {
       preuploadedCenter.value = center
@@ -485,9 +517,13 @@ const dockHetatmCoordsApplied = ref(false)
 const receptorSequence = useRequestSequence()
 let parsedReceptorFile: File | null = null
 
+// 必须同步 flush：applyReceptorQueryHandoff 会在同一个 tick 内同时设置
+// receptorSource='upload' 和 preuploadedReceptorFileId；同步触发才能让
+// applyingReceptorHandoff 守卫在 watcher 清空上游文件之前生效。
 watch(receptorSource, (mode, prevMode) => {
   if (!applyingReceptorHandoff) {
     preuploadedReceptorFileId.value = ''
+    resetReceptorHandoffState()
     if (mode === 'project') preuploadedCenter.value = null
   }
   if (mode === 'project' && prevMode === 'upload') {
@@ -754,11 +790,6 @@ const formError = ref('')
 const pageSubtitle = computed(() =>
   dockingEngine.value === 'gnina' ? t('screening.config.subtitleGnina') : t('screening.config.subtitle')
 )
-const preuploadedReceptorHint = computed(() =>
-  String(locale?.value ?? '').toLowerCase().startsWith('zh')
-    ? '沿用上游任务的受体文件，提交时直接复用。'
-    : 'Reusing the upstream receptor file; no re-upload needed.'
-)
 const workflowLibraryLabel = computed(() =>
   dockingEngine.value === 'gnina'
     ? t('screening.config.workflowLibraryGeneric')
@@ -798,6 +829,9 @@ const canSubmit = computed(() => {
   const usesProjectAssets =
     receptorSource.value === 'project' || (!isLddmDock.value && ligandSource.value === 'candidate')
   if (usesProjectAssets && !projectId.value) return false
+  if (receptorSource.value === 'upload' && (receptorHandoffChecking.value || receptorHandoffUnavailable.value)) {
+    return false
+  }
   const receptorReady =
     receptorSource.value === 'project'
       ? Boolean(selectedStructureFileId.value)
@@ -830,6 +864,7 @@ function fileStem(name: string): string {
 async function handleReceptorUpload(file: File): Promise<boolean> {
   const seq = receptorSequence.next()
   preuploadedReceptorFileId.value = ''
+  resetReceptorHandoffState()
   receptorFile.value = file
   receptorName.value = file.name
   parsedReceptorFile = file
@@ -1420,8 +1455,16 @@ const visibleParamFields = computed(() =>
               class="screen-config__hint"
               data-testid="screen-config-preuploaded-receptor"
             >
-              {{ preuploadedReceptorHint }}
+              {{ t('screening.config.preuploadedReceptorHint') }}
             </p>
+            <a-alert
+              v-if="receptorHandoffUnavailable"
+              type="warning"
+              show-icon
+              class="screen-config__handoff-warning"
+              data-testid="screen-config-receptor-unavailable"
+              :message="t('screening.config.receptorHandoffUnavailable')"
+            />
             <div v-if="isLddmDock && detectedHetatm" class="screen-config__hetatm" data-testid="screen-dock-hetatm-banner">
               <span>{{ t('design.molecule.hetatmDetected', { count: detectedHetatm.pointCount }) }}</span>
               <a-button

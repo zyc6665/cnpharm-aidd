@@ -39,8 +39,13 @@ const taskFailed = computed(() => {
   const status = String(taskDetail.value?.status ?? '').toLowerCase()
   return status === 'failure' || status === 'failed'
 })
+const FAILURE_MESSAGE_MAX_LENGTH = 240
 const taskFailureMessage = computed(() => {
-  const message = taskDetail.value?.error_message?.trim()
+  const raw = taskDetail.value?.error_message ?? ''
+  const firstLine = raw.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? ''
+  const message = firstLine.length > FAILURE_MESSAGE_MAX_LENGTH
+    ? `${firstLine.slice(0, FAILURE_MESSAGE_MAX_LENGTH)}…`
+    : firstLine
   return message || t('design.results.inlinePreview.failureFallback')
 })
 

@@ -2304,6 +2304,9 @@ export default {
       loadFailed: '结果加载失败，请稍后重试',
       statusLabel: '任务状态',
       taskFailed: '任务执行失败',
+      inlinePreview: {
+        failureFallback: '任务执行失败，请查看任务详情日志排查原因。'
+      },
       moleculeCount: '共 {count} 个分子',
       peptideCount: '共 {count} 条多肽',
       missingExcludedNotice: ' · {count} 个分子因缺少性质值被筛选排除',
@@ -2772,6 +2775,8 @@ export default {
       chooseFiles: '选择文件（可多选）',
       clearLigands: '清空配体文件',
       preuploadedLigands: '沿用上游生成的分子文件，提交时直接复用，无需重新上传。',
+      preuploadedReceptorHint: '沿用上游任务的受体文件，提交时直接复用。',
+      receptorHandoffUnavailable: '上游受体文件已不可用或无权访问，请重新上传受体。',
       ligandLibraryHint: '支持一个多分子 SDF；或一个 CSV（含 SMILES 列）；或每个分子一个 SDF/MOL 文件；多个 CSV 会合并。同一批只用一种格式。',
       ligandCountValue: '共 {count} 个分子',
       onlySdfOrCsv: '只支持 SDF、MOL 或 CSV 文件。',
