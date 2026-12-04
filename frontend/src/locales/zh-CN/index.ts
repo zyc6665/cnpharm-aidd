@@ -2764,7 +2764,7 @@ export default {
       projectLigandPlaceholder: '从项目中选择 3D 配体',
       projectLigandHint: '直接绑定项目里的 3D 配体产物，提交时无需重复上传。',
       noProjectLigands: '项目里还没有可用的 3D 配体产物（ligand_structure，或 .sdf/.mol/.mol2/.pdbqt 文件）。',
-      sourceProjectArtifact: '从项目产物选择',
+      sourceProjectArtifact: '已有产物',
       projectReceptorPlaceholder: '从项目中选择受体蛋白产物（PDB / CIF）',
       projectReceptorHint: '直接绑定项目里的受体蛋白产物（如历史上传、Boltz-2 或蛋白预处理结果），无需重复上传。',
       noProjectReceptors: '项目里还没有可用的受体蛋白产物（protein_structure，或 .pdb/.cif/.ent 文件）。',

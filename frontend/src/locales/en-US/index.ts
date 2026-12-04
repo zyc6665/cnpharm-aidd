@@ -2785,7 +2785,7 @@ export default {
       projectLigandPlaceholder: 'Pick a 3D ligand from the project',
       projectLigandHint: 'Binds the project 3D ligand artifact directly; no re-upload on submit.',
       noProjectLigands: 'No usable 3D ligand artifacts in this project yet (ligand_structure, or .sdf/.mol/.mol2/.pdbqt files).',
-      sourceProjectArtifact: 'From project artifacts',
+      sourceProjectArtifact: 'Existing artifact',
       projectReceptorPlaceholder: 'Pick a receptor structure artifact (PDB / CIF)',
       projectReceptorHint: 'Binds a project protein structure artifact directly (e.g. uploaded PDB, Boltz-2, or prepared protein) without re-uploading.',
       noProjectReceptors: 'No usable protein structure artifacts in this project yet (protein_structure, or .pdb/.cif/.ent files).',
