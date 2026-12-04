@@ -90,6 +90,10 @@ const dockingEngineOptions = computed(() => [
 ])
 /** 后端是否已注册并发布 gnina-docking；未注册时禁止用 GNINA 提交，避免 404。 */
 const gninaRegistered = computed(() => modelOptions.value.some(option => option.slug === GNINA_TOOL_SLUG))
+/** Vina 的 binding_pocket 槽要求 protein_structure@1：项目口袋产物只允许绑定给 GNINA。 */
+const supportsProjectPocket = computed(() => dockingEngine.value === 'gnina')
+/** Vina 的 template_ligand 槽尚未接入后端（#284）：参考配体与药效团过滤仅 GNINA 可用。 */
+const vinaTemplateLigandUnsupported = computed(() => dockingEngine.value === 'vina')
 
 // 模板对接与 GNINA 参数（与后端契约一致）。
 const templateLigandFile = ref<File | null>(null)
@@ -233,24 +237,29 @@ function artifactFilename(artifact: TypedArtifact): string {
   return artifact.latest_version?.filename || artifact.name || ''
 }
 
-function artifactHasType(artifact: TypedArtifact, expected: string): boolean {
+function artifactExplicitTypes(artifact: TypedArtifact): string[] {
   return [artifact.artifact_type, artifact.semantic_type, artifact.standard_type]
     .filter((value): value is string => typeof value === 'string' && Boolean(value))
+}
+
+function artifactHasType(artifact: TypedArtifact, expected: string): boolean {
+  return artifactExplicitTypes(artifact)
     .some(value => value === expected || value.startsWith(`${expected}@`))
 }
 
 function isLigandArtifact(artifact: TypedArtifact): boolean {
-  if (artifactHasType(artifact, 'ligand_structure')) return true
+  // 有显式类型时只认类型；扩展名回退仅用于没有类型字段的历史产物。
+  if (artifactExplicitTypes(artifact).length > 0) return artifactHasType(artifact, 'ligand_structure')
   return /\.(sdf|sd|mol|mol2|pdbqt)$/i.test(artifactFilename(artifact))
 }
 
 function isProteinArtifact(artifact: TypedArtifact): boolean {
-  if (artifactHasType(artifact, 'protein_structure')) return true
+  if (artifactExplicitTypes(artifact).length > 0) return artifactHasType(artifact, 'protein_structure')
   return /\.(pdb|cif|ent)$/i.test(artifactFilename(artifact))
 }
 
 function isPocketArtifact(artifact: TypedArtifact): boolean {
-  if (artifactHasType(artifact, 'binding_pocket')) return true
+  if (artifactExplicitTypes(artifact).length > 0) return artifactHasType(artifact, 'binding_pocket')
   return /\.pdb$/i.test(artifactFilename(artifact))
 }
 
@@ -728,7 +737,7 @@ const vinaPocketInvalid = computed(() => (dockingEngine.value === 'gnina' || !po
 const vinaPocketReady = computed(
   () =>
     Boolean(pocketFile.value) ||
-    (pocketSource.value === 'project' && Boolean(selectedPocketArtifactId.value)) ||
+    (supportsProjectPocket.value && pocketSource.value === 'project' && Boolean(selectedPocketArtifactId.value)) ||
     vinaPocketValues.value.every(canEncodePocketCoordinate)
 )
 /** GNINA 的坐标只能通过 params 提交，口袋 PDB 不会进入 binding_pocket 槽。 */
@@ -1023,8 +1032,8 @@ const canSubmit = computed(() => {
     receptorSource.value === 'project' ||
     receptorSource.value === 'artifact' ||
     (!isLddmDock.value && ligandSource.value === 'candidate') ||
-    pocketSource.value === 'project' ||
-    templateLigandSource.value === 'project' ||
+    (supportsProjectPocket.value && pocketSource.value === 'project') ||
+    (!vinaTemplateLigandUnsupported.value && templateLigandSource.value === 'project') ||
     singleLigandSource.value === 'project'
   if (usesProjectAssets && !projectId.value) return false
   if (receptorSource.value === 'upload' && (receptorHandoffChecking.value || receptorHandoffUnavailable.value)) {
@@ -1266,6 +1275,20 @@ watch(
   { immediate: true }
 )
 
+/**
+ * 引擎或工具切换后项目产物绑定必须失效：Vina 不接受 binding_pocket@1 产物，
+ * 且 template_ligand 槽尚未接入后端（#284）。
+ */
+watch([dockingEngine, selectedSlug], () => {
+  selectedPocketArtifactId.value = ''
+  if (dockingEngine.value === 'vina') {
+    pocketSource.value = 'upload'
+    selectedTemplateArtifactId.value = ''
+    templateLigandSource.value = 'upload'
+    pharmacophoreFilter.value = false
+  }
+})
+
 function handleTemplateLigandUpload(file: File): boolean {
   templateLigandFile.value = file
   templateLigandName.value = file.name
@@ -1372,15 +1395,9 @@ function buildGninaParams(): ParameterValues {
   return submission
 }
 
-/** Vina 只在启用 3D 药效团过滤时追加参数，保持未启用时的既有提交键集不变。 */
+/** Vina 提交保持既有键集；药效团过滤依赖的 template_ligand 槽尚未接入（#284）。 */
 function buildVinaParams(): ParameterValues {
-  const submission: ParameterValues = { ...params }
-  if (pharmacophoreFilter.value) {
-    submission.pharmacophore_filter = true
-    submission.pharmacophore_tolerance = pharmacophoreTolerance.value
-    submission.pharmacophore_min_match_ratio = pharmacophoreMinMatchRatio.value
-  }
-  return submission
+  return { ...params }
 }
 
 function singleLigandBindingSlot(): string {
@@ -1502,6 +1519,10 @@ async function handleSubmit(): Promise<void> {
     formError.value = t('screening.config.gninaDockCenterRequired')
     return
   }
+  if (vinaTemplateLigandUnsupported.value && pharmacophoreFilter.value) {
+    formError.value = t('screening.config.vinaTemplateLigandPending')
+    return
+  }
   if (isTemplateDock.value) {
     if (!hasReferenceLigand.value) { formError.value = t('screening.config.needTemplateLigand'); return }
     if (!templateParamsValid.value) { formError.value = t('screening.config.templateParamsInvalid'); return }
@@ -1545,10 +1566,13 @@ async function handleSubmit(): Promise<void> {
     // GNINA 的 parameters_schema 只要坐标；binding_pocket@1 还要求 atom_pocket_pdb，
     // 合成单原子 PDB 会直接 400，因此 GNINA 绝不提交口袋文件。
     pocketFile: dockingEngine.value === 'gnina' ? null : vinaPocketInput(),
-    templateFile: templateLigandFile.value,
+    templateFile: dockingEngine.value === 'gnina' ? templateLigandFile.value : null,
     templateArtifactId:
-      templateLigandSource.value === 'project' ? selectedTemplateArtifactId.value : '',
-    pocketArtifactId: pocketSource.value === 'project' ? selectedPocketArtifactId.value : '',
+      dockingEngine.value === 'gnina' && templateLigandSource.value === 'project'
+        ? selectedTemplateArtifactId.value
+        : '',
+    pocketArtifactId:
+      supportsProjectPocket.value && pocketSource.value === 'project' ? selectedPocketArtifactId.value : '',
     singleLigandArtifactId:
       isSingleVina.value && singleLigandSource.value === 'project'
         ? selectedSingleLigandArtifactId.value
@@ -1983,7 +2007,7 @@ const visibleParamFields = computed(() =>
             <a-radio-button value="upload">
               {{ t('screening.config.sourceUpload') }}
             </a-radio-button>
-            <a-radio-button value="project">
+            <a-radio-button v-if="dockingEngine === 'gnina'" value="project">
               {{ t('screening.config.sourceProject') }}
             </a-radio-button>
           </a-radio-group>
@@ -2030,7 +2054,7 @@ const visibleParamFields = computed(() =>
         </a-form-item>
 
         <a-form-item
-          v-if="!isLddmDock && !isTemplateDock"
+          v-if="!isLddmDock && !isTemplateDock && dockingEngine === 'gnina'"
           :label="t('screening.config.referenceLigand')"
           data-testid="screen-reference-ligand-section"
         >
@@ -2042,7 +2066,7 @@ const visibleParamFields = computed(() =>
             <a-radio-button value="upload">
               {{ t('screening.config.sourceUpload') }}
             </a-radio-button>
-            <a-radio-button value="project">
+            <a-radio-button v-if="dockingEngine === 'gnina'" value="project">
               {{ t('screening.config.sourceProject') }}
             </a-radio-button>
           </a-radio-group>
@@ -2247,6 +2271,7 @@ const visibleParamFields = computed(() =>
 
         <a-form-item v-if="!isLddmDock" :label="pocketLabel">
           <a-radio-group
+            v-if="supportsProjectPocket"
             v-model:value="pocketSource"
             button-style="solid"
             data-testid="screen-pocket-source"
@@ -2342,14 +2367,16 @@ const visibleParamFields = computed(() =>
             >
               <a-switch
                 v-model:checked="pharmacophoreFilter"
-                :disabled="submitting || !referenceLigandReady"
+                :disabled="submitting || !referenceLigandReady || vinaTemplateLigandUnsupported"
                 data-testid="screening-pharmacophore-filter"
               />
               <p class="screen-config__hint" data-testid="screening-pharmacophore-reference-hint">
                 {{
-                  referenceLigandReady
-                    ? t('screening.config.pharmacophoreFilterHint')
-                    : t('screening.config.pharmacophoreNeedsReference')
+                  vinaTemplateLigandUnsupported
+                    ? t('screening.config.vinaTemplateLigandPending')
+                    : referenceLigandReady
+                      ? t('screening.config.pharmacophoreFilterHint')
+                      : t('screening.config.pharmacophoreNeedsReference')
                 }}
               </p>
             </a-form-item>
