@@ -9,6 +9,7 @@ const pushMock = vi.fn()
 const listProjectsMock = vi.fn()
 const listCandidateSetsMock = vi.fn()
 const exportCandidateSetMock = vi.fn()
+const getAllProjectArtifactsMock = vi.fn()
 const listTargetsMock = vi.fn()
 const getTargetMock = vi.fn()
 const listStructuresMock = vi.fn()
@@ -79,6 +80,10 @@ vi.mock('@/api/projects', () => ({
 vi.mock('@/api/compounds', () => ({
   listCandidateSets: (...args: unknown[]) => listCandidateSetsMock(...args),
   exportCandidateSet: (...args: unknown[]) => exportCandidateSetMock(...args)
+}))
+
+vi.mock('@/api/artifacts', () => ({
+  getAllProjectArtifacts: (...args: unknown[]) => getAllProjectArtifactsMock(...args)
 }))
 
 vi.mock('@/api/targets', () => ({
@@ -179,6 +184,30 @@ const ASwitchStub = defineComponent({
 
 const mountedWrappers: Array<ReturnType<typeof mount>> = []
 
+function artifactFixture(kind: 'ligand' | 'pocket', suffix = '1') {
+  const isLigand = kind === 'ligand'
+  return {
+    id: `artifact-${suffix}`,
+    project_id: 'p1',
+    artifact_type: isLigand ? 'ligand_structure' : 'binding_pocket',
+    semantic_type: isLigand ? 'ligand_structure@1' : 'binding_pocket@1',
+    standard_type: isLigand ? 'ligand_structure' : 'binding_pocket',
+    name: isLigand ? `Project ligand ${suffix}` : `Project pocket ${suffix}`,
+    latest_version: {
+      id: `version-${suffix}`,
+      version: 1,
+      filename: isLigand ? `project-${suffix}.sdf` : `project-${suffix}.pdb`,
+      status: 'ready',
+      content_type: isLigand ? 'chemical/x-mdl-sdfile' : 'chemical/x-pdb',
+      size_bytes: 1,
+      sha256: 'sha',
+      created_at: '2026-01-01T00:00:00Z'
+    },
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z'
+  }
+}
+
 function mountPage(props: Record<string, unknown> = {}, stubOverrides: Record<string, unknown> = {}) {
   const wrapper = mount(ScreenConfig, {
     props,
@@ -241,6 +270,8 @@ describe('ScreenConfig input sources', () => {
     submitToolTaskMock.mockReset()
     listCandidateSetsMock.mockReset()
     exportCandidateSetMock.mockReset()
+    getAllProjectArtifactsMock.mockReset()
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [], total: 0 } })
     listTargetsMock.mockReset()
     getTargetMock.mockReset()
     listStructuresMock.mockReset()
@@ -380,7 +411,7 @@ describe('ScreenConfig input sources', () => {
     await flushPromises()
 
     const groups = wrapper.findAllComponents(ARadioGroupStub)
-    expect(groups).toHaveLength(3)
+    expect(groups).toHaveLength(5)
     groups[1]!.vm.$emit('update:value', 'project')
     groups[2]!.vm.$emit('update:value', 'candidate')
     await flushPromises()
@@ -1589,5 +1620,267 @@ describe('ScreenConfig input sources', () => {
     expect(submitToolTaskMock).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="screen-config-error"]').text())
       .toContain('screening.config.pharmacophoreNeedsReference')
+  })
+
+  it('shows numbered receptor cascade labels and binds empty values as undefined', async () => {
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const receptorGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+    receptorGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="screen-config-target-step"]').text()).toContain(
+      'screening.config.targetStep'
+    )
+    expect(wrapper.get('[data-testid="screen-config-protein-step"]').text()).toContain(
+      'screening.config.proteinStep'
+    )
+    expect(wrapper.get('[data-testid="screen-config-structure-step"]').text()).toContain(
+      'screening.config.structureStep'
+    )
+
+    const selectValue = (testId: string) =>
+      wrapper
+        .findAllComponents(ASelectStub)
+        .find(select => select.attributes('data-testid') === testId)!
+        .props('value')
+
+    expect(selectValue('screen-config-target')).toBeUndefined()
+
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    expect(selectValue('screen-config-protein')).toBeUndefined()
+
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    expect(selectValue('screen-config-structure')).toBeUndefined()
+
+    const ligandSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-ligand-source')!
+    ligandSourceGroup.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+
+    expect(selectValue('screen-config-candidate-set')).toBeUndefined()
+  })
+
+  it('binds a project ligand artifact as the 3D reference ligand without uploading it', async () => {
+    route.query = { project_id: 'p1' }
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'gnina-docking' }
+    ]
+    const referenceArtifact = artifactFixture('ligand', 'reference')
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [referenceArtifact], total: 1 } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('update:value', 'template-dock')
+    await flushPromises()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    const receptorGroup = groups.find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+    receptorGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+
+    const ligandSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-ligand-source')!
+    ligandSourceGroup.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+
+    const templateSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-template-ligand-source')!
+    templateSourceGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-template-ligand-artifact"]').setValue('version-reference')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screening-pharmacophore-filter"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="screening-pharmacophore-filter"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      inputBindings: Record<string, string>
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.inputBindings.template_ligand).toBe('version-reference')
+    expect(payload.standardInputUploads).not.toHaveProperty('template_ligand')
+    expect(pushMock).toHaveBeenCalledWith('/tasks/task-1/screening')
+  })
+
+  it('binds a project binding_pocket artifact without uploading a pocket file', async () => {
+    route.query = { project_id: 'p1' }
+    const pocketArtifact = artifactFixture('pocket', 'pocket')
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [pocketArtifact], total: 1 } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const receptorGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+    receptorGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+
+    const ligandSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-ligand-source')!
+    ligandSourceGroup.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+
+    const pocketSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-pocket-source')!
+    pocketSourceGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-pocket-artifact"]').setValue('version-pocket')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      inputBindings: Record<string, string>
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.inputBindings.binding_pocket).toBe('version-pocket')
+    expect(payload.standardInputUploads).not.toHaveProperty('binding_pocket')
+  })
+
+  it('binds a project ligand artifact for single-molecule docking without uploading it', async () => {
+    route.query = { project_id: 'p1' }
+    const singleArtifact = artifactFixture('ligand', 'single')
+    const singlePocketArtifact = artifactFixture('pocket', 'single-pocket')
+    getAllProjectArtifactsMock.mockResolvedValue({
+      data: { items: [singleArtifact, singlePocketArtifact], total: 2 }
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('update:value', 'single-vina')
+    await flushPromises()
+
+    const receptorGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+    receptorGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+
+    const singleSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-single-ligand-source')!
+    singleSourceGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-single-ligand-artifact"]').setValue('version-single')
+    await flushPromises()
+
+    const pocketSourceGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-pocket-source')!
+    pocketSourceGroup.vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-pocket-artifact"]').setValue('version-single-pocket')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      inputBindings: Record<string, string>
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.inputBindings.ligand_sdf).toBe('version-single')
+    expect(payload.standardInputUploads).not.toHaveProperty('ligand_sdf')
+  })
+
+  it('从项目产物选择受体蛋白（protein_structure）时直接通过 input_bindings.protein_pdb 绑定且不重复上传', async () => {
+    route.query = { project_id: 'p1' }
+    getAllProjectArtifactsMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'art-rec-1',
+            name: '4yhj_receptor',
+            artifact_type: 'protein_structure',
+            latest_version: { id: 'ver-rec-1', version: 1, filename: '4yhj.pdb' },
+          },
+        ],
+      },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const receptorGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+    receptorGroup.vm.$emit('update:value', 'artifact')
+    await flushPromises()
+
+    const receptorArtifactSelect = wrapper.find('[data-testid="screen-config-receptor-artifact"]')
+    expect(receptorArtifactSelect.exists()).toBe(true)
+    await receptorArtifactSelect.setValue('ver-rec-1')
+    await flushPromises()
+
+    const ligandGroup = wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-ligand-source')!
+    ligandGroup.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      inputBindings: Record<string, string>
+      standardInputUploads: Record<string, string>
+    }
+    expect(payload.inputBindings.protein_pdb).toBe('ver-rec-1')
+    expect(payload.standardInputUploads).not.toHaveProperty('protein_pdb')
   })
 })
