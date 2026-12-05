@@ -34,8 +34,11 @@ async def _run_blocking(func, /, *args, **kwargs):
 
     ``asyncio.to_thread`` 的协程被取消后线程仍在跑。若此时 ``finally`` 删掉
     线程正在写入的临时目录，线程会抛 ``FileNotFoundError``（且异常无人接收）。
-    所以取消路径必须 ``await`` 原 future 直到线程退出，再由调用方的 ``finally``
-    清理暂存目录。
+    所以取消路径必须等到线程退出，再由调用方的 ``finally`` 清理暂存目录。
+
+    取消可能发生多次（例如编排层重复 cancel）：进入等待后再被取消会中断
+    ``await`` 本身，因此内层也用 ``shield`` 循环，直到 future 真正结束。
+    future 结束即退出循环，不会无限等待；进程被强杀时整个线程池一起终止。
     """
     future = asyncio.get_running_loop().run_in_executor(
         None, functools.partial(func, *args, **kwargs)
@@ -43,10 +46,15 @@ async def _run_blocking(func, /, *args, **kwargs):
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        try:
-            await future
-        except Exception:  # noqa: BLE001 - 保留原始取消语义，不掩盖它
-            pass
+        while True:
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                # 二次取消：线程还在跑，继续等，别提前放 finally 去删目录。
+                continue
+            except Exception:  # noqa: BLE001 - 线程失败不改变取消语义
+                pass
+            break
         raise
 
 
@@ -377,8 +385,10 @@ async def import_image_archive(
         raise ImageArchiveError("镜像归档超过平台大小限制")
 
     # 不用 TemporaryDirectory：它的 __exit__ 会在事件循环线程上同步 rmtree
-    # （16GB 归档解出来的层文件实测 186ms）。改成 mkdtemp + 线程池清理。
-    work_dir = Path(await _run_blocking(mkdtemp, prefix="aidd-image-import-"))
+    # （16GB 归档解出来的层文件实测 186ms）。mkdtemp 本身只是一次 syscall，
+    # 保持同步调用——若丢进线程池，取消窗口里「目录已建、返回值没赋给调用方」
+    # 会让 finally 无从清理，只能泄漏一个暂存目录。清理才放线程池。
+    work_dir = Path(mkdtemp(prefix="aidd-image-import-"))
     try:
         # 解压、列目录、读 JSON、逐层 sha256 都是同步 CPU/IO 重活（归档上限
         # 16GB），全部丢到线程池，避免导入期间把 API 事件循环钉死、健康检查

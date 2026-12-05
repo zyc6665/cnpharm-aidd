@@ -318,3 +318,121 @@ async def test_cancel_waits_for_writer_thread_before_removing_temp_dir(
     await asyncio.sleep(1.0)
     assert state["error"] is None, f"线程在暂存目录被删后出错: {state['error']!r}"
     assert state["finished"] is True
+
+
+@pytest.mark.asyncio
+async def test_double_cancel_still_waits_for_writer_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """取消等待期间再次 cancel，不能打断等待、提前删掉线程正在写的目录。"""
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+    original_digest = image_module._digest_file
+    original_mkdtemp = image_module.mkdtemp
+    state = {"started": False, "finished": False, "error": None}
+    staging: dict[str, Path] = {}
+
+    def recording_mkdtemp(*args, **kwargs):
+        path = original_mkdtemp(*args, **kwargs)
+        staging["dir"] = Path(path)
+        return path
+
+    def slow_digest(path: Path):
+        state["started"] = True
+        time.sleep(0.6)
+        try:
+            (path.parent / "late-write.txt").write_text("written")
+            state["finished"] = True
+        except Exception as exc:  # noqa: BLE001 - 记录下来供断言
+            state["error"] = exc
+            raise
+        return original_digest(path)
+
+    monkeypatch.setattr(image_module, "mkdtemp", recording_mkdtemp)
+    monkeypatch.setattr(image_module, "_digest_file", slow_digest)
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+
+    task = asyncio.create_task(
+        image_module.import_image_archive(
+            archive_path,
+            repository="aidd/test",
+            tag="v1",
+            archive_sha256="0" * 64,
+            archive_size_bytes=archive_path.stat().st_size,
+        )
+    )
+    for _ in range(200):
+        if state["started"]:
+            break
+        await asyncio.sleep(0.01)
+    assert state["started"], "导入没有进入 _digest_file 线程"
+
+    task.cancel()
+    await asyncio.sleep(0.15)  # 让第一次取消进入「等待线程退出」的分支
+    assert not task.done(), "线程还没写完，任务不应提前结束"
+    task.cancel()  # 二次取消：不能打断等待
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # 旧实现里线程此时还在跑、会写已删除的目录；给它时间把错误暴露出来。
+    await asyncio.sleep(1.0)
+    assert state["error"] is None, f"线程在暂存目录被删后出错: {state['error']!r}"
+    assert state["finished"] is True
+    assert not (staging["dir"] / "late-write.txt").exists()
+    assert not staging["dir"].exists()
+
+
+@pytest.mark.asyncio
+async def test_cancel_around_temp_dir_creation_leaves_no_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """暂存目录创建前后收到取消，不能留下无人清理的临时目录。"""
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+    original_mkdtemp = image_module.mkdtemp
+    original_prepare = image_module._prepare_archive_for_random_access
+    staging: dict[str, Path] = {}
+
+    def slow_mkdtemp(*args, **kwargs):
+        # 模拟创建耗时：取消可能正好落在紧接着的 await 上。
+        time.sleep(0.3)
+        path = original_mkdtemp(*args, **kwargs)
+        staging["dir"] = Path(path)
+        return path
+
+    def slow_prepare(*args, **kwargs):
+        # 给测试留出「目录已创建、导入刚进入第一个 await」的取消窗口。
+        time.sleep(0.3)
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(image_module, "mkdtemp", slow_mkdtemp)
+    monkeypatch.setattr(
+        image_module, "_prepare_archive_for_random_access", slow_prepare
+    )
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+
+    task = asyncio.create_task(
+        image_module.import_image_archive(
+            archive_path,
+            repository="aidd/test",
+            tag="v1",
+            archive_sha256="0" * 64,
+            archive_size_bytes=archive_path.stat().st_size,
+        )
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # 旧实现（mkdtemp 在线程池）里创建线程此时才结束，泄漏会在这之后暴露。
+    await asyncio.sleep(0.5)
+    assert staging.get("dir") is not None, "导入没有创建暂存目录"
+    assert not staging["dir"].exists(), "取消后留下了未清理的暂存目录"
