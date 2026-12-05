@@ -799,6 +799,93 @@ describe('GenerationResults', () => {
         vi.useRealTimers()
       }
     })
+
+    it('bounds result API retries even when the task detail is already terminal', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        vi.mocked(openTaskEventStream).mockReturnValue({ available: false, close: vi.fn() } as never)
+        vi.mocked(getDesignGenerationResult).mockRejectedValue(httpError(500))
+        // 任务详情始终返回终态：每次轮询都会触发一次 loadResult。
+        vi.mocked(getTaskDetail).mockResolvedValue({
+          data: { status: 'success', progress: 100 },
+        } as never)
+
+        const wrapper = mount(GenerationResults, { global: { plugins: [i18n], stubs } })
+        await flushPromises()
+
+        // 初次 + 6 次重试 = 7 次；终态只停任务详情轮询，不能重置结果加载预算。
+        await vi.advanceTimersByTimeAsync(60000)
+        await flushPromises()
+        const resultCalls = vi.mocked(getDesignGenerationResult).mock.calls.length
+        expect(resultCalls).toBeLessThanOrEqual(7)
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="results-progress"]').exists()).toBe(false)
+
+        // 进入错误态后不再发起新的结果请求。
+        await vi.advanceTimersByTimeAsync(30000)
+        await flushPromises()
+        expect(vi.mocked(getDesignGenerationResult).mock.calls.length).toBe(resultCalls)
+        wrapper.unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('recovers after transient result failures and resets the retry budget on success', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        let streamHandlers: Parameters<typeof openTaskEventStream>[1] | undefined
+        vi.mocked(openTaskEventStream).mockImplementation((_taskId, handlers) => {
+          streamHandlers = handlers
+          return { available: false, close: vi.fn() } as never
+        })
+        vi.mocked(getDesignGenerationResult)
+          .mockRejectedValueOnce(httpError(500))
+          .mockRejectedValueOnce(httpError(500))
+          .mockResolvedValue({ status: 'success', project_id: 'p1', outputs: [] } as never)
+        vi.mocked(getTaskDetail).mockResolvedValue({
+          data: { status: 'success', progress: 100 },
+        } as never)
+
+        const wrapper = mount(GenerationResults, { global: { plugins: [i18n], stubs } })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(10000)
+        await flushPromises()
+
+        // 两次 500 后恢复：结果正常渲染，没有错误态。
+        expect(vi.mocked(getDesignGenerationResult).mock.calls.length).toBe(3)
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(false)
+        expect(wrapper.findAll('[data-testid="molecule-row"]')).toHaveLength(2)
+
+        // 成功加载后预算清零：再来 6 次连续失败不应提前进入错误态
+        // （未清零时 2 次旧失败 + 5 次新失败就会撞上上限）。
+        vi.mocked(getDesignGenerationResult).mockRejectedValue(httpError(500))
+        const callsBeforeStreak = vi.mocked(getDesignGenerationResult).mock.calls.length
+        streamHandlers!.onDone!({
+          taskId: 'task-1',
+          status: 'success',
+          rawStatus: 'success',
+          progress: 100,
+          progressMessage: null,
+          errorMessage: null,
+          updatedAt: null,
+          terminal: true,
+        })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(25000)
+        await flushPromises()
+        expect(vi.mocked(getDesignGenerationResult).mock.calls.length - callsBeforeStreak).toBe(6)
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(false)
+
+        // 第 7 次连续失败才到上限。
+        await vi.advanceTimersByTimeAsync(5000)
+        await flushPromises()
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(true)
+        wrapper.unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('Round 4 review improvements', () => {

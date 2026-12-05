@@ -901,9 +901,15 @@
   let stream: TaskEventStreamHandle | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
 
-  /** 轮询连续失败上限：5s 一次，连续 6 次（约 30s）拿不到任务状态就停止追踪并展示错误态。 */
+  /** 任务详情轮询连续失败上限：5s 一次，连续 6 次（约 30s）拿不到状态就停止追踪。 */
   const POLL_MAX_CONSECUTIVE_FAILURES = 6
+  /** 结果接口连续失败上限：初次请求 + 6 次重试，共 7 次后进入错误态并停止请求。 */
+  const RESULT_MAX_CONSECUTIVE_FAILURES = 7
+  // 两个预算必须分开：任务终态只代表「状态可查」，不代表「结果可取」。任务详情
+  // 轮询成功会重置 pollFailureCount，但结果接口的失败预算不能因此清零，否则
+  // 「任务已终结 + 结果接口持续 500」会在每次轮询命中终态时重新获得重试次数。
   let pollFailureCount = 0
+  let resultFailureCount = 0
 
   /** 404/403 是终态：任务不存在/被删或当前账号无权访问，重试和轮询都不会恢复。 */
   function isTerminalHttpError(error: unknown): boolean {
@@ -1822,6 +1828,8 @@
         getDesignGenerationResult(taskId.value),
         getTaskDetail(taskId.value).catch(() => null),
       ])
+      // 只有结果确实取回才清零重试预算；任务终态不代表结果可加载。
+      resultFailureCount = 0
       detail.value = result
       if (taskResponse) {
         taskDetail.value = taskResponse.data
@@ -1840,6 +1848,13 @@
       // 404/403 是终态（任务被删或无权访问），继续轮询只会留下无限进度条；
       // 其余按瞬时错误处理，继续追踪任务状态。
       if (isTerminalHttpError(error)) {
+        loadError.value = true
+        stopTracking()
+        return
+      }
+      // 结果接口自身的失败预算：达到上限就停，不能再借「任务终态 → 重启轮询」无限重试。
+      resultFailureCount += 1
+      if (resultFailureCount >= RESULT_MAX_CONSECUTIVE_FAILURES) {
         loadError.value = true
         stopTracking()
         return
@@ -1903,6 +1918,7 @@
     if (stream || pollTimer) {
       return
     }
+    // 只重置任务详情轮询预算；结果加载预算由 resultFailureCount 独立管理。
     pollFailureCount = 0
     stream = openTaskEventStream(taskId.value, {
       onSnapshot: applyProgress,
