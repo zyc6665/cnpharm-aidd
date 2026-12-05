@@ -209,12 +209,6 @@ class AlertRuleEngine:
         state = self.states[rule_name]
         now = utcnow()
 
-        # 检查冷却时间
-        if state.last_triggered:
-            cooldown_end = state.last_triggered + timedelta(seconds=rule.cooldown)
-            if now < cooldown_end:
-                return None
-
         is_triggered, value = await self.evaluate_rule(rule)
         state.last_value = value
 
@@ -228,49 +222,116 @@ class AlertRuleEngine:
             if not state.is_firing:
                 state.is_firing = True
                 state.firing_since = now
-            else:
-                # 检查持续时间
-                duration = (now - state.firing_since).total_seconds()
-                if duration >= rule.duration:
-                    # 触发告警
-                    state.last_triggered = now
-                    state.trigger_count += 1
+                return None
 
-                    alert_info = {
-                        "rule_name": rule.name,
-                        "description": rule.description,
-                        "severity": rule.severity.value,
-                        "metric_name": rule.metric_name,
-                        "current_value": value,
-                        "threshold": rule.threshold,
-                        "operator": rule.operator.value,
-                        "duration": duration,
-                        "trigger_count": state.trigger_count,
-                        "labels": rule.labels,
-                        "annotations": rule.annotations
-                    }
+            # 检查持续时间
+            duration = (now - state.firing_since).total_seconds()
+            if duration < rule.duration:
+                return None
 
-                    # 发送告警
-                    if self.alert_manager:
-                        await self.alert_manager.send_alert(
-                            alert_type=f"rule:{rule.name}",
-                            severity=rule.severity,
-                            title=f"Alert: {rule.name}",
-                            message=f"{rule.description}. Current value: {value}, threshold: {rule.threshold}",
-                            source="alert_rule_engine",
-                            details=alert_info
-                        )
+            # 冷却时间只抑制「再次告警」，不能连恢复判定一起短路：
+            # 否则恢复会一直卡到冷却结束，is_firing 长时间停留在过期状态。
+            if state.last_triggered is not None:
+                cooldown_end = state.last_triggered + timedelta(seconds=rule.cooldown)
+                if now < cooldown_end:
+                    return None
 
-                    logger.warning(f"Alert triggered: {rule.name}, value={value}, threshold={rule.threshold}")
-                    return alert_info
-        else:
-            # 恢复
-            if state.is_firing:
-                state.is_firing = False
-                state.firing_since = None
-                logger.info(f"Alert resolved: {rule.name}")
+            # 触发告警
+            state.last_triggered = now
+            state.trigger_count += 1
+
+            alert_info = {
+                "event": "firing",
+                "rule_name": rule.name,
+                "description": rule.description,
+                "severity": rule.severity.value,
+                "metric_name": rule.metric_name,
+                "current_value": value,
+                "threshold": rule.threshold,
+                "operator": rule.operator.value,
+                "duration": duration,
+                "trigger_count": state.trigger_count,
+                "labels": rule.labels,
+                "annotations": rule.annotations
+            }
+
+            # 发送告警
+            await self._notify_alert_manager(
+                title=f"Alert: {rule.name}",
+                message=(
+                    f"{rule.description}. Current value: {value}, "
+                    f"threshold: {rule.threshold}"
+                ),
+                severity=rule.severity,
+                labels=rule.labels,
+                annotations={**rule.annotations, "event": "firing"},
+                dedupe_key=f"rule:{rule.name}",
+                cooldown=rule.cooldown,
+            )
+
+            logger.warning(f"Alert triggered: {rule.name}, value={value}, threshold={rule.threshold}")
+            return alert_info
+
+        # 恢复：只在「本轮之前处于 firing」时发一次恢复事件
+        if state.is_firing:
+            state.is_firing = False
+            state.firing_since = None
+            recovery_info = {
+                "event": "recovery",
+                "rule_name": rule.name,
+                "description": rule.description,
+                "severity": rule.severity.value,
+                "metric_name": rule.metric_name,
+                "current_value": value,
+                "threshold": rule.threshold,
+                "operator": rule.operator.value,
+                "labels": rule.labels,
+                "annotations": rule.annotations,
+            }
+            await self._notify_alert_manager(
+                title=f"Resolved: {rule.name}",
+                message=(
+                    f"{rule.description}. Current value: {value}, "
+                    f"threshold: {rule.threshold}"
+                ),
+                severity=AlertSeverity.INFO,
+                labels=rule.labels,
+                annotations={**rule.annotations, "event": "recovery"},
+                dedupe_key=f"rule:{rule.name}:recovery",
+                cooldown=0,
+            )
+            logger.info(f"Alert resolved: {rule.name}")
+            return recovery_info
 
         return None
+
+    async def _notify_alert_manager(
+        self,
+        *,
+        title: str,
+        message: str,
+        severity: AlertSeverity,
+        labels: Dict[str, str],
+        annotations: Dict[str, str],
+        dedupe_key: str,
+        cooldown: int,
+    ) -> None:
+        """发送通知；通道故障不得影响规则状态机与其它规则的评估。"""
+        if not self.alert_manager:
+            return
+        try:
+            await self.alert_manager.send_alert(
+                title=title,
+                message=message,
+                severity=severity,
+                source="alert_rule_engine",
+                labels=labels,
+                annotations=annotations,
+                dedupe_key=dedupe_key,
+                cooldown=cooldown,
+            )
+        except Exception:
+            logger.exception("Failed to send alert notification: %s", title)
 
     async def check_all_rules(self) -> List[Dict[str, Any]]:
         """检查所有规则
@@ -279,8 +340,13 @@ class AlertRuleEngine:
             List[Dict]: 触发的告警列表
         """
         alerts = []
-        for rule_name in self.rules:
-            alert = await self.check_rule(rule_name)
+        for rule_name in list(self.rules):
+            try:
+                alert = await self.check_rule(rule_name)
+            except Exception:
+                # 单条规则/单个指标读取失败不能让其它规则也不跑
+                logger.exception("Alert rule %s failed; continuing", rule_name)
+                continue
             if alert:
                 alerts.append(alert)
         return alerts
