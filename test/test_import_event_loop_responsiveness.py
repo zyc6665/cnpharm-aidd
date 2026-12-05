@@ -11,6 +11,10 @@ async 函数里同步执行，一条 16GB 镜像或一万行分子库就能把�
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
+import json
+import tarfile
 import time
 from pathlib import Path
 
@@ -66,6 +70,15 @@ async def seeded(session_factory) -> tuple[User, Project]:
         return user, project
 
 
+async def _health_latency(client: httpx.AsyncClient) -> float:
+    """请求一次 /system/health，返回墙钟耗时。"""
+    started = time.perf_counter()
+    response = await client.get("/api/v1/system/health")
+    elapsed = time.perf_counter() - started
+    assert response.status_code == 200
+    return elapsed
+
+
 @pytest.mark.asyncio
 async def test_health_probe_stays_responsive_during_slow_compound_import(
     session_factory,
@@ -89,11 +102,16 @@ async def test_health_probe_stays_responsive_during_slow_compound_import(
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    import_task: asyncio.Task | None = None
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://testserver"
         ) as client:
+            # 先空跑一次：健康检查自身有固定开销（Alembic 迁移头扫描等），
+            # 用热身后的耗时作为基线，避免把接口固有成本误判成事件循环堵塞。
+            baseline_elapsed = await _health_latency(client)
+
             import_task = asyncio.create_task(
                 import_compounds(
                     import_session,
@@ -112,18 +130,191 @@ async def test_health_probe_stays_responsive_during_slow_compound_import(
                 f"导入阻塞了事件循环：asyncio.sleep(0.2) 实际耗时 {sleep_elapsed:.2f}s"
             )
 
-            health_started = time.perf_counter()
-            response = await client.get("/api/v1/system/health")
-            health_elapsed = time.perf_counter() - health_started
-
-            assert response.status_code == 200
-            assert health_elapsed < 1.0, (
+            health_elapsed = await _health_latency(client)
+            # 导入线程此时仍在 2 秒慢计算里；探针能在它结束前返回，才说明
+            # 事件循环没被占住（堵塞时探针只能等导入跑完）。
+            assert not import_task.done(), "健康探针直到导入结束才返回，事件循环被阻塞"
+            assert health_elapsed < baseline_elapsed + 1.0, (
                 f"慢导入期间 /system/health 耗时 {health_elapsed:.2f}s"
+                f"（基线 {baseline_elapsed:.2f}s）"
             )
 
             outcome = await import_task
+            import_task = None
             await import_session.commit()
             assert outcome.success == 1
     finally:
+        # 断言失败时后台导入可能还在跑；先收尾任务再关 session，否则会抛
+        # IllegalStateChangeError 把真正的超时断言盖掉。
+        if import_task is not None and not import_task.done():
+            import_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await import_task
         app.dependency_overrides.clear()
         await import_session.close()
+
+
+# ---------------------------------------------------------------------------
+# 镜像导入：并发探针 + 取消回归
+# ---------------------------------------------------------------------------
+
+
+def _build_docker_archive(path: Path) -> None:
+    """最小 docker save 归档：manifest.json + config.json + 一个 layer。"""
+    manifest = [
+        {
+            "Config": "config.json",
+            "RepoTags": ["aidd/test:v1"],
+            "Layers": ["layer.tar"],
+        }
+    ]
+    config = {"os": "linux", "architecture": "amd64"}
+    payloads = {
+        "manifest.json": json.dumps(manifest).encode(),
+        "config.json": json.dumps(config).encode(),
+        "layer.tar": b"layer-data",
+    }
+    with tarfile.open(path, "w") as archive:
+        for name, payload in payloads.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+
+
+class _FakeRegistryClient:
+    """绕过真实 Registry：只验证导入编排，不发起网络请求。"""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def ensure_blob(self, *args, **kwargs) -> None:
+        return None
+
+    async def put_manifest(self, *args, **kwargs) -> str:
+        return "sha256:" + "a" * 64
+
+
+@pytest.mark.asyncio
+async def test_health_probe_stays_responsive_during_slow_image_import(
+    session_factory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+    original_digest = image_module._digest_file
+
+    def slow_digest(path: Path):
+        # 模拟 16GB 归档逐层 sha256 的长耗时。
+        time.sleep(2.0)
+        return original_digest(path)
+
+    monkeypatch.setattr(image_module, "_digest_file", slow_digest)
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    import_task: asyncio.Task | None = None
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            baseline_elapsed = await _health_latency(client)
+
+            import_task = asyncio.create_task(
+                image_module.import_image_archive(
+                    archive_path,
+                    repository="aidd/test",
+                    tag="v1",
+                    archive_sha256="0" * 64,
+                    archive_size_bytes=archive_path.stat().st_size,
+                )
+            )
+
+            sleep_started = time.perf_counter()
+            await asyncio.sleep(0.2)
+            sleep_elapsed = time.perf_counter() - sleep_started
+            assert sleep_elapsed < 1.0, (
+                f"镜像导入阻塞了事件循环：asyncio.sleep(0.2) 耗时 {sleep_elapsed:.2f}s"
+            )
+
+            health_elapsed = await _health_latency(client)
+            assert not import_task.done(), "健康探针直到镜像导入结束才返回"
+            assert health_elapsed < baseline_elapsed + 1.0, (
+                f"慢镜像导入期间 /system/health 耗时 {health_elapsed:.2f}s"
+                f"（基线 {baseline_elapsed:.2f}s）"
+            )
+
+            result = await import_task
+            import_task = None
+            assert result["repository"] == "aidd/test"
+            assert result["platform"] == "linux/amd64"
+    finally:
+        if import_task is not None and not import_task.done():
+            import_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await import_task
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_cancel_waits_for_writer_thread_before_removing_temp_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """取消发生在 to_thread 中时，必须先等线程写完再删暂存目录。
+
+    修复前：协程在 to_thread 被取消 → TemporaryDirectory.__exit__ 立刻删目录
+    → 线程醒来写文件抛 FileNotFoundError。修复后：取消路径等待线程退出。
+    """
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+    original_digest = image_module._digest_file
+    state = {"started": False, "finished": False, "error": None}
+
+    def slow_digest(path: Path):
+        state["started"] = True
+        time.sleep(0.6)
+        try:
+            # 暂存目录若被提前删除，这里就是修复前会抛 FileNotFoundError 的位置。
+            (path.parent / "late-write.txt").write_text("written")
+            state["finished"] = True
+        except Exception as exc:  # noqa: BLE001 - 记录下来供断言
+            state["error"] = exc
+            raise
+        return original_digest(path)
+
+    monkeypatch.setattr(image_module, "_digest_file", slow_digest)
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+
+    task = asyncio.create_task(
+        image_module.import_image_archive(
+            archive_path,
+            repository="aidd/test",
+            tag="v1",
+            archive_sha256="0" * 64,
+            archive_size_bytes=archive_path.stat().st_size,
+        )
+    )
+    for _ in range(200):
+        if state["started"]:
+            break
+        await asyncio.sleep(0.01)
+    assert state["started"], "导入没有进入 _digest_file 线程"
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # 修复前 task 会先返回，线程在已删除目录里失败；给它时间暴露。
+    await asyncio.sleep(1.0)
+    assert state["error"] is None, f"线程在暂存目录被删后出错: {state['error']!r}"
+    assert state["finished"] is True
