@@ -28,8 +28,20 @@ async def test_celery_queue_length_uses_cache_backend_factory(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_celery_queue_length_falls_back_to_zero_on_cache_error(monkeypatch):
-    """缓存读取失败时队列长度检查应安全降级为 0。"""
+async def test_celery_queue_length_is_none_when_key_missing(monkeypatch):
+    """指标键缺失 = 无数据，返回 None 而不是 0（Q-11a）。"""
+    cache = QueueLengthCache(None)
+    monkeypatch.setattr(
+        "app.cache.factory.get_cache_backend",
+        lambda: cache,
+    )
+
+    assert await alert_rules.check_celery_queue_length() is None
+
+
+@pytest.mark.asyncio
+async def test_celery_queue_length_is_none_on_cache_error(monkeypatch):
+    """缓存读取失败时队列长度应为「无数据」None，不能谎报 0 条（Q-11a）。"""
     class FailingCache:
         async def get(self, key: str):
             raise RuntimeError("cache unavailable")
@@ -39,7 +51,52 @@ async def test_celery_queue_length_falls_back_to_zero_on_cache_error(monkeypatch
         lambda: FailingCache(),
     )
 
-    assert await alert_rules.check_celery_queue_length() == 0
+    assert await alert_rules.check_celery_queue_length() is None
+
+
+@pytest.mark.asyncio
+async def test_rule_engine_skips_none_metric_without_marking_healthy():
+    """规则引擎收到 None：不触发、也不把正在告警的规则当成已恢复（Q-11a）。"""
+    from datetime import timedelta
+
+    from app.common.time import utcnow
+    from app.monitoring.alert_manager import AlertSeverity
+
+    engine = alert_rules.AlertRuleEngine()
+    rule = alert_rules.AlertRuleConfig(
+        name="celery_queue_backlog",
+        description="Celery queue has significant backlog",
+        rule_type=alert_rules.RuleType.THRESHOLD,
+        metric_name="celery_queue_length",
+        severity=AlertSeverity.WARNING,
+        threshold=100,
+        operator=alert_rules.ComparisonOperator.GT,
+        duration=0,
+        cooldown=0,
+    )
+    engine.register_rule(rule)
+
+    async def no_data():
+        return None
+
+    engine.register_metric_provider("celery_queue_length", no_data)
+
+    state = engine.states[rule.name]
+    # 模拟该规则此前已因积压处于 firing：无数据时不能被「恢复」。
+    state.is_firing = True
+    state.firing_since = utcnow() - timedelta(seconds=600)
+
+    assert await engine.check_rule(rule.name) is None
+    assert state.is_firing is True
+    assert state.trigger_count == 0
+
+    # 读数恢复且低于阈值，才允许恢复。
+    async def below_threshold():
+        return 3
+
+    engine.register_metric_provider("celery_queue_length", below_threshold)
+    assert await engine.check_rule(rule.name) is None
+    assert state.is_firing is False
 
 
 @pytest.mark.asyncio

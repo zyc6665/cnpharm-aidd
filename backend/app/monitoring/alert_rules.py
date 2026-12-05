@@ -105,13 +105,15 @@ class AlertRuleEngine:
     def register_metric_provider(
         self,
         metric_name: str,
-        provider: Callable[[], float]
+        provider: Callable[[], Optional[float]]
     ) -> None:
         """注册指标提供者
 
         Args:
             metric_name: 指标名称
-            provider: 指标获取函数
+            provider: 指标获取函数；返回 ``None`` 表示「无数据」（指标键缺失、
+                数据源不可用等），与读数 ``0`` 是两回事，规则引擎不得把前者
+                当成健康值。
         """
         self._metric_providers[metric_name] = provider
 
@@ -213,6 +215,12 @@ class AlertRuleEngine:
 
         is_triggered, value = await self.evaluate_rule(rule)
         state.last_value = value
+
+        if value is None:
+            # 无数据（provider 缺失、缓存/数据源不可用）：既不触发，也不能当成
+            # 「已恢复」——否则监控瞎了反而会把正在告警的规则静默降级为健康。
+            # 保持 is_firing 原样，等下一次拿到真实读数再判定。
+            return None
 
         if is_triggered:
             if not state.is_firing:
@@ -576,11 +584,13 @@ async def check_disk_usage() -> float:
         return 0.0
 
 
-async def check_celery_queue_length() -> int:
+async def check_celery_queue_length() -> Optional[int]:
     """检查Celery队列长度
 
     Returns:
-        int: 队列长度
+        Optional[int]: 队列长度；指标键缺失或缓存不可用时返回 ``None``，
+        表示「无数据」。不能把这两种情况折算成 ``0``——``0`` 是「队列为空」
+        的正常读数，会把告警规则误判为健康（Q-11a）。
     """
     from app.cache.factory import get_cache_backend
 
@@ -588,9 +598,17 @@ async def check_celery_queue_length() -> int:
     try:
         # 尝试从Redis获取队列长度
         length = await cache.get("celery:queue:default:length")
-        return int(length) if length else 0
     except Exception:
-        return 0
+        logger.warning("读取 Celery 队列长度失败，按「无数据」处理", exc_info=True)
+        return None
+
+    if length is None:
+        return None
+    try:
+        return int(length)
+    except (TypeError, ValueError):
+        logger.warning("Celery 队列长度取值非法（%r），按「无数据」处理", length)
+        return None
 
 
 # 全局规则引擎实例
