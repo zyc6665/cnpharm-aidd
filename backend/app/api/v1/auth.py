@@ -37,6 +37,7 @@ from app.schemas.verification import PasswordResetRequest
 from app.services import login_throttle
 from app.services.refresh_token_store import (
     ROTATE_OK,
+    ROTATE_RACE,
     ROTATE_REUSE,
     expires_at_from_payload,
     revoke_all_for_user,
@@ -298,6 +299,10 @@ async def refresh_token(
         await revoke_all_for_user(db, str(user.id))
         await db.commit()
         raise UnauthorizedException("刷新令牌已被使用，请重新登录")
+    if rotate_result == ROTATE_RACE:
+        # 并发刷新竞态：两个标签页/客户端同时拿同一个旧令牌来换，落败方不应被
+        # 当成复用入侵。返回普通 401，不吊销该用户其它会话；store 已记告警。
+        raise UnauthorizedException("无效的刷新令牌")
     if rotate_result != ROTATE_OK:
         raise UnauthorizedException("无效的刷新令牌")
 
