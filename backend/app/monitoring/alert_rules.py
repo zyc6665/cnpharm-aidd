@@ -107,12 +107,11 @@ class AlertRuleEngine:
         self._metric_stale_after_seconds = max(int(metric_stale_after_seconds), 1)
 
         # 指标采集健康度的进程内记录：最后一次成功读取的时间与值、首次
-        # 观察到该指标的时间，以及本轮采集失效告警是否已发出/始于何时。
+        # 观察到该指标的时间，以及本轮采集失效告警是否已发出。
         self._metric_last_success: Dict[str, datetime] = {}
         self._metric_last_value: Dict[str, float] = {}
         self._metric_first_seen: Dict[str, datetime] = {}
         self._collection_failure_alerted: set[str] = set()
-        self._collection_failure_since: Dict[str, datetime] = {}
 
     def register_rule(self, rule: AlertRuleConfig) -> None:
         """注册告警规则
@@ -438,7 +437,6 @@ class AlertRuleEngine:
                 if metric_name in self._collection_failure_alerted:
                     continue
                 self._collection_failure_alerted.add(metric_name)
-                self._collection_failure_since[metric_name] = now
                 last_success_at = last_success.isoformat() if last_success else None
                 alert_info = {
                     "event": "firing",
@@ -489,19 +487,13 @@ class AlertRuleEngine:
             if metric_name not in self._collection_failure_alerted:
                 continue
 
-            # 只有「失效告警之后确实成功读到过值」才算恢复。仅时间窗口回到
-            # 阈值内、或从未成功读到值的指标都不发恢复。
-            failure_since = self._collection_failure_since.get(metric_name)
-            if (
-                last_success is None
-                or failure_since is None
-                or last_success < failure_since
-            ):
-                continue
-
+            # 未过期说明最近一次成功读取发生在阈值窗口内；告警时刻的最后
+            # 成功读取已至少一个阈值窗口之前，因此这次成功读取必然发生在
+            # 告警之后。last_success / last_value 只在成功读取时同时写入，
+            # 恢复值一定来自真实读数，不会是 None。
             self._collection_failure_alerted.discard(metric_name)
-            self._collection_failure_since.pop(metric_name, None)
-            last_value = self._metric_last_value.get(metric_name)
+            last_success = self._metric_last_success[metric_name]
+            last_value = self._metric_last_value[metric_name]
             recovery_info = {
                 "event": "recovery",
                 "rule_name": f"{METRIC_COLLECTION_ALERT_PREFIX}:{metric_name}",
