@@ -503,3 +503,87 @@ async def test_delete_project_succeeds_when_audit_sink_fails(
     assert response.json()["data"]["id"] == project["id"]
 
 
+# ---------------------------------------------------------------------------
+# Q-24：修改成员角色同样必须留审计（含前后角色）
+# ---------------------------------------------------------------------------
+
+
+async def _add_member(
+    client: httpx.AsyncClient, project_id: str, *, role: str = "viewer"
+) -> str:
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers={"Authorization": "Bearer owner"},
+        json={"email": "other@example.com", "role": role},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_update_member_role_emits_audit_with_before_and_after(
+    api_client: httpx.AsyncClient,
+    users: dict[str, User],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """viewer → editor 的提权必须留痕，且能看出前后角色与目标用户。"""
+
+    project = await _create_project(api_client)
+    member_id = await _add_member(api_client, project["id"], role="viewer")
+
+    events: list = []
+    audit_logger = get_audit_logger()
+    monkeypatch.setattr(audit_logger, "enable_file_logging", False)
+    monkeypatch.setattr(audit_logger, "enable_db_logging", True)
+    monkeypatch.setattr(audit_logger, "_db_writer", events.append)
+
+    response = await api_client.patch(
+        f"/api/v1/projects/{project['id']}/members/{member_id}",
+        headers={"Authorization": "Bearer owner"},
+        json={"role": "editor"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["role"] == "editor"
+
+    updates = [
+        event
+        for event in events
+        if event.action is AuditAction.UPDATE
+        and event.resource_type is ResourceType.PROJECT
+    ]
+    assert len(updates) == 1
+    event = updates[0]
+    assert event.resource_id == project["id"]
+    assert event.resource_name == "Pocket study"
+    assert event.user_id == users["owner"].id
+    assert event.extra["member_username"] == "other"
+    assert event.extra["role_before"] == "viewer"
+    assert event.extra["role_after"] == "editor"
+
+
+@pytest.mark.asyncio
+async def test_update_member_role_succeeds_when_audit_sink_fails(
+    api_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """审计是旁路：写审计抛异常时改角色仍须成功返回 200。"""
+
+    project = await _create_project(api_client)
+    member_id = await _add_member(api_client, project["id"], role="viewer")
+
+    class BrokenAuditLogger:
+        def log(self, event):  # noqa: ANN001 - 只模拟失败，不关心入参
+            raise RuntimeError("audit sink unavailable")
+
+    monkeypatch.setattr(
+        "app.services.audit_mutations.get_audit_logger",
+        lambda: BrokenAuditLogger(),
+    )
+
+    response = await api_client.patch(
+        f"/api/v1/projects/{project['id']}/members/{member_id}",
+        headers={"Authorization": "Bearer owner"},
+        json={"role": "editor"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["role"] == "editor"
