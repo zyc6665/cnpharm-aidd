@@ -118,9 +118,11 @@ async def rotate_refresh_token(
 ) -> str:
     """把 ``old_jti`` 轮换成 ``new_jti``。
 
-    返回 ``ROTATE_OK`` 表示成功；``ROTATE_REUSE`` 表示旧 jti 已吊销（疑似复用），
-    调用方应吊销该用户全部 refresh 并 401；``ROTATE_INVALID`` / ``ROTATE_EXPIRED``
-    分别表示不存在/不属于该用户、已过期。
+    返回 ``ROTATE_OK`` 表示成功；``ROTATE_REUSE`` 表示旧 jti 已被轮换过
+    （``replaced_by`` 指向新 jti），疑似复用，调用方应吊销该用户全部 refresh
+    并 401。``ROTATE_INVALID`` 表示不存在/不属于该用户，或已被登出、强制吊销
+    等「只吊销未轮换」的操作作废——后者重放只是陈旧令牌，不应触发全量吊销。
+    ``ROTATE_EXPIRED`` 表示已过期。
 
     并发保护：吊销用条件 UPDATE（``revoked_at IS NULL``），两个并发 refresh 只有
     一个能拿到 ``rowcount == 1``，另一个落到 ``ROTATE_REUSE``。
@@ -129,7 +131,10 @@ async def rotate_refresh_token(
     if record is None or record.user_id != user_id:
         return ROTATE_INVALID
     if record.revoked_at is not None:
-        return ROTATE_REUSE
+        # 只有「轮换过」的记录（replaced_by 有值）才可能是真复用。登出、强制吊销
+        # 留下的记录 revoked_at 有值但 replaced_by 为空，重放只是陈旧令牌；若判成
+        # REUSE，设备 A 登出后旧令牌被重放会把 B、C 的会话一起踢掉（Q-25）。
+        return ROTATE_REUSE if record.replaced_by else ROTATE_INVALID
     if record.expires_at is not None and record.expires_at <= utcnow():
         return ROTATE_EXPIRED
 

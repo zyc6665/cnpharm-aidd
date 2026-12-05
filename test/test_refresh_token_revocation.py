@@ -264,3 +264,33 @@ async def test_rotated_token_replay_still_revokes_all_sessions(
     # 复用响应已吊销该用户全部 refresh：轮换出来的新令牌也必须失效。
     revoked = await _refresh_with_body(api_client, new_refresh)
     assert revoked.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_logout_token_replay_does_not_revoke_other_sessions(
+    api_client: httpx.AsyncClient,
+):
+    """登出 → 旧令牌重放：只 401，不能连带吊销其它设备仍在用的会话（Q-25）。
+
+    登出走 ``revoke_refresh_token``，留下 revoked_at 有值、replaced_by 为空的
+    记录。若复用判定只看 revoked_at，设备 A 登出后旧令牌被重放（浏览器后退、
+    移动端重试、抓包者）会把设备 B、C 的会话一起踢下线。
+    """
+    session_a = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    session_b = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    api_client.cookies.clear()
+
+    logout = await api_client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {session_a['access_token']}"},
+        json={"refresh_token": session_a["refresh_token"]},
+    )
+    assert logout.status_code == 200, logout.text
+
+    stale = await _refresh(api_client, session_a["refresh_token"])
+    assert stale.status_code == 401, stale.text
+    # replaced_by 为空的吊销记录只是陈旧令牌，不能判成复用告警。
+    assert "已被使用" not in stale.text
+
+    alive = await _refresh(api_client, session_b["refresh_token"])
+    assert alive.status_code == 200, alive.text
