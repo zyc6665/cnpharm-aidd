@@ -422,31 +422,51 @@ async def test_metric_collection_recovery_requires_readable_value(virtual_clock)
 
 
 @pytest.mark.asyncio
-async def test_unreadable_metric_does_not_clear_business_firing_state(virtual_clock):
-    """采集失效期间业务规则保持 firing，且不发 current_value=None 的恢复。"""
-    engine = _alert_engine(virtual_clock)
-    await engine.check_rule("test-rule")
-    virtual_clock["advance"](300)
-    firing = await engine.check_rule("test-rule")
+async def test_real_provider_deleted_key_keeps_business_firing(virtual_clock, monkeypatch):
+    """真实 provider + 缓存键复现评审探针（Q-27b）。
+
+    写键 101 → 业务规则告警 → 删键 → 3 个采集周期后产生独立的
+    ``metric_collection_stale:*`` 告警；业务规则保持 firing，绝不出现
+    ``current_value=0`` 的业务恢复。写回键值后只恢复采集告警，业务规则
+    仍在阈值上。
+    """
+    from app.cache.memory import MemoryCacheBackend
+
+    cache = MemoryCacheBackend()
+    await cache.set("celery:queue:default:length", 101)
+    monkeypatch.setattr(
+        "app.cache.factory.get_cache_backend",
+        lambda: cache,
+    )
+
+    engine = alert_rules.AlertRuleEngine()
+    rule = next(
+        item
+        for item in alert_rules.create_default_rules()
+        if item.name == "celery_queue_backlog"
+    )
+    engine.register_rule(rule)
+    engine.register_metric_provider(
+        "celery_queue_length", alert_rules.check_celery_queue_length
+    )
+
+    # 真实缓存读到 101：先进入 firing，达到 duration 后告警。
+    assert await engine.check_rule(rule.name) is None
+    virtual_clock["advance"](rule.duration)
+    firing = await engine.check_rule(rule.name)
     assert firing["event"] == "firing"
-
-    state = engine.states["test-rule"]
+    assert firing["current_value"] == 101
+    state = engine.states[rule.name]
     assert state.is_firing is True
-    assert state.alerted_in_episode is True
-
-    virtual_clock["value"] = None
-    events = []
-    for _ in range(4):
-        virtual_clock["advance"](60)
-        events.extend(await engine.check_all_rules())
-
-    # 读不到不是回落：不发恢复，更不会有 current_value=None 的恢复
-    assert [event for event in events if event["event"] == "recovery"] == []
-    assert state.is_firing is True
-    assert state.alerted_in_episode is True
     assert state.trigger_count == 1
 
-    # 采集失效由独立告警表达，而不是清掉业务规则状态
+    # 删键：真实 provider 返回 None（Q-11a），3 个周期后报采集失效。
+    await cache.delete("celery:queue:default:length")
+    events = []
+    for _ in range(3):
+        virtual_clock["advance"](alert_rules.METRIC_COLLECTION_INTERVAL_SECONDS)
+        events.extend(await engine.check_all_rules())
+
     collection_alerts = [
         event
         for event in events
@@ -454,13 +474,25 @@ async def test_unreadable_metric_does_not_clear_business_firing_state(virtual_cl
     ]
     assert len(collection_alerts) == 1
     assert collection_alerts[0]["event"] == "firing"
+    assert collection_alerts[0]["metric_name"] == "celery_queue_length"
 
-    # 恢复正常值但业务规则仍在阈值上：业务规则保持 firing，只恢复采集告警
-    virtual_clock["value"] = 101
-    virtual_clock["advance"](60)
+    # 关键回归：读不到期间不得出现任何业务事件，尤其 current_value=0 的恢复。
+    assert [event for event in events if event["rule_name"] == rule.name] == []
+    assert state.is_firing is True
+    assert state.alerted_in_episode is True
+    assert state.trigger_count == 1
+
+    # 写回键值：只发采集恢复，业务规则仍超阈值、保持 firing。
+    await cache.set("celery:queue:default:length", 101)
+    virtual_clock["advance"](alert_rules.METRIC_COLLECTION_INTERVAL_SECONDS)
     events = await engine.check_all_rules()
     recoveries = [event for event in events if event["event"] == "recovery"]
     assert len(recoveries) == 1
-    assert recoveries[0]["rule_name"] == "metric_collection_stale:test.metric"
+    assert recoveries[0]["rule_name"] == (
+        f"{alert_rules.METRIC_COLLECTION_ALERT_PREFIX}:celery_queue_length"
+    )
+    assert recoveries[0]["current_value"] == 101
+    assert [event for event in events if event["rule_name"] == rule.name] == []
     assert state.is_firing is True
     assert state.alerted_in_episode is True
+    assert state.trigger_count == 1
