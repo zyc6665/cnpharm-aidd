@@ -14,8 +14,7 @@ from datetime import timedelta
 import pytest
 from kombu.transport import memory
 
-from app.cache.base import CacheBackend
-from app.cache.memory import MemoryCacheBackend
+from app.cache.memory import CacheEntry, MemoryCacheBackend
 from app.cache.redis_backend import RedisCacheBackend
 from app.common.async_runtime import run_coro_sync
 from app.common.time import utcnow
@@ -191,60 +190,43 @@ def test_record_queue_lengths_publishes_one_atomic_batch() -> None:
     assert ttl == queue_metrics.QUEUE_LENGTH_TTL_SECONDS
 
 
-class _InterruptedBatchCache(CacheBackend):
-    """模拟整批提交前连接中断：缓存里一个键都没有。"""
+class _InterruptedMapping(dict):
+    """读到第二个键时抛异常，模拟整批写入中途被打断。"""
+
+    def items(self):
+        items = list(super().items())
+        yield items[0]
+        raise ConnectionError("write interrupted mid-batch")
+
+
+class _InterruptedBatchCache(MemoryCacheBackend):
+    """真实内存缓存，但写入阶段被打断；用于验证 0/8 而不是只看返回值。"""
 
     def __init__(self) -> None:
+        super().__init__()
         self.attempted_batch: dict[str, int] | None = None
 
     async def set_many(self, values, *, ex=None):  # type: ignore[override]
         self.attempted_batch = dict(values)
-        # Redis MULTI/EXEC 在 EXEC 之前断开时，整批命令都不会执行。
-        raise ConnectionError("redis connection lost before EXEC")
+        return await super().set_many(_InterruptedMapping(values), ex=ex)
 
-    # 其余接口仅供抽象基类完整性；本用例不该走到它们。
-    async def get(self, key):  # type: ignore[override]
-        return None
 
-    async def set(self, *args, **kwargs):  # type: ignore[override]
-        raise AssertionError("single-key write is not allowed for batched metrics")
+class _CleanupExplodingCache(MemoryCacheBackend):
+    """写入前的过期清理抛异常；此时这一批键必须还没动过。"""
 
-    async def delete_if_value(self, key, value):  # type: ignore[override]
-        return False
+    async def _cleanup_expired(self):
+        raise RuntimeError("cleanup failed before batch write")
 
-    async def set_if_exists(self, key, value, expire=None):  # type: ignore[override]
-        return False
 
-    async def expire_if_value(self, key, value, seconds):  # type: ignore[override]
-        return False
-
-    async def delete(self, key):  # type: ignore[override]
-        return False
-
-    async def exists(self, key):  # type: ignore[override]
-        return False
-
-    async def expire(self, key, seconds):  # type: ignore[override]
-        return False
-
-    async def ttl(self, key):  # type: ignore[override]
-        return -2
-
-    async def incr(self, key, amount=1):  # type: ignore[override]
-        raise AssertionError("unexpected increment")
-
-    async def decr(self, key, amount=1):  # type: ignore[override]
-        raise AssertionError("unexpected decrement")
-
-    async def keys(self, pattern="*"):  # type: ignore[override]
-        return []
-
-    async def clear(self):  # type: ignore[override]
-        return True
+def _assert_queue_lengths_absent(cache: MemoryCacheBackend) -> None:
+    """逐键读真实缓存：存在性与 “返回失败” 必须一致。"""
+    for key in _queue_length_keys().values():
+        assert run_coro_sync(cache.exists(key)) is False
+        assert run_coro_sync(cache.get(key)) is None
 
 
 def test_batch_failure_leaves_zero_new_keys() -> None:
-    """写入中途失败时，8 个键一个都不能新增（不能留下部分新值）。"""
+    """写入中途失败时，8 个键一个都不能新增（逐键读真实缓存确认）。"""
     cache = _InterruptedBatchCache()
     lengths = {name: index for index, name in enumerate(queue_metrics.CELERY_QUEUE_NAMES)}
 
@@ -257,6 +239,40 @@ def test_batch_failure_leaves_zero_new_keys() -> None:
     assert cache.attempted_batch == {
         key: lengths[name] for name, key in _queue_length_keys().items()
     }
+    _assert_queue_lengths_absent(cache)
+
+
+def test_cleanup_failure_leaves_zero_new_keys() -> None:
+    """清理异常发生在写入之前：报告失败时 8 个键必须一个都不存在。"""
+    cache = _CleanupExplodingCache()
+    # 92 个存量条目 + 8 个新键恰好凑到 100，复现审核触发清理的条件。
+    for index in range(92):
+        cache._cache[f"filler:{index}"] = CacheEntry(value=index)
+    lengths = {name: index for index, name in enumerate(queue_metrics.CELERY_QUEUE_NAMES)}
+
+    written = run_coro_sync(
+        queue_metrics.record_queue_lengths(lengths, cache=cache)
+    )
+
+    assert written == {}
+    _assert_queue_lengths_absent(cache)
+
+
+def test_normal_batch_writes_all_keys_with_ttl() -> None:
+    """正常路径：8 个键都在、值正确、TTL 生效。"""
+    cache = MemoryCacheBackend()
+    lengths = {name: index for index, name in enumerate(queue_metrics.CELERY_QUEUE_NAMES)}
+
+    written = run_coro_sync(
+        queue_metrics.record_queue_lengths(lengths, cache=cache)
+    )
+
+    assert written == lengths
+    for name, key in _queue_length_keys().items():
+        assert run_coro_sync(cache.exists(key)) is True
+        assert run_coro_sync(cache.get(key)) == lengths[name]
+        ttl = run_coro_sync(cache.ttl(key))
+        assert 0 < ttl <= queue_metrics.QUEUE_LENGTH_TTL_SECONDS
 
 
 class _FakePipeline:

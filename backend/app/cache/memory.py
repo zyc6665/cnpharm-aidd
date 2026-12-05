@@ -95,7 +95,7 @@ class MemoryCacheBackend(CacheBackend):
         *,
         ex: Optional[int] = None,
     ) -> bool:
-        """原子地写入一批键（持锁一次，全部校验后一次性落盘）。"""
+        """原子地写入一批键（持锁一次；先清过期项再一次性落盘，任一环节失败整批不生效）。"""
         if not values:
             return True
         expires_at = utcnow() + timedelta(seconds=ex) if ex else None
@@ -105,9 +105,11 @@ class MemoryCacheBackend(CacheBackend):
             for key, value in values.items()
         }
         async with self._lock:
+            # 先清过期项、再写入：清理若抛异常，这一批键还没动过，整批等同
+            # 未生效，符合 “全成功或全不生效” 的契约。反过来先写后清会让
+            # “报告失败但 8 个键全写进去”。
+            await self._cleanup_expired()
             self._cache.update(entries)
-            if len(self._cache) % 100 == 0:
-                await self._cleanup_expired()
         return True
 
     async def delete_if_value(self, key: str, value: Any) -> bool:
