@@ -258,3 +258,106 @@ async def test_task_failure_rate_counts_timeout_as_failed(monkeypatch):
 
     assert rate == pytest.approx(2 / 4)
     await engine.dispose()
+
+
+def _alert_engine(clock, *, duration: int = 300, cooldown: int = 600):
+    engine = alert_rules.AlertRuleEngine()
+    engine.register_metric_provider("test.metric", lambda: clock["value"])
+    engine.register_rule(
+        alert_rules.AlertRuleConfig(
+            name="test-rule",
+            description="test rule",
+            rule_type=alert_rules.RuleType.THRESHOLD,
+            metric_name="test.metric",
+            severity=alert_rules.AlertSeverity.WARNING,
+            threshold=100,
+            operator=alert_rules.ComparisonOperator.GT,
+            duration=duration,
+            cooldown=cooldown,
+        )
+    )
+    return engine
+
+
+@pytest.fixture
+def virtual_clock(monkeypatch):
+    """把 utcnow 换成可推进的虚拟时钟，避免用 sleep 验证分钟级窗口。"""
+    from datetime import datetime, timedelta
+
+    clock = {"now": datetime(2026, 1, 1, 0, 0, 0), "value": 101}
+    monkeypatch.setattr(alert_rules, "utcnow", lambda: clock["now"])
+
+    def advance(seconds: int) -> None:
+        clock["now"] += timedelta(seconds=seconds)
+
+    clock["advance"] = advance
+    return clock
+
+
+@pytest.mark.asyncio
+async def test_sustained_threshold_alerts_only_once_despite_cooldown(virtual_clock):
+    """同一段持续超阈值只告警一次；冷却不能让它按周期反复告警。"""
+    engine = _alert_engine(virtual_clock)
+
+    events = [await engine.check_rule("test-rule")]  # 首次进入 firing
+    virtual_clock["advance"](300)
+    events.append(await engine.check_rule("test-rule"))  # 达到 duration，告警
+    # 远超 cooldown（10 分钟）仍持续超阈值：不得再告警。
+    for _ in range(5):
+        virtual_clock["advance"](600)
+        events.append(await engine.check_rule("test-rule"))
+
+    firing = [event for event in events if event and event["event"] == "firing"]
+    recovery = [event for event in events if event and event["event"] == "recovery"]
+    assert len(firing) == 1
+    assert recovery == []
+    assert engine.states["test-rule"].trigger_count == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_then_new_episode_alerts_again_after_cooldown(virtual_clock):
+    """恢复后再次超阈值是新的一轮：冷却在这里才该起作用。"""
+    engine = _alert_engine(virtual_clock)
+
+    await engine.check_rule("test-rule")
+    virtual_clock["advance"](300)
+    first = await engine.check_rule("test-rule")
+    assert first["event"] == "firing"
+
+    # 回落：确实告过警，发一条恢复。
+    virtual_clock["advance"](100)
+    virtual_clock["value"] = 0
+    recovery = await engine.check_rule("test-rule")
+    assert recovery["event"] == "recovery"
+
+    # 再次超阈值：先进入新一轮，duration 内不告警。
+    virtual_clock["value"] = 101
+    virtual_clock["advance"](10)
+    assert await engine.check_rule("test-rule") is None
+    virtual_clock["advance"](300)
+    # 距上次告警仅 410 秒，仍在 600 秒冷却内。
+    assert await engine.check_rule("test-rule") is None
+    # 冷却结束且持续超阈值：新的一轮允许再告警一次。
+    virtual_clock["advance"](200)
+    second = await engine.check_rule("test-rule")
+    assert second["event"] == "firing"
+    # 同一轮继续超阈值，仍然只这一条。
+    virtual_clock["advance"](600)
+    assert await engine.check_rule("test-rule") is None
+    assert engine.states["test-rule"].trigger_count == 2
+
+
+@pytest.mark.asyncio
+async def test_recovery_within_duration_sends_no_empty_recovery(virtual_clock):
+    """首次超阈值但在 duration 内回落：既没告警，也不该发恢复。"""
+    engine = _alert_engine(virtual_clock)
+
+    assert await engine.check_rule("test-rule") is None  # 进入 firing，未告警
+    virtual_clock["advance"](100)
+    virtual_clock["value"] = 0
+    assert await engine.check_rule("test-rule") is None
+
+    state = engine.states["test-rule"]
+    assert state.is_firing is False
+    assert state.alerted_in_episode is False
+    assert state.trigger_count == 0
