@@ -37,8 +37,12 @@ async def _run_blocking(func, /, *args, **kwargs):
     所以取消路径必须等到线程退出，再由调用方的 ``finally`` 清理暂存目录。
 
     取消可能发生多次（例如编排层重复 cancel）：进入等待后再被取消会中断
-    ``await`` 本身，因此内层也用 ``shield`` 循环，直到 future 真正结束。
-    future 结束即退出循环，不会无限等待；进程被强杀时整个线程池一起终止。
+    ``await`` 本身，因此内层也用 ``shield`` 循环。循环是否继续必须看
+    ``future.done()`` 而不是靠 ``continue`` 兜底——``done()`` 的终态包括成功、
+    异常和**被取消**；底层 future 自己被取消（例如事件循环收尾时
+    ``shutdown(cancel_futures=True)``）时，``await shield(future)`` 会立刻重抛
+    ``CancelledError``，只有检查 ``done()`` 才能退出，否则就是纯 CPU 空转。
+    future 结束即退出循环；进程被强杀时整个线程池一起终止。
     """
     future = asyncio.get_running_loop().run_in_executor(
         None, functools.partial(func, *args, **kwargs)
@@ -46,15 +50,16 @@ async def _run_blocking(func, /, *args, **kwargs):
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        while True:
+        while not future.done():
             try:
                 await asyncio.shield(future)
             except asyncio.CancelledError:
-                # 二次取消：线程还在跑，继续等，别提前放 finally 去删目录。
+                # 外层 task 再次 cancel：future 未完成就继续等，别提前放
+                # finally 去删目录；若取消的是 future 自身，done() 已为真，
+                # 下一轮循环条件会正常退出。
                 continue
             except Exception:  # noqa: BLE001 - 线程失败不改变取消语义
-                pass
-            break
+                break
         raise
 
 

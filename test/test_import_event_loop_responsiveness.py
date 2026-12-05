@@ -14,6 +14,10 @@ import asyncio
 import contextlib
 import io
 import json
+import os
+import re
+import subprocess
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -436,3 +440,121 @@ async def test_cancel_around_temp_dir_creation_leaves_no_directory(
     await asyncio.sleep(0.5)
     assert staging.get("dir") is not None, "导入没有创建暂存目录"
     assert not staging["dir"].exists(), "取消后留下了未清理的暂存目录"
+
+
+# 子进程脚本：占住单线程执行器 → 导入的线程任务只能排队 → 用
+# shutdown(cancel_futures=True) 把底层 future 直接取消（不是完成）。
+# 旧实现在 ``while True`` 里对已取消 future 反复 ``await shield(...)``，每次
+# 都立刻重抛 CancelledError 且不 yield，事件循环被纯 CPU 空转钉死；这种空转
+# 无法在进程内用 wait_for 超时，所以脚本由外层 subprocess 超时兜底。
+_SHUTDOWN_CANCEL_SCRIPT = r"""
+import asyncio
+import io
+import json
+import tarfile
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from app.services import image_asset_import as image_module
+
+
+def _build_archive(path):
+    manifest = [
+        {
+            "Config": "config.json",
+            "RepoTags": ["aidd/test:v1"],
+            "Layers": ["layer.tar"],
+        }
+    ]
+    payloads = {
+        "manifest.json": json.dumps(manifest).encode(),
+        "config.json": json.dumps({"os": "linux", "architecture": "amd64"}).encode(),
+        "layer.tar": b"layer-data",
+    }
+    with tarfile.open(path, "w") as archive:
+        for name, payload in payloads.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+
+
+class _FakeRegistryClient:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def ensure_blob(self, *args, **kwargs):
+        return None
+
+    async def put_manifest(self, *args, **kwargs):
+        return "sha256:" + "a" * 64
+
+
+async def _main():
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(executor)
+    release = threading.Event()
+    # 占住唯一的工作线程，让导入的第一个线程任务只能排队。
+    loop.run_in_executor(executor, release.wait, 10.0)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        archive = Path(temp_dir) / "image.tar"
+        _build_archive(archive)
+        image_module.RegistryClient = _FakeRegistryClient
+        task = asyncio.create_task(
+            image_module.import_image_archive(
+                archive,
+                repository="aidd/test",
+                tag="v1",
+                archive_sha256="0" * 64,
+                archive_size_bytes=archive.stat().st_size,
+            )
+        )
+        await asyncio.sleep(0.3)
+        assert not task.done(), "导入没有进入排队状态"
+
+        started = time.perf_counter()
+        executor.shutdown(wait=False, cancel_futures=True)
+        try:
+            await task
+        except BaseException:
+            pass
+        elapsed = time.perf_counter() - started
+        release.set()
+        print(f"elapsed={elapsed:.3f} done={task.done()}")
+
+
+asyncio.run(_main())
+"""
+
+
+def test_cancelled_future_does_not_spin_the_waiting_loop() -> None:
+    """底层 future 被取消时，取消后的等待循环必须退出而不是空转（Q-04c）。
+
+    ``done()`` 的终态包括成功、异常和取消。``shutdown(cancel_futures=True)``
+    把排队 future 取消后，``await shield(future)`` 会立即重抛
+    ``CancelledError``；若循环条件写成 ``while True``，就永远出不去。
+    """
+    backend_dir = Path(__file__).resolve().parents[1] / "backend"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(backend_dir)
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", _SHUTDOWN_CANCEL_SCRIPT],
+            cwd=backend_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("底层 future 被取消后等待循环仍在空转（子进程 8 秒未退出）")
+
+    assert completed.returncode == 0, completed.stderr
+    match = re.search(r"elapsed=([0-9.]+)", completed.stdout)
+    assert match, f"子进程未输出耗时: {completed.stdout!r}"
+    elapsed = float(match.group(1))
+    assert elapsed < 2.0, f"future 被取消后 {elapsed:.2f}s 才退出"
