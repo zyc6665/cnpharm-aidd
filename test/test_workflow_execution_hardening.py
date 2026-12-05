@@ -194,6 +194,19 @@ def test_timeout_derives_parallel_critical_path_not_sum() -> None:
 def test_timeout_falls_back_to_floor_for_invalid_definition() -> None:
     assert workflow_run_timeout_seconds({}) == 43_200
     assert workflow_run_timeout_seconds(None) == 43_200
+    # 脏图（edges 不是列表）也必须内部兜底，不能把 ValidationException 抛给巡检。
+    assert (
+        workflow_run_timeout_seconds(
+            {"nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}], "edges": None}
+        )
+        == 43_200
+    )
+    assert (
+        workflow_run_timeout_seconds(
+            {"nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}], "edges": "oops"}
+        )
+        == 43_200
+    )
 
 
 @pytest.mark.asyncio
@@ -720,6 +733,53 @@ async def test_reconcile_continues_after_one_run_raises(
 
     assert processed == 2
     assert visited == [broken_id, healthy_id]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_survives_dirty_definition_before_healthy_run(
+    db_session: AsyncSession,
+) -> None:
+    """一行脏图（edges: null）不能让整批巡检失败，后面的健康 run 仍要处理。"""
+    _, dirty = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        nodes=[{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(minutes=2),
+    )
+    # 历史/手工数据里的畸形 definition：预算推导必须内部兜底。
+    dirty.definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": None,
+    }
+    _, healthy = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        created_at=utcnow() - timedelta(minutes=1),
+    )
+    dirty_id = str(dirty.id)
+    healthy_id = str(healthy.id)
+    await db_session.commit()
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 2
+    statuses = dict(
+        (
+            await db_session.execute(
+                select(WorkflowRun.id, WorkflowRun.status).where(
+                    WorkflowRun.id.in_((dirty_id, healthy_id))
+                )
+            )
+        ).all()
+    )
+    assert statuses[dirty_id] == "waiting_task"
+    assert statuses[healthy_id] == "waiting_task"
 
 
 def test_cancel_leaves_blocked_node_untouched() -> None:

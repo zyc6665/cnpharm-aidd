@@ -121,23 +121,26 @@ def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
 
     if not isinstance(definition, dict):
         return floor
+    # 巡检在逐 run 的异常保护**之前**调用本函数；任何畸形 definition（缺
+    # nodes、edges: null、节点结构异常）都必须在这里内部兜底，绝不能把异常
+    # 抛给调用方，否则一行坏数据会让整批健康 run 都得不到处理。
     try:
         nodes = workflow_nodes(definition)
-    except Exception:  # noqa: BLE001 - 历史数据可能缺少 nodes
-        return floor
 
-    indexed: dict[str, dict[str, Any]] = {}
-    for node in nodes:
-        current = node_id(node)
-        if current:
-            indexed[current] = node
+        indexed: dict[str, dict[str, Any]] = {}
+        for node in nodes:
+            current = node_id(node)
+            if current:
+                indexed[current] = node
 
-    dependencies = _dependency_ids(definition, indexed_node_ids=set(indexed))
-    weights = {current: _node_budget_seconds(node) for current, node in indexed.items()}
-    critical_seconds = _critical_path_seconds(dependencies, weights)
-    if critical_seconds <= 0:
+        dependencies = _dependency_ids(definition, indexed_node_ids=set(indexed))
+        weights = {current: _node_budget_seconds(node) for current, node in indexed.items()}
+        critical_seconds = _critical_path_seconds(dependencies, weights)
+        if critical_seconds <= 0:
+            return floor
+        return max(floor, int(math.ceil(critical_seconds * ratio)))
+    except Exception:  # noqa: BLE001 - 历史/手工数据可能不完整
         return floor
-    return max(floor, int(math.ceil(critical_seconds * ratio)))
 
 
 __all__ = ["workflow_run_timeout_seconds"]
