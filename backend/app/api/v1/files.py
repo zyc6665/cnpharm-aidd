@@ -18,7 +18,7 @@ from app.common.time import utcnow
 from app.database.session import get_db
 from app.models.users import User
 from app.models.files import File as FileModel, FileSourceType
-from app.models.projects import Project, ProjectMember
+from app.models.projects import ProjectMember
 from app.auth.dependencies import get_current_user, get_current_user_optional
 from app.schemas.files import (
     FileResponse as FileSchema,
@@ -53,6 +53,7 @@ from app.files.lifecycle_manager import collect_file_reference_sources
 from app.files.upload_staging import stream_upload, validate_upload_content
 from app.files.writer import store_file_bytes, store_file_path
 from app.services.artifact_file_list import list_user_artifact_files
+from app.services.rbac import require_project_write
 from app.storage.factory import get_storage_backend
 
 router = APIRouter()
@@ -119,17 +120,21 @@ async def upload_file(
     """上传文件"""
     normalized_project_id = project_id.strip() if project_id and project_id.strip() else None
     if normalized_project_id is not None:
-        project_exists = await db.get(Project, normalized_project_id) is not None
-        if current_user.role == "admin":
-            if not project_exists:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在")
-        elif not project_exists or not await _project_member_exists(
-            db, normalized_project_id, current_user.id
-        ):
+        # 项目写权限走统一 RBAC（editor/owner，admin 旁路）。非成员与项目不存在
+        # 对外统一为 403，避免泄露项目是否存在；admin 仍按 404 区分。
+        try:
+            await require_project_write(
+                db, project_id=normalized_project_id, user=current_user
+            )
+        except HTTPException as exc:
+            if current_user.role == "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在"
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="无权向该项目上传文件",
-            )
+            ) from exc
     max_size = settings.MAX_FILE_SIZE_MB * 1024 * 1024
     filename = Path(file.filename or "upload").name
     staged_path, file_size, sha256, header = await stream_upload(
@@ -414,7 +419,8 @@ async def _user_can_manage_file_record(
 
     - 匿名不可管理（即使是公开文件）。
     - admin：始终可管理。
-    - 项目文件：仅项目成员（任意角色）可管理；owner 但已非成员的不能删除。
+    - 项目文件：仅项目写角色（editor/owner）可管理；viewer 只读，owner 但已非
+      成员的不能删除。
     - 非项目文件：保持 owner / admin 语义。
     """
     if user is None:
@@ -422,7 +428,13 @@ async def _user_can_manage_file_record(
     if user.role == "admin":
         return True
     if file.project_id:
-        return await _project_member_exists(db, file.project_id, user.id)
+        try:
+            await require_project_write(
+                db, project_id=file.project_id, user=user
+            )
+        except HTTPException:
+            return False
+        return True
     return file.owner_id == user.id
 
 

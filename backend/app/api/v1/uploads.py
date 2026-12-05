@@ -23,12 +23,9 @@ from app.database.session import get_db
 from app.models.users import User
 from app.schemas.uploads import UploadCompleteRequest, UploadSessionCreate
 from app.services import uploads as uploads_service
-from app.services.project_access import require_project_role
+from app.services.rbac import require_project_write
 
 router = APIRouter(prefix="/uploads", tags=["分片上传"])
-
-#: 项目内允许创建/续传/合并/取消上传会话的角色。
-WRITE_ROLES = ("owner", "editor")
 
 
 async def _load_authorized_session(db: AsyncSession, *, upload_id: str, user: User):
@@ -38,11 +35,10 @@ async def _load_authorized_session(db: AsyncSession, *, upload_id: str, user: Us
     不暴露存在性，但 404 与「会话不存在」语义一致，前端无需区分。
     """
     session = await uploads_service.get_upload_session(db, upload_id=upload_id)
-    await require_project_role(
+    await require_project_write(
         db,
         project_id=str(session.project_id),
         user=user,
-        allowed_roles=WRITE_ROLES,
     )
     return session
 
@@ -55,11 +51,10 @@ async def create_upload(
     db: AsyncSession = Depends(get_db),
 ):
     """创建分片上传会话（幂等：同 project + 同幂等键返回同一会话）。"""
-    await require_project_role(
+    await require_project_write(
         db,
         project_id=data.project_id,
         user=current_user,
-        allowed_roles=WRITE_ROLES,
     )
     session = await uploads_service.create_upload_session(
         db,
