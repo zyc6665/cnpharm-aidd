@@ -13,9 +13,6 @@ function makeTool(overrides: Partial<Tool> = {}): Tool {
     category: 'AIDD',
     tags: [{ id: 'tag-1', name: 'Pocket', color: 'gold', sort_order: 0 }],
     status: 'published',
-    usage_count: 0,
-    view_count: 0,
-    favorite_count: 0,
     statistics: { usage_count: 12, view_count: 34, favorite_count: 5 },
     gpu_required: false,
     current_version: {

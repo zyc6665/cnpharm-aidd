@@ -31,9 +31,6 @@ function makeTool(config: Record<string, unknown>): Tool {
     category: 'AIDD',
     tags: [],
     status: 'published',
-    usage_count: 0,
-    view_count: 0,
-    favorite_count: 0,
     gpu_required: false,
     statistics: { usage_count: 12_300, view_count: 456, favorite_count: 7 },
     current_version: {
