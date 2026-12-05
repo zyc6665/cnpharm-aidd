@@ -15,6 +15,7 @@ from app.files.storage_path import get_file_path
 from app.files.writer import store_file_bytes
 from app.config import settings
 from app.models.files import File as FileModel, FileSourceType
+from app.tasks.attempts import get_execution_attempt_id
 from app.tasks.executors.errors import TaskExecutionError
 
 if TYPE_CHECKING:
@@ -63,6 +64,22 @@ class BaseExecutor(ABC):
             except Exception as exc:
                 logger.warning("Failed to cleanup work directory: %s", exc)
 
+    def _output_file_id(self, relative_path: str, occurrence: int) -> str:
+        """Return a deterministic File id for one output of the current attempt.
+
+        A worker can die after the executor has written an output file but
+        before the task transaction commits.  The same Celery message is
+        redelivered, the attempt resumes and the executor runs again.  Random
+        ids made that second pass write a second physical copy (only one of
+        which ever gets a DB row), so redelivery was not idempotent.  Deriving
+        the id from ``(task, attempt, relative_path, occurrence)`` makes the
+        rewrite land on the same storage object; the retry overwrites it in
+        place instead of leaving an orphan copy behind.
+        """
+        attempt_id = get_execution_attempt_id(self.task) or "no-attempt"
+        seed = f"{self.task.id}:{attempt_id}:{relative_path}:{occurrence}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+
     async def _collect_output_files(
         self,
         source_paths: list[str],
@@ -108,6 +125,9 @@ class BaseExecutor(ABC):
     ) -> list[str]:
         uploaded_ids: list[str] = []
         skip_names = skip_names or set()
+        # Two files may share a relative path; each still needs its own stable
+        # id, and the counter must keep the same meaning across a rerun.
+        occurrences: dict[str, int] = {}
 
         try:
             for source_path in source_paths:
@@ -122,6 +142,10 @@ class BaseExecutor(ABC):
                 basename = os.path.basename(source_path)
                 if basename in skip_names or relative_path in skip_names:
                     continue
+
+                occurrence = occurrences.get(relative_path, 0)
+                occurrences[relative_path] = occurrence + 1
+                file_id = self._output_file_id(relative_path, occurrence)
 
                 try:
                     with open(source_path, "rb") as file_handle:
@@ -141,6 +165,7 @@ class BaseExecutor(ABC):
                     if settings.STORAGE_BACKEND == "minio":
                         file_record = await store_file_bytes(
                             session,
+                            file_id=file_id,
                             content=content,
                             filename=filename,
                             content_type=content_type,
@@ -152,7 +177,6 @@ class BaseExecutor(ABC):
                             sha256=hashlib.sha256(content).hexdigest(),
                         )
                     else:
-                        file_id = str(uuid.uuid4())
                         storage_path = get_file_path(file_id, filename)
                         storage_path.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(source_path, str(storage_path))

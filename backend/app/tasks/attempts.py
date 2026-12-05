@@ -23,7 +23,9 @@ def new_execution_attempt_id() -> str:
 
 
 def get_execution_attempt_id(task: Any) -> str | None:
-    extra_data = task.extra_data if isinstance(task.extra_data, dict) else {}
+    extra_data = getattr(task, "extra_data", None)
+    if not isinstance(extra_data, dict):
+        return None
     value = extra_data.get(EXECUTION_ATTEMPT_KEY)
     return value if isinstance(value, str) and value else None
 

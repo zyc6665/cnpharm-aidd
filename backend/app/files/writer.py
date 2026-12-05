@@ -21,6 +21,7 @@ from app.storage.factory import get_storage_backend
 async def store_file_bytes(
     db: AsyncSession,
     *,
+    file_id: str | None = None,
     content: bytes,
     filename: str,
     content_type: str | None,
@@ -36,7 +37,7 @@ async def store_file_bytes(
 ) -> FileModel:
     """写入本地文件并创建完整的 File 记录。"""
     safe_filename = safe_storage_filename(filename)
-    file_id = str(uuid.uuid4())
+    file_id = file_id or str(uuid.uuid4())
     storage_backend = settings.STORAGE_BACKEND
     object_key = f"inputs/files/{file_id}/{safe_filename}"
     storage_path = get_file_path(file_id, safe_filename)
