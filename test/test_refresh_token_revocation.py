@@ -175,3 +175,92 @@ async def test_admin_reset_password_revokes_target_refresh_tokens(
     fresh_session = await _login(api_client, MEMBER_USERNAME, NEW_PASSWORD)
     alive = await _refresh(api_client, fresh_session["refresh_token"])
     assert alive.status_code == 200, alive.text
+
+
+async def _refresh_with_body(
+    client: httpx.AsyncClient, refresh_token: str
+) -> httpx.Response:
+    """要求响应体返回新令牌，便于继续用轮换后的 refresh 做后续请求。"""
+    client.cookies.clear()
+    return await client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": refresh_token},
+        headers={"X-Token-Transport": "body"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_change_password_does_not_revoke_session_after_relogin(
+    api_client: httpx.AsyncClient,
+):
+    """改密 → 重新登录 → 旧令牌重放：只 401，不能连带吊销新会话（Q-10b2）。
+
+    若改密用「吊销」语义，旧令牌记录是 revoked_at 有值、replaced_by 为空，
+    重放会被判 ROTATE_REUSE 并吊销该用户全部 refresh，把刚登录的 R2 一起杀掉。
+    """
+    old_session = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    changed = await api_client.put(
+        "/api/v1/users/me/password",
+        headers={"Authorization": f"Bearer {old_session['access_token']}"},
+        json={
+            "old_password": OLD_PASSWORD,
+            "new_password": NEW_PASSWORD,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+
+    fresh_session = await _login(api_client, MEMBER_USERNAME, NEW_PASSWORD)
+
+    stale = await _refresh(api_client, old_session["refresh_token"])
+    assert stale.status_code == 401, stale.text
+
+    # 核心验收：旧令牌重放不能触发全量吊销，重新登录的新会话必须仍可用。
+    alive = await _refresh(api_client, fresh_session["refresh_token"])
+    assert alive.status_code == 200, alive.text
+    # 删除语义：普通无效 401，而不是「已被使用」的复用告警。
+    assert "已被使用" not in stale.text
+
+
+@pytest.mark.asyncio
+async def test_admin_reset_does_not_revoke_session_after_relogin(
+    api_client: httpx.AsyncClient, member: User
+):
+    """管理员重置 → 用户重新登录 → 旧令牌重放：只 401，新会话仍可用。"""
+    member_session = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    admin_session = await _login(api_client, ADMIN_USERNAME, ADMIN_PASSWORD)
+
+    reset = await api_client.post(
+        f"/api/v1/users/admin/{member.id}/reset-password",
+        headers={"Authorization": f"Bearer {admin_session['access_token']}"},
+        json={"new_password": NEW_PASSWORD},
+    )
+    assert reset.status_code == 200, reset.text
+
+    fresh_session = await _login(api_client, MEMBER_USERNAME, NEW_PASSWORD)
+
+    stale = await _refresh(api_client, member_session["refresh_token"])
+    assert stale.status_code == 401, stale.text
+
+    alive = await _refresh(api_client, fresh_session["refresh_token"])
+    assert alive.status_code == 200, alive.text
+    assert "已被使用" not in stale.text
+
+
+@pytest.mark.asyncio
+async def test_rotated_token_replay_still_revokes_all_sessions(
+    api_client: httpx.AsyncClient,
+):
+    """真实轮换复用（replaced_by 指向新 jti）仍触发全量吊销，安全特性不被削弱。"""
+    session = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+
+    rotated = await _refresh_with_body(api_client, session["refresh_token"])
+    assert rotated.status_code == 200, rotated.text
+    new_refresh = rotated.json()["data"]["refresh_token"]
+
+    reuse = await _refresh_with_body(api_client, session["refresh_token"])
+    assert reuse.status_code == 401
+    assert "已被使用" in reuse.text
+
+    # 复用响应已吊销该用户全部 refresh：轮换出来的新令牌也必须失效。
+    revoked = await _refresh_with_body(api_client, new_refresh)
+    assert revoked.status_code == 401
