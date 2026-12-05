@@ -13,6 +13,7 @@ access token 不落库，改密后 60 分钟内仍有效——这一半是 Q-10b
 from __future__ import annotations
 
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -27,11 +28,15 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 import app.models as _models  # noqa: F401,E402  注册全部表
+from app.auth.jwt_handler import jwt_handler  # noqa: E402
 from app.auth.password import hash_password  # noqa: E402
+from app.common.time import utcnow  # noqa: E402
 from app.database.base import Base  # noqa: E402
 from app.database.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.refresh_tokens import RefreshToken  # noqa: E402
 from app.models.users import User, UserRole, UserStatus  # noqa: E402
+from app.services import refresh_token_store  # noqa: E402
 
 MEMBER_USERNAME = "revoke-member"
 ADMIN_USERNAME = "revoke-admin"
@@ -294,3 +299,139 @@ async def test_logout_token_replay_does_not_revoke_other_sessions(
 
     alive = await _refresh(api_client, session_b["refresh_token"])
     assert alive.status_code == 200, alive.text
+
+
+def _stale_reader(monkeypatch, stale: RefreshToken, real_get):
+    """让指定 jti 的首次读取返回「轮换前快照」，其余 jti 走真实读取。
+
+    真实的并发竞态里，两个请求都在任一 UPDATE 落库前完成了读取；这里用一份
+    revoked_at 为空的脱离对象复现同一时序，从而稳定命中 ``rowcount == 0`` 分支。
+    """
+
+    async def stale_read(db: AsyncSession, jti: str):
+        if jti == stale.jti:
+            return stale
+        return await real_get(db, jti)
+
+    monkeypatch.setattr(refresh_token_store, "get_refresh_token", stale_read)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_race_does_not_revoke_other_sessions(
+    api_client: httpx.AsyncClient, member: User, monkeypatch, caplog
+):
+    """两个并发 refresh 抢同一令牌：落败方 401，其它会话不被吊销（Q-26）。
+
+    并发请求都会在读取阶段看到 revoked_at IS NULL，条件 UPDATE 只有一个成功。
+    先让「赢家」正常轮换并提交，再让「输家」读到轮换前的快照，精确复现
+    rowcount == 0：此时不能判成复用入侵，更不能吊销该用户全部会话。
+    """
+    session_a = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    session_b = await _login(api_client, MEMBER_USERNAME, OLD_PASSWORD)
+    api_client.cookies.clear()
+
+    winner = await _refresh_with_body(api_client, session_a["refresh_token"])
+    assert winner.status_code == 200, winner.text
+    winner_refresh = winner.json()["data"]["refresh_token"]
+
+    old_payload = jwt_handler.decode_token(session_a["refresh_token"]) or {}
+    stale = RefreshToken(
+        jti=str(old_payload["jti"]),
+        user_id=str(member.id),
+        expires_at=utcnow() + timedelta(days=1),
+    )
+    _stale_reader(monkeypatch, stale, refresh_token_store.get_refresh_token)
+
+    with caplog.at_level("WARNING", logger="app.services.refresh_token_store"):
+        loser = await _refresh_with_body(api_client, session_a["refresh_token"])
+
+    assert loser.status_code == 401, loser.text
+    # 竞态不是复用：不能出现「已被使用」的复用告警文案。
+    assert "已被使用" not in loser.text
+    # 竞态降级必须留痕，便于事后判断是否被利用。
+    assert "rotation race" in caplog.text
+
+    # 关键验收：设备 B 与赢家刚拿到的新令牌都必须仍然可用。
+    alive_b = await _refresh_with_body(api_client, session_b["refresh_token"])
+    assert alive_b.status_code == 200, alive_b.text
+    alive_winner = await _refresh_with_body(api_client, winner_refresh)
+    assert alive_winner.status_code == 200, alive_winner.text
+
+
+@pytest.mark.asyncio
+async def test_rotation_race_outside_grace_window_is_still_reuse(
+    db_session: AsyncSession, member: User, monkeypatch
+):
+    """宽限窗口外的 rowcount==0 仍判复用，竞态识别不削弱安全语义。"""
+    old_jti = "race-old-outside"
+    await refresh_token_store.store_refresh_token(
+        db_session,
+        jti=old_jti,
+        user_id=str(member.id),
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    await db_session.commit()
+
+    winner = await refresh_token_store.rotate_refresh_token(
+        db_session,
+        old_jti=old_jti,
+        user_id=str(member.id),
+        new_jti="race-new-outside",
+        new_expires_at=utcnow() + timedelta(days=7),
+    )
+    assert winner == refresh_token_store.ROTATE_OK
+    await db_session.commit()
+
+    record = await db_session.get(RefreshToken, old_jti)
+    assert record is not None
+    record.revoked_at = utcnow() - timedelta(seconds=60)
+    await db_session.commit()
+
+    stale = RefreshToken(
+        jti=old_jti,
+        user_id=str(member.id),
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    _stale_reader(monkeypatch, stale, refresh_token_store.get_refresh_token)
+
+    result = await refresh_token_store.rotate_refresh_token(
+        db_session,
+        old_jti=old_jti,
+        user_id=str(member.id),
+        new_jti="race-loser-outside",
+        new_expires_at=utcnow() + timedelta(days=7),
+    )
+    assert result == refresh_token_store.ROTATE_REUSE
+
+
+@pytest.mark.asyncio
+async def test_rotation_race_with_logout_style_revocation_is_invalid(
+    db_session: AsyncSession, member: User, monkeypatch
+):
+    """并发撞上「只吊销未轮换」（登出/改密）时按普通无效处理，不触发全量吊销。"""
+    old_jti = "race-old-logout"
+    await refresh_token_store.store_refresh_token(
+        db_session,
+        jti=old_jti,
+        user_id=str(member.id),
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    await db_session.commit()
+    assert await refresh_token_store.revoke_refresh_token(db_session, old_jti) is True
+    await db_session.commit()
+
+    stale = RefreshToken(
+        jti=old_jti,
+        user_id=str(member.id),
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    _stale_reader(monkeypatch, stale, refresh_token_store.get_refresh_token)
+
+    result = await refresh_token_store.rotate_refresh_token(
+        db_session,
+        old_jti=old_jti,
+        user_id=str(member.id),
+        new_jti="race-loser-logout",
+        new_expires_at=utcnow() + timedelta(days=7),
+    )
+    assert result == refresh_token_store.ROTATE_INVALID

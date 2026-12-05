@@ -8,20 +8,29 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.time import utcfromtimestamp, utcnow
 from app.models.refresh_tokens import RefreshToken
+
+logger = logging.getLogger(__name__)
 
 #: 轮换/校验结果常量。
 ROTATE_OK = "ok"
 ROTATE_INVALID = "invalid"
 ROTATE_EXPIRED = "expired"
 ROTATE_REUSE = "reuse"
+#: 并发轮换竞态：另一个请求刚刚用同一个 old_jti 完成轮换，落败方不是复用入侵。
+ROTATE_RACE = "race"
+
+#: 并发轮换竞态的宽限窗口（秒）。条件 UPDATE 落败后重读该行，只有轮换发生在
+#: 这个窗口内才判为良性竞态；窗口外的重放仍按复用处理。
+ROTATION_RACE_GRACE_SECONDS = 5.0
 
 
 def expires_at_from_payload(payload: dict) -> datetime:
@@ -106,6 +115,52 @@ async def invalidate_all_for_user(db: AsyncSession, user_id: str) -> int:
     return int(result.rowcount or 0)
 
 
+async def _classify_rotation_race(
+    db: AsyncSession,
+    *,
+    old_jti: str,
+    user_id: str,
+    ip_address: Optional[str],
+) -> str:
+    """条件 UPDATE 落败后的判定：良性并发轮换，还是轮换后的重放。
+
+    两个请求同时拿同一个 old_jti 刷新时，都会在读取阶段看到
+    ``revoked_at IS NULL``；一个 UPDATE 成功，另一个 ``rowcount == 0``。同一瞬间
+    仅凭 rowcount 区分不了「攻击者与合法方同时抢」和「用户两个标签页同时刷新」，
+    所以重读该行再判：
+
+    * ``replaced_by`` 有值且轮换发生在宽限窗口内 → ``ROTATE_RACE``：良性竞态，
+      调用方返回普通 401、**不**吊销其它会话，但这里留 warning 供事后审计；
+    * 窗口外的重放 → ``ROTATE_REUSE``：保持原有「复用即全量吊销」的安全语义；
+    * 行已删除或只吊销未轮换（登出/改密并发）→ ``ROTATE_INVALID``：与 Q-25 的
+      预检查分支一致，陈旧令牌不应触发全量吊销。
+    """
+    current = (
+        await db.execute(
+            select(RefreshToken)
+            .where(RefreshToken.jti == old_jti)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+    if current is None or not current.replaced_by or current.revoked_at is None:
+        return ROTATE_INVALID
+
+    age_seconds = (utcnow() - current.revoked_at).total_seconds()
+    if age_seconds <= ROTATION_RACE_GRACE_SECONDS:
+        logger.warning(
+            "refresh rotation race: jti=%s user_id=%s replaced_by=%s ip=%s "
+            "age=%.3fs — 按普通无效令牌处理，不触发全量吊销",
+            old_jti,
+            user_id,
+            current.replaced_by,
+            ip_address,
+            age_seconds,
+        )
+        return ROTATE_RACE
+    return ROTATE_REUSE
+
+
 async def rotate_refresh_token(
     db: AsyncSession,
     *,
@@ -119,15 +174,18 @@ async def rotate_refresh_token(
     """把 ``old_jti`` 轮换成 ``new_jti``。
 
     返回 ``ROTATE_OK`` 表示成功；``ROTATE_REUSE`` 表示旧 jti 已被轮换过
-    （``replaced_by`` 指向新 jti），疑似复用，调用方应吊销该用户全部 refresh
-    并 401。``ROTATE_INVALID`` 表示不存在/不属于该用户，或已被登出、强制吊销
-    等「只吊销未轮换」的操作作废——后者重放只是陈旧令牌，不应触发全量吊销。
-    ``ROTATE_EXPIRED`` 表示已过期。
+    （``replaced_by`` 指向新 jti）且不是在竞态窗口内，疑似复用，调用方应吊销
+    该用户全部 refresh 并 401。``ROTATE_RACE`` 表示条件 UPDATE 落败、但重读
+    发现是另一个并发请求刚刚完成轮换——良性竞态，调用方按普通 401 处理即可，
+    不应触发全量吊销。``ROTATE_INVALID`` 表示不存在/不属于该用户，或已被登出、
+    强制吊销等「只吊销未轮换」的操作作废——后者重放只是陈旧令牌，不应触发
+    全量吊销。``ROTATE_EXPIRED`` 表示已过期。
 
     并发保护：吊销用条件 UPDATE（``revoked_at IS NULL``），两个并发 refresh 只有
-    一个能拿到 ``rowcount == 1``，另一个落到 ``ROTATE_REUSE``。
+    一个能拿到 ``rowcount == 1``；落败方重读该行，交给
+    :func:`_classify_rotation_race` 区分「同一瞬间的良性抢占」与「轮换后重放」。
     """
-    record = await db.get(RefreshToken, old_jti)
+    record = await get_refresh_token(db, old_jti)
     if record is None or record.user_id != user_id:
         return ROTATE_INVALID
     if record.revoked_at is not None:
@@ -144,7 +202,9 @@ async def rotate_refresh_token(
         .values(revoked_at=utcnow(), replaced_by=new_jti)
     )
     if not result.rowcount:
-        return ROTATE_REUSE
+        return await _classify_rotation_race(
+            db, old_jti=old_jti, user_id=user_id, ip_address=ip_address
+        )
 
     db.add(
         RefreshToken(
