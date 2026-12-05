@@ -14,8 +14,10 @@ import asyncio
 import contextlib
 import io
 import json
+import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -504,6 +506,15 @@ async def _main():
         archive = Path(temp_dir) / "image.tar"
         _build_archive(archive)
         image_module.RegistryClient = _FakeRegistryClient
+        original_mkdtemp = image_module.mkdtemp
+        staging = {}
+
+        def _recording_mkdtemp(*args, **kwargs):
+            path = original_mkdtemp(*args, **kwargs)
+            staging["dir"] = Path(path)
+            return path
+
+        image_module.mkdtemp = _recording_mkdtemp
         task = asyncio.create_task(
             image_module.import_image_archive(
                 archive,
@@ -523,8 +534,11 @@ async def _main():
         except BaseException:
             pass
         elapsed = time.perf_counter() - started
+        leaked = int(staging["dir"].exists())
         release.set()
-        print(f"elapsed={elapsed:.3f} done={task.done()}")
+        print(
+            f"elapsed={elapsed:.3f} cancelled={task.cancelled()} leaked={leaked}"
+        )
 
 
 asyncio.run(_main())
@@ -554,7 +568,60 @@ def test_cancelled_future_does_not_spin_the_waiting_loop() -> None:
         pytest.fail("底层 future 被取消后等待循环仍在空转（子进程 8 秒未退出）")
 
     assert completed.returncode == 0, completed.stderr
-    match = re.search(r"elapsed=([0-9.]+)", completed.stdout)
-    assert match, f"子进程未输出耗时: {completed.stdout!r}"
+    match = re.search(
+        r"elapsed=([0-9.]+) cancelled=(True|False) leaked=(\d+)",
+        completed.stdout,
+    )
+    assert match, f"子进程输出不符合预期: {completed.stdout!r}"
     elapsed = float(match.group(1))
     assert elapsed < 2.0, f"future 被取消后 {elapsed:.2f}s 才退出"
+    assert match.group(3) == "0", "执行器关闭后暂存目录没有被清理"
+    assert match.group(2) == "True", "清理收尾后取消语义没有保留"
+
+
+@pytest.mark.asyncio
+async def test_temp_dir_cleanup_failure_is_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """rmtree 删不掉时要留 warning（路径 + 原因），不能静默泄漏暂存目录。"""
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+    original_mkdtemp = image_module.mkdtemp
+    real_rmtree = shutil.rmtree
+    staging: dict[str, Path] = {}
+
+    def recording_mkdtemp(*args, **kwargs):
+        path = original_mkdtemp(*args, **kwargs)
+        staging["dir"] = Path(path)
+        return path
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise PermissionError(13, "目录被占用", str(path))
+
+    monkeypatch.setattr(image_module, "mkdtemp", recording_mkdtemp)
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+    monkeypatch.setattr(image_module.shutil, "rmtree", failing_rmtree)
+    try:
+        with caplog.at_level(logging.WARNING):
+            result = await image_module.import_image_archive(
+                archive_path,
+                repository="aidd/test",
+                tag="v1",
+                archive_sha256="0" * 64,
+                archive_size_bytes=archive_path.stat().st_size,
+            )
+    finally:
+        # 用例故意让 rmtree 失败，这里用保存的原函数删掉自己的暂存目录。
+        real_rmtree(staging["dir"], ignore_errors=True)
+
+    assert result["repository"] == "aidd/test"
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert any(str(staging["dir"]) in message for message in messages), messages

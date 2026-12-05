@@ -5,6 +5,7 @@ import functools
 import hashlib
 import gzip
 import json
+import logging
 import re
 import shutil
 import tarfile
@@ -17,6 +18,9 @@ from app.common.archive_limits import (
 )
 from app.config import settings
 from app.registry.client import RegistryClient
+
+
+logger = logging.getLogger(__name__)
 
 
 class ImageArchiveError(ValueError):
@@ -44,9 +48,15 @@ async def _run_blocking(func, /, *args, **kwargs):
     ``CancelledError``，只有检查 ``done()`` 才能退出，否则就是纯 CPU 空转。
     future 结束即退出循环；进程被强杀时整个线程池一起终止。
     """
-    future = asyncio.get_running_loop().run_in_executor(
-        None, functools.partial(func, *args, **kwargs)
-    )
+    try:
+        future = asyncio.get_running_loop().run_in_executor(
+            None, functools.partial(func, *args, **kwargs)
+        )
+    except RuntimeError:
+        # 默认执行器已关闭（事件循环/进程收尾，例如 shutdown 之后再进
+        # finally）：排不进线程池就退化为同步执行，至少保证清理不被跳过。
+        # 这里只会在收尾阶段发生，不会把正常请求的重活拉回事件循环。
+        return func(*args, **kwargs)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
@@ -65,6 +75,16 @@ async def _run_blocking(func, /, *args, **kwargs):
 
 def _serialize_manifest(manifest: dict) -> bytes:
     return json.dumps(manifest, separators=(",", ":")).encode()
+
+
+def _remove_tree(work_dir: Path) -> None:
+    """删除暂存目录；失败由调用方记录路径与原因，不静默吞掉。
+
+    不用 ``ignore_errors=True``：Windows 上 rmtree 常见「内容删完、目录句柄
+    仍被占用」的半成功（杀毒/索引服务短暂占用），静默吞掉会留下空目录。
+    换到 Linux 验证通过不能证明 Windows 无此问题；删不掉必须留痕。
+    """
+    shutil.rmtree(work_dir)
 
 
 def _sha256_hex(payload: bytes) -> str:
@@ -475,7 +495,15 @@ async def import_image_archive(
     finally:
         # 所有线程调用都已结束（取消路径也等过线程），这里删除不会和写文件的
         # 线程竞争；rmtree 仍放线程池，避免大目录清理阻塞事件循环。
-        await _run_blocking(shutil.rmtree, work_dir, ignore_errors=True)
+        # 删失败不静默：记录路径与原因，磁盘水位有限，泄漏要可查。
+        try:
+            await _run_blocking(_remove_tree, work_dir)
+        except FileNotFoundError:
+            pass  # 已被清掉（例如重复收尾），不是泄漏。
+        except OSError as exc:
+            logger.warning(
+                "镜像导入暂存目录清理失败，需人工清理: %s (%s)", work_dir, exc
+            )
 
 
 async def import_docker_save(*args, **kwargs) -> dict:
