@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Optional, List
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
@@ -328,6 +329,27 @@ async def health_check(db: AsyncSession = Depends(get_db)):
             timestamp=utcnow().isoformat(),
             services=[_sanitize_service_status(service) for service in services],
         ).model_dump()
+    )
+
+
+@router.get("/ready", summary="就绪探针")
+async def readiness_check(db: AsyncSession = Depends(get_db)):
+    """K8s readiness 探针：核心服务不可用时返回 503。
+
+    与 ``/health`` 的分工刻意分开：``/health`` 始终返回 200，供管理页展示
+    ``degraded``/``unhealthy`` 的明细；``/ready`` 只给编排层判定是否摘流量，
+    因此响应体仅含 ``status``，``unhealthy`` 时用 HTTP 503 表达。
+
+    复用同一份 ``_collect_health_status``，避免两套判定口径漂移。
+    探针清单改指向本端点属于 deploy/ 红区改动，需单独 PR。
+    """
+    overall_status, _services = await _collect_health_status(db)
+    http_status = 200 if overall_status in {"healthy", "degraded"} else 503
+    if http_status == 503:
+        logger.warning("就绪检查失败: status=%s", overall_status)
+    return JSONResponse(
+        status_code=http_status,
+        content={"status": overall_status},
     )
 
 
