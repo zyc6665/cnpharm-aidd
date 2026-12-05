@@ -64,6 +64,10 @@ class RuleState:
     last_triggered: Optional[datetime] = None
     last_value: Optional[float] = None
     trigger_count: int = 0
+    # 本轮持续超阈值期间是否已经发过告警。``is_firing`` 在首次进入时就置
+    # True（此时还没到 duration、尚未告警），不能用它判断「本轮告过警」；
+    # 否则冷却一过会重复告警，且 duration 内回落还会发出空恢复。
+    alerted_in_episode: bool = False
 
 
 class AlertRuleEngine:
@@ -222,6 +226,7 @@ class AlertRuleEngine:
             if not state.is_firing:
                 state.is_firing = True
                 state.firing_since = now
+                state.alerted_in_episode = False
                 return None
 
             # 检查持续时间
@@ -229,7 +234,13 @@ class AlertRuleEngine:
             if duration < rule.duration:
                 return None
 
-            # 冷却时间只抑制「再次告警」，不能连恢复判定一起短路：
+            # 同一段持续超阈值只告警一次。冷却不是「按周期重复告警」的意思：
+            # 它只抑制恢复之后再次超阈值的*新*一轮，这里必须在冷却判断之前
+            # 短路，否则冷却一过就会对同一段持续状态反复告警。
+            if state.alerted_in_episode:
+                return None
+
+            # 冷却时间只抑制「新一轮告警」，不能连恢复判定一起短路：
             # 否则恢复会一直卡到冷却结束，is_firing 长时间停留在过期状态。
             if state.last_triggered is not None:
                 cooldown_end = state.last_triggered + timedelta(seconds=rule.cooldown)
@@ -239,6 +250,7 @@ class AlertRuleEngine:
             # 触发告警
             state.last_triggered = now
             state.trigger_count += 1
+            state.alerted_in_episode = True
 
             alert_info = {
                 "event": "firing",
@@ -272,10 +284,17 @@ class AlertRuleEngine:
             logger.warning(f"Alert triggered: {rule.name}, value={value}, threshold={rule.threshold}")
             return alert_info
 
-        # 恢复：只在「本轮之前处于 firing」时发一次恢复事件
+        # 恢复：本轮确实告过警、现在回落，才发一次恢复事件。
+        # ``is_firing`` 在首次进入时就为 True，但那时未必告过警；若在 duration
+        # 内回落，发恢复就是「从未告警却先发恢复」。无论是否发恢复都要清掉
+        # 本轮标记，下一轮从干净状态开始。
         if state.is_firing:
+            was_alerted = state.alerted_in_episode
             state.is_firing = False
             state.firing_since = None
+            state.alerted_in_episode = False
+            if not was_alerted:
+                return None
             recovery_info = {
                 "event": "recovery",
                 "rule_name": rule.name,
