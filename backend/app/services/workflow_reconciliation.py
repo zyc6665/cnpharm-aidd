@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -22,7 +23,7 @@ from app.models.workflows import WorkflowRun
 from app.tasks.resource_lease import release_task_resource_reservation
 from app.tasks.service import create_and_schedule_tool_task
 from app.tasks.state_machine import TaskStateMachine
-from app.services.workflow_run_timeout import workflow_run_timeout_seconds
+from app.services.workflow_run_timeout import workflow_run_timeout_decision
 from app.services.workflow_runs import sync_workflow_run
 
 
@@ -43,6 +44,42 @@ def _naive_utc(value: datetime | None) -> datetime | None:
     return value
 
 
+# Q-07d：结构性畸形 definition 每轮巡检都会命中同一条 run，不能每轮都刷
+# warning。按 (run_id, reason) 记录已告警过的组合：首次 warning，之后降为
+# debug；超过上限按 FIFO 淘汰，避免长跑进程中无限增长。
+_TIMEOUT_FALLBACK_LOG_LIMIT = 1024
+_timeout_fallback_logged: OrderedDict[tuple[str, str], None] = OrderedDict()
+
+
+def _log_timeout_fallback(
+    run_id: str,
+    reason: str,
+    *,
+    timeout_seconds: int,
+) -> None:
+    """记录一次超时推导兜底；同一 run 的同一原因只告警一次。"""
+    key = (run_id, reason)
+    if key in _timeout_fallback_logged:
+        _timeout_fallback_logged.move_to_end(key)
+        logger.debug(
+            "Workflow run %s timeout derivation still fell back to %ss: %s",
+            run_id,
+            timeout_seconds,
+            reason,
+        )
+        return
+    _timeout_fallback_logged[key] = None
+    if len(_timeout_fallback_logged) > _TIMEOUT_FALLBACK_LOG_LIMIT:
+        _timeout_fallback_logged.popitem(last=False)
+    logger.warning(
+        "Workflow run %s timeout derivation fell back to %ss "
+        "because the definition is not derivable: %s",
+        run_id,
+        timeout_seconds,
+        reason,
+    )
+
+
 def _expire_timed_out_run(
     run: WorkflowRun,
     *,
@@ -51,7 +88,7 @@ def _expire_timed_out_run(
 ) -> bool:
     """把超过有效超时的非终结 run 置为 failure。
 
-    有效超时由 ``workflow_run_timeout_seconds`` 按画布关键路径推导（Q-07），
+    有效超时由 ``workflow_run_timeout_decision`` 按画布关键路径推导（Q-07），
     调用方每轮只算一次并传入；不传时按 run 自身 definition 推导。
 
     超时锚点不能只看 ``run.created_at``：``prepare_workflow_node_retry`` 重试
@@ -64,11 +101,18 @@ def _expire_timed_out_run(
     只对 ``reconcile_waiting_workflow_runs`` 选出的非终结 run 调用。返回 True
     表示本次已把该 run 收敛为 failure（调用方据此计入 processed 并跳过同步）。
     """
-    effective_timeout = (
-        int(timeout_seconds)
-        if timeout_seconds is not None
-        else workflow_run_timeout_seconds(run.definition)
-    )
+    if timeout_seconds is not None:
+        effective_timeout = int(timeout_seconds)
+    else:
+        effective_timeout, fallback_reason = workflow_run_timeout_decision(
+            run.definition
+        )
+        if fallback_reason:
+            _log_timeout_fallback(
+                str(run.id),
+                fallback_reason,
+                timeout_seconds=effective_timeout,
+            )
     if effective_timeout <= 0:
         return False
     started_at = _naive_utc(anchor if anchor is not None else run.created_at)
@@ -209,7 +253,15 @@ async def reconcile_waiting_workflow_runs(
         owner_id = str(run.owner_id)
         processed_run_ids.add(run_id)
 
-        effective_timeout = workflow_run_timeout_seconds(run.definition)
+        effective_timeout, fallback_reason = workflow_run_timeout_decision(
+            run.definition
+        )
+        if fallback_reason:
+            _log_timeout_fallback(
+                run_id,
+                fallback_reason,
+                timeout_seconds=effective_timeout,
+            )
         # 锚点 = max(run.created_at, 子任务最新 created_at)。节点级重试会把
         # run 重置为 pending 却保留 created_at，只按 run 创建时间计时会让重试
         # 后的 run 立刻被判超时；重试新建的子任务会自然把锚点前移。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -813,6 +814,113 @@ async def test_reconcile_survives_dirty_definition_before_healthy_run(
     )
     assert statuses[dirty_id] == "waiting_task"
     assert statuses[healthy_id] == "waiting_task"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_warns_once_on_structural_timeout_fallback(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """畸形 definition 触发 12h 兜底时必须留下可定位的 warning（Q-07d）。
+
+    warning 内容要含 run_id 与校验原因；同一 run 的同一原因只告警一次，
+    之后每轮巡检降级为 debug，避免刷屏。
+    """
+    _, dirty = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        nodes=[{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(minutes=2),
+    )
+    dirty.definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": None,
+    }
+    dirty_id = str(dirty.id)
+    await db_session.commit()
+
+    reconciler_logger = workflow_reconciliation_module.logger.name
+    with caplog.at_level(logging.DEBUG, logger=reconciler_logger):
+        processed = await reconcile_waiting_workflow_runs(
+            db_session,
+            batch_size=10,
+            schedule_task_fn=_noop_schedule,
+        )
+
+    assert processed == 1
+    fallback_warnings = [
+        record
+        for record in caplog.records
+        if record.name == reconciler_logger
+        and record.levelno == logging.WARNING
+        and "timeout derivation fell back" in record.getMessage()
+    ]
+    assert len(fallback_warnings) == 1
+    message = fallback_warnings[0].getMessage()
+    assert dirty_id in message
+    assert "edges must be a list" in message
+    assert "43200s" in message
+
+    # 第二轮巡检命中同一条 run、同一原因：不再 warning，只留 debug。
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=reconciler_logger):
+        processed = await reconcile_waiting_workflow_runs(
+            db_session,
+            batch_size=10,
+            schedule_task_fn=_noop_schedule,
+        )
+
+    assert processed == 1
+    repeated_warnings = [
+        record
+        for record in caplog.records
+        if record.name == reconciler_logger
+        and record.levelno == logging.WARNING
+        and "timeout derivation fell back" in record.getMessage()
+    ]
+    repeated_debugs = [
+        record
+        for record in caplog.records
+        if record.name == reconciler_logger
+        and record.levelno == logging.DEBUG
+        and "still fell back" in record.getMessage()
+    ]
+    assert repeated_warnings == []
+    assert len(repeated_debugs) == 1
+    assert dirty_id in repeated_debugs[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_does_not_warn_for_derivable_definition(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """合法画布按关键路径推导，不应产生兜底 warning。"""
+    _, healthy = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        nodes=[{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(minutes=1),
+    )
+    await db_session.commit()
+
+    reconciler_logger = workflow_reconciliation_module.logger.name
+    with caplog.at_level(logging.WARNING, logger=reconciler_logger):
+        processed = await reconcile_waiting_workflow_runs(
+            db_session,
+            batch_size=10,
+            schedule_task_fn=_noop_schedule,
+        )
+
+    assert processed == 1
+    assert [
+        record
+        for record in caplog.records
+        if record.name == reconciler_logger
+        and "timeout derivation fell back" in record.getMessage()
+    ] == []
 
 
 def test_cancel_leaves_blocked_node_untouched() -> None:

@@ -126,11 +126,18 @@ def _critical_path_seconds(
     return critical
 
 
-def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
-    """返回一个工作流 run 的有效超时（秒）。
+def workflow_run_timeout_decision(
+    definition: dict[str, Any] | None,
+) -> tuple[int, str | None]:
+    """返回 ``(有效超时秒数, 兜底原因)``。
 
-    对空/非法/成环的 definition 一律退回 ``WORKFLOW_RUN_TIMEOUT_SECONDS``，
-    保证巡检不会因为历史脏数据而不收口。
+    第二个元素为 ``None`` 表示按关键路径正常推导；非空字符串表示 definition
+    不可用于推导、本次整体退回 ``WORKFLOW_RUN_TIMEOUT_SECONDS``，内容为可直接
+    写日志的原因摘要（校验异常原文 / definition 类型错误 / 成环）。
+
+    本函数仍是纯函数、不写日志：它拿不到 run_id，由调用方
+    （``workflow_reconciliation``）结合 run 上下文记录。返回值语义与
+    :func:`workflow_run_timeout_seconds` 完全一致，后者只是取第一位。
     """
     floor = max(int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS), 0)
     ratio = float(settings.WORKFLOW_RUN_TIMEOUT_BUFFER_RATIO)
@@ -138,7 +145,7 @@ def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
         ratio = DEFAULT_BUFFER_RATIO
 
     if not isinstance(definition, dict):
-        return floor
+        return floor, "workflow definition is not an object"
     # 巡检在逐 run 的异常保护**之前**调用本函数；任何畸形 definition（缺
     # nodes、edges: null、节点结构异常）都必须在这里内部兜底，绝不能把异常
     # 抛给调用方，否则一行坏数据会让整批健康 run 都得不到处理。
@@ -156,10 +163,31 @@ def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
         weights = {current: _node_budget_seconds(node) for current, node in indexed.items()}
         critical_seconds = _critical_path_seconds(dependencies, weights)
         if critical_seconds <= 0:
-            return floor
-        return max(floor, int(math.ceil(critical_seconds * ratio)))
-    except Exception:  # noqa: BLE001 - 历史/手工数据可能不完整
-        return floor
+            # 全是非工具节点（权重为 0）时关键路径天然为 0，不算脏数据；
+            # 有正权重却算不出路径，只可能是成环（拓扑排序未覆盖全部节点）。
+            reason = (
+                "workflow definition contains a cycle"
+                if any(weight > 0 for weight in weights.values())
+                else None
+            )
+            return floor, reason
+        return max(floor, int(math.ceil(critical_seconds * ratio))), None
+    except Exception as exc:  # noqa: BLE001 - 历史/手工数据可能不完整
+        reason = str(exc).strip() or type(exc).__name__
+        return floor, reason
 
 
-__all__ = ["workflow_run_timeout_seconds"]
+def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
+    """返回一个工作流 run 的有效超时（秒）。
+
+    对空/非法/成环的 definition 一律退回 ``WORKFLOW_RUN_TIMEOUT_SECONDS``，
+    保证巡检不会因为历史脏数据而不收口。需要知道兜底原因时用
+    :func:`workflow_run_timeout_decision`。
+    """
+    return workflow_run_timeout_decision(definition)[0]
+
+
+__all__ = [
+    "workflow_run_timeout_decision",
+    "workflow_run_timeout_seconds",
+]
