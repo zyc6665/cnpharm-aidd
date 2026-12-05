@@ -2,6 +2,7 @@
 """文件管理API（本地存储版本）"""
 
 import hashlib
+import logging
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -26,6 +27,7 @@ from app.schemas.files import (
 )
 from app.common.responses import paginated_response, success_response
 from app.common.exceptions import (
+    ConflictException,
     ForbiddenException,
     NotFoundException,
     PayloadTooLargeException,
@@ -47,12 +49,14 @@ from app.files.file_records import (
     is_file_usable,
     open_stored_stream,
 )
+from app.files.lifecycle_manager import collect_file_reference_sources
 from app.files.upload_staging import stream_upload, validate_upload_content
 from app.files.writer import store_file_bytes, store_file_path
 from app.services.artifact_file_list import list_user_artifact_files
 from app.storage.factory import get_storage_backend
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _audit_file_download(
@@ -591,6 +595,32 @@ async def get_download_url(
     )
 
 
+async def _referenced_sources(
+    db: AsyncSession, files: List[FileModel]
+) -> dict[str, List[str]]:
+    """批量查询文件仍被哪些产物/任务引用（一次往返）。"""
+    if not files:
+        return {}
+    sources = await collect_file_reference_sources(
+        db, [str(file.id) for file in files]
+    )
+    return {file_id: labels for file_id, labels in sources.items() if labels}
+
+
+async def _purge_file_record(db: AsyncSession, file: FileModel) -> None:
+    """按「先软删落库、再清对象、最后硬删行」的顺序删除单个文件。
+
+    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库：
+    若随后对象清理失败，数据库行停留在软删状态（列表/下载都不可见），
+    不会出现「行还在、字节已丢」的悬空引用；残留对象交给生命周期任务兜底。
+    """
+    file.deleted_at = utcnow()
+    await db.commit()
+    await delete_stored_content(file)
+    await db.delete(file)
+    await db.commit()
+
+
 @router.delete("/{file_id}", response_model=dict)
 async def delete_file(
     file_id: str,
@@ -599,7 +629,10 @@ async def delete_file(
 ):
     """删除文件"""
     result = await db.execute(
-        select(FileModel).where(FileModel.id == file_id)
+        select(FileModel).where(
+            FileModel.id == file_id,
+            FileModel.deleted_at.is_(None),
+        )
     )
     file = result.scalar_one_or_none()
 
@@ -610,11 +643,19 @@ async def delete_file(
     if not await _user_can_manage_file_record(db, file, current_user):
         raise ForbiddenException("无权删除此文件")
 
-    await delete_stored_content(file)
+    # 引用守卫：仍被产物版本或任务输入/输出引用的文件不能物理删除，
+    # 否则产物/任务会指向一个已经不存在的 blob。
+    sources = await _referenced_sources(db, [file])
+    if sources.get(str(file.id)):
+        raise ConflictException(
+            "文件仍被产物或任务引用，无法删除",
+            detail={
+                "file_id": str(file.id),
+                "reference_sources": sources[str(file.id)],
+            },
+        )
 
-    # 删除数据库记录
-    await db.delete(file)
-    await db.commit()
+    await _purge_file_record(db, file)
 
     return success_response(message="文件删除成功")
 
@@ -627,29 +668,67 @@ async def batch_delete_files(
 ):
     """批量删除文件"""
     deleted_count = 0
-    failed_ids = []
+    failed_ids: List[str] = []
 
-    for file_id in file_ids:
-        result = await db.execute(
-            select(FileModel).where(FileModel.id == file_id)
+    unique_ids = list(dict.fromkeys(file_ids))
+    if not unique_ids:
+        return success_response(
+            data={"deleted_count": 0, "failed_ids": []},
+            message="成功删除 0 个文件",
         )
-        file = result.scalar_one_or_none()
 
-        if not file:
+    result = await db.execute(
+        select(FileModel).where(
+            FileModel.id.in_(unique_ids),
+            FileModel.deleted_at.is_(None),
+        )
+    )
+    files = list(result.scalars().all())
+    files_by_id = {str(file.id): file for file in files}
+
+    eligible: List[FileModel] = []
+    for file_id in unique_ids:
+        file = files_by_id.get(file_id)
+        if file is None:
             failed_ids.append(file_id)
             continue
-
         # 权限检查：项目文件需要项目成员（或 admin）才可删除。
         if not await _user_can_manage_file_record(db, file, current_user):
             failed_ids.append(file_id)
             continue
+        eligible.append(file)
 
-        await delete_stored_content(file)
+    # 被引用的文件不删，其余照常；被引用者记入 failed_ids，绝不留悬空对象。
+    referenced = await _referenced_sources(db, eligible)
+    deletable: List[FileModel] = []
+    for file in eligible:
+        if referenced.get(str(file.id)):
+            failed_ids.append(str(file.id))
+            continue
+        deletable.append(file)
 
+    # 先把整批软删标记一次性落库，再逐条清对象；对象清理失败的保留软删状态。
+    for file in deletable:
+        file.deleted_at = utcnow()
+    if deletable:
+        await db.commit()
+
+    purged: List[FileModel] = []
+    for file in deletable:
+        try:
+            await delete_stored_content(file)
+        except Exception as exc:  # noqa: BLE001 - 单条对象清理失败不拖垮整批
+            failed_ids.append(str(file.id))
+            logger.error("批量删除文件对象失败: file_id=%s 错误=%s", file.id, exc)
+            continue
+        purged.append(file)
+
+    for file in purged:
         await db.delete(file)
-        deleted_count += 1
+    if purged:
+        await db.commit()
 
-    await db.commit()
+    deleted_count = len(purged)
 
     return success_response(
         data={

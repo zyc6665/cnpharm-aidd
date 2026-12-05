@@ -45,6 +45,51 @@ def _as_id_list(value: Any) -> List[str]:
     return [str(item) for item in value]
 
 
+async def collect_file_reference_sources(
+    db: AsyncSession, file_ids: List[str]
+) -> Dict[str, List[str]]:
+    """返回每个 ``file_id`` 仍被哪些表引用。
+
+    覆盖三张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
+    ``TaskOutput.file_ids``。后两者是 JSON 数组且无外键，数据库拦不住删除，
+    因此用 ``CAST(json AS TEXT) LIKE`` 预筛后，再在 Python 里按数组成员精确
+    判定，避免 ``file-1`` 误命中 ``file-10`` 之类的子串。
+
+    每张表只发一条 SQL（O(1) 往返），不随文件数量线性增长。软删清理与显式
+    删除共用同一份引用判定，避免两处规则漂移。
+    """
+    sources: Dict[str, List[str]] = {file_id: [] for file_id in file_ids}
+    if not file_ids:
+        return sources
+
+    rows = await db.execute(
+        select(ArtifactVersionFile.file_id).where(
+            ArtifactVersionFile.file_id.in_(file_ids)
+        )
+    )
+    for (file_id,) in rows.all():
+        key = str(file_id)
+        if key in sources and "ArtifactVersionFile" not in sources[key]:
+            sources[key].append("ArtifactVersionFile")
+
+    for model, label in ((TaskInput, "TaskInput"), (TaskOutput, "TaskOutput")):
+        predicates = [
+            cast(model.file_ids, Text).like(f'%"{file_id}"%')
+            for file_id in file_ids
+        ]
+        rows = await db.execute(
+            select(model.file_ids).where(or_(*predicates))
+        )
+        blobs = [_as_id_list(row[0]) for row in rows.all()]
+        for file_id in file_ids:
+            if label in sources[file_id]:
+                continue
+            if any(file_id in blob for blob in blobs):
+                sources[file_id].append(label)
+
+    return sources
+
+
 @dataclass
 class CleanupResult:
     """清理结果
@@ -417,45 +462,8 @@ class FileLifecycleManager:
     async def _collect_reference_sources(
         self, file_ids: List[str]
     ) -> Dict[str, List[str]]:
-        """返回每个 ``file_id`` 仍被哪些表引用。
-
-        覆盖三张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
-        ``TaskOutput.file_ids``。后两者是 JSON 数组且无外键，数据库拦不住删除，
-        因此用 ``CAST(json AS TEXT) LIKE`` 预筛后，再在 Python 里按数组成员精确
-        判定，避免 ``file-1`` 误命中 ``file-10`` 之类的子串。
-
-        每张表只发一条 SQL（O(1) 往返），不随文件数量线性增长。
-        """
-        sources: Dict[str, List[str]] = {file_id: [] for file_id in file_ids}
-        if not file_ids:
-            return sources
-
-        rows = await self.db.execute(
-            select(ArtifactVersionFile.file_id).where(
-                ArtifactVersionFile.file_id.in_(file_ids)
-            )
-        )
-        for (file_id,) in rows.all():
-            key = str(file_id)
-            if key in sources and "ArtifactVersionFile" not in sources[key]:
-                sources[key].append("ArtifactVersionFile")
-
-        for model, label in ((TaskInput, "TaskInput"), (TaskOutput, "TaskOutput")):
-            predicates = [
-                cast(model.file_ids, Text).like(f'%"{file_id}"%')
-                for file_id in file_ids
-            ]
-            rows = await self.db.execute(
-                select(model.file_ids).where(or_(*predicates))
-            )
-            blobs = [_as_id_list(row[0]) for row in rows.all()]
-            for file_id in file_ids:
-                if label in sources[file_id]:
-                    continue
-                if any(file_id in blob for blob in blobs):
-                    sources[file_id].append(label)
-
-        return sources
+        """兼容旧调用：委托给模块级函数。"""
+        return await collect_file_reference_sources(self.db, file_ids)
 
     async def get_file_statistics(self) -> FileStatistics:
         """获取文件统计信息
