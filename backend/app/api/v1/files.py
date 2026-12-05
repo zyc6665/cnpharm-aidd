@@ -19,6 +19,7 @@ from app.database.session import get_db
 from app.models.users import User
 from app.models.files import File as FileModel, FileSourceType
 from app.models.projects import ProjectMember
+from app.models.statistics import FileStatistics
 from app.auth.dependencies import get_current_user, get_current_user_optional
 from app.schemas.files import (
     FileResponse as FileSchema,
@@ -549,7 +550,6 @@ async def download_file(
 
     # 更新下载计数（通过statistics表）
     if not file.statistics:
-        from app.models.statistics import FileStatistics
         file.statistics = FileStatistics(file_id=file.id)
         db.add(file.statistics)
     # 处理None值
@@ -607,28 +607,71 @@ async def get_download_url(
     )
 
 
+# 引用判定会对每个 file_id 生成一个 ``OR ... LIKE``，id 越多 SQL 越长、绑定参数
+# 越多；单次批删也按同样粒度封顶，避免超长语句。
+MAX_BATCH_DELETE_FILES = 500
+
+
 async def _referenced_sources(
     db: AsyncSession, files: List[FileModel]
 ) -> dict[str, List[str]]:
-    """批量查询文件仍被哪些产物/任务引用（一次往返）。"""
+    """批量查询文件仍被哪些产物/任务引用（按 500 条分批，避免超长 SQL）。"""
     if not files:
         return {}
-    sources = await collect_file_reference_sources(
-        db, [str(file.id) for file in files]
-    )
-    return {file_id: labels for file_id, labels in sources.items() if labels}
+    file_ids = [str(file.id) for file in files]
+    sources: dict[str, List[str]] = {}
+    for start in range(0, len(file_ids), MAX_BATCH_DELETE_FILES):
+        chunk = file_ids[start : start + MAX_BATCH_DELETE_FILES]
+        chunk_sources = await collect_file_reference_sources(db, chunk)
+        sources.update(
+            {
+                file_id: labels
+                for file_id, labels in chunk_sources.items()
+                if labels
+            }
+        )
+    return sources
+
+
+async def _delete_statistics_row(db: AsyncSession, file: FileModel) -> None:
+    """先删 FileStatistics 再删 files 行。
+
+    ``File.statistics`` 关系没有 ``cascade``，而 ``FileStatistics.file_id`` 既是
+    主键又是外键；直接 ``db.delete(file)`` 会让 SQLAlchemy 尝试把子行外键置
+    NULL，主键不允许为空而抛 AssertionError。这里显式删掉子行并立即 flush，
+    再卸载父对象上可能已加载的 ``statistics`` 关系——父行删除时会重新查询，
+    已无子行可置空。
+    （根治的 cascade 改动在 models/，属红区 Q-01b。）
+    """
+    statistics = await db.get(FileStatistics, file.id)
+    if statistics is not None:
+        await db.delete(statistics)
+        await db.flush()
+    db.expire(file, ["statistics"])
 
 
 async def _purge_file_record(db: AsyncSession, file: FileModel) -> None:
     """按「先软删落库、再清对象、最后硬删行」的顺序删除单个文件。
 
-    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库：
-    若随后对象清理失败，数据库行停留在软删状态（列表/下载都不可见），
-    不会出现「行还在、字节已丢」的悬空引用；残留对象交给生命周期任务兜底。
+    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库（这一步失败
+    必须向上传播）。随后对象清理失败只记日志并保留软删行：文件对用户已经不
+    可见，残留对象交给生命周期任务兜底重试，接口仍按成功返回。
     """
+    file_id = str(file.id)
     file.deleted_at = utcnow()
     await db.commit()
-    await delete_stored_content(file)
+
+    try:
+        await delete_stored_content(file)
+    except Exception as exc:  # noqa: BLE001 - 对象清理失败不阻塞用户删除
+        logger.error(
+            "删除文件对象失败，保留软删记录待生命周期任务重试: file_id=%s 错误=%s",
+            file_id,
+            exc,
+        )
+        return
+
+    await _delete_statistics_row(db, file)
     await db.delete(file)
     await db.commit()
 
@@ -688,6 +731,11 @@ async def batch_delete_files(
             data={"deleted_count": 0, "failed_ids": []},
             message="成功删除 0 个文件",
         )
+    if len(unique_ids) > MAX_BATCH_DELETE_FILES:
+        raise ValidationException(
+            f"一次最多删除 {MAX_BATCH_DELETE_FILES} 个文件",
+            detail={"max_batch_size": MAX_BATCH_DELETE_FILES},
+        )
 
     result = await db.execute(
         select(FileModel).where(
@@ -725,7 +773,7 @@ async def batch_delete_files(
     if deletable:
         await db.commit()
 
-    purged: List[FileModel] = []
+    purged_ids: List[str] = []
     for file in deletable:
         try:
             await delete_stored_content(file)
@@ -733,14 +781,30 @@ async def batch_delete_files(
             failed_ids.append(str(file.id))
             logger.error("批量删除文件对象失败: file_id=%s 错误=%s", file.id, exc)
             continue
-        purged.append(file)
+        purged_ids.append(str(file.id))
 
-    for file in purged:
-        await db.delete(file)
-    if purged:
-        await db.commit()
-
-    deleted_count = len(purged)
+    # 硬删逐条独立提交：某一条失败（统计行、外键等）只进 failed_ids，不能把
+    # 其它已经清掉对象的行一起回滚，否则整批只剩软删、对象却已丢失。
+    deleted_count = 0
+    for file_id in purged_ids:
+        try:
+            result = await db.execute(
+                select(FileModel).where(FileModel.id == file_id)
+            )
+            file = result.scalar_one_or_none()
+            if file is None:
+                # 并发请求已删掉该行：对象已清、行已不在，按成功计。
+                deleted_count += 1
+                continue
+            await _delete_statistics_row(db, file)
+            await db.delete(file)
+            await db.commit()
+        except Exception as exc:  # noqa: BLE001 - 单条失败隔离，不整批回滚
+            await db.rollback()
+            failed_ids.append(file_id)
+            logger.error("批量删除文件行失败: file_id=%s 错误=%s", file_id, exc)
+            continue
+        deleted_count += 1
 
     return success_response(
         data={

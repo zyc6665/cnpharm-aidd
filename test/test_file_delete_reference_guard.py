@@ -24,13 +24,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user, get_current_user_optional
 from app.database.base import Base
 from app.database.session import get_db
 from app.main import app
 from app.models.artifacts import Artifact, ArtifactVersion, ArtifactVersionFile
 from app.models.files import File as FileModel, FileSourceType
 from app.models.projects import Organization, Project, ProjectMember
+from app.models.statistics import FileStatistics
 from app.models.tasks import TaskInput
 from app.models.users import User, UserRole, UserStatus
 
@@ -97,8 +98,15 @@ async def api_client(db_session: AsyncSession, owner: User):
             return owner
         raise HTTPException(status_code=401, detail="未提供认证凭证")
 
+    async def override_get_current_user_optional() -> User:
+        # 下载路由用 optional 依赖；测试里直接固定为 owner，便于走真实下载接口。
+        return owner
+
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_current_user_optional] = (
+        override_get_current_user_optional
+    )
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
@@ -312,3 +320,149 @@ async def test_batch_delete_reports_missing_ids_as_failed(
     assert payload["failed_ids"] == ["missing-file-id"]
     assert not blob.exists()
     assert (await db_session.scalars(select(FileModel))).all() == []
+
+
+async def _download_once(client: httpx.AsyncClient, file_id: str) -> None:
+    response = await client.get(
+        f"/api/v1/files/{file_id}/download",
+        headers={"Authorization": "Bearer owner-token"},
+    )
+    assert response.status_code == 200, response.text
+
+
+async def _statistics_count(db: AsyncSession, file_id: str) -> int:
+    row = await db.get(FileStatistics, file_id)
+    return 1 if row is not None else 0
+
+
+@pytest.mark.asyncio
+async def test_delete_file_with_statistics_after_real_download(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+) -> None:
+    """真实使用序列：先下载（生成 FileStatistics），再删除。
+
+    回归点：``File.statistics`` 没有 cascade，而 ``FileStatistics.file_id``
+    是主键外键；删行时 SQLAlchemy 会尝试把子行外键置 NULL 并抛
+    AssertionError，导致「对象已删、行残留、接口 500」。
+    """
+    record, blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="downloaded-then-deleted"
+    )
+    await _download_once(api_client, record.id)
+    assert await _statistics_count(db_session, record.id) == 1
+
+    response = await api_client.delete(
+        f"/api/v1/files/{record.id}",
+        headers={"Authorization": "Bearer owner-token"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert not blob.exists()
+    assert await db_session.get(FileModel, record.id) is None
+    assert await _statistics_count(db_session, record.id) == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_mixed_with_downloaded_file(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+) -> None:
+    """批删里混一条已下载过（有 FileStatistics）的文件，不应再 500。"""
+    downloaded, downloaded_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="batch-downloaded"
+    )
+    plain, plain_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="batch-plain"
+    )
+    await _download_once(api_client, downloaded.id)
+    assert await _statistics_count(db_session, downloaded.id) == 1
+
+    response = await api_client.post(
+        "/api/v1/files/batch-delete",
+        headers={"Authorization": "Bearer owner-token"},
+        json=[downloaded.id, plain.id],
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload == {"deleted_count": 2, "failed_ids": []}
+    assert not downloaded_blob.exists() and not plain_blob.exists()
+    assert await db_session.get(FileModel, downloaded.id) is None
+    assert await db_session.get(FileModel, plain.id) is None
+    assert await _statistics_count(db_session, downloaded.id) == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_isolates_row_failure(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """某一条硬删失败只进 failed_ids，不能整批回滚其它已清对象的行。"""
+    from app.api.v1 import files as files_module
+
+    broken, broken_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="batch-broken"
+    )
+    healthy, healthy_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="batch-healthy"
+    )
+    broken_id = str(broken.id)
+    healthy_id = str(healthy.id)
+
+    original_delete_statistics = files_module._delete_statistics_row
+
+    async def flaky_delete_statistics(db: AsyncSession, file: FileModel) -> None:
+        if str(file.id) == broken_id:
+            raise RuntimeError("模拟硬删失败")
+        await original_delete_statistics(db, file)
+
+    monkeypatch.setattr(
+        files_module, "_delete_statistics_row", flaky_delete_statistics
+    )
+
+    response = await api_client.post(
+        "/api/v1/files/batch-delete",
+        headers={"Authorization": "Bearer owner-token"},
+        json=[broken_id, healthy_id],
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["deleted_count"] == 1
+    assert payload["failed_ids"] == [broken_id]
+
+    # 成功那条行与对象都消失；失败那条保留软删行（对象已清，生命周期任务可重试删行）。
+    assert await db_session.get(FileModel, healthy_id) is None
+    assert not healthy_blob.exists()
+    retained = await db_session.get(FileModel, broken_id)
+    assert retained is not None
+    assert retained.deleted_at is not None
+    assert not broken_blob.exists()
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_rejects_more_than_limit(
+    api_client: httpx.AsyncClient,
+) -> None:
+    """批删封顶 500 条，避免超长 SQL / 过多绑定参数。"""
+    from app.api.v1.files import MAX_BATCH_DELETE_FILES
+
+    response = await api_client.post(
+        "/api/v1/files/batch-delete",
+        headers={"Authorization": "Bearer owner-token"},
+        json=[f"file-{index}" for index in range(MAX_BATCH_DELETE_FILES + 1)],
+    )
+
+    assert response.status_code == 422
+    assert str(MAX_BATCH_DELETE_FILES) in response.json()["message"]
