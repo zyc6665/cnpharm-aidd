@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from app.common.exceptions import ValidationException
 from app.config import settings
 from app.services.platform_tool_seeding import timeout_minutes_for
 from app.services.workflow_validation import (
@@ -44,6 +45,22 @@ def _node_budget_seconds(node: dict[str, Any]) -> float:
     return float(timeout_minutes_for(slug)) * 60.0
 
 
+def _require_derivable_definition(definition: dict[str, Any]) -> None:
+    """拒绝结构自相矛盾的图。
+
+    ``workflow_dependency_map`` 会校验重复 ID、悬空边、未知节点引用，
+    ``workflow_edges`` 会校验 edges 类型；但 ``workflow_nodes`` 对非对象节点
+    是静默过滤的，若不在这里拦住，「节点列表里混入字符串」会被当成少一个
+    节点继续算预算。这类结构性错误**不可降级**——用剩余节点/边算出的数值
+    只是看起来合理，必须整体交给外层兜底（12h 下限）。
+    """
+    raw_nodes = definition.get("nodes")
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise ValidationException("Workflow definition must include nodes")
+    if any(not isinstance(node, dict) for node in raw_nodes):
+        raise ValidationException("Workflow node must be an object")
+
+
 def _dependency_ids(
     definition: dict[str, Any],
     *,
@@ -54,14 +71,15 @@ def _dependency_ids(
     ``workflow_dependency_map`` 出于调度需要刻意忽略 condition 的 true/false
     分支边（运行时只会走其中一条）；但做超时推导时两条分支都可能被执行，
     必须都算进关键路径，故这里把原始 edges 再并进来。
+
+    ``workflow_dependency_map`` 的 ``ValidationException`` 不再吞掉：图结构
+    自相矛盾（重复 ID、悬空边、未知节点引用）时用剩余边继续算只会得到
+    一个貌似合理却错误的预算，应由调用方统一回退到 ``WORKFLOW_RUN_TIMEOUT_SECONDS``。
     """
     dependencies: dict[str, set[str]] = {current: set() for current in indexed_node_ids}
-    try:
-        for target, sources in workflow_dependency_map(definition).items():
-            if target in dependencies:
-                dependencies[target].update(sources)
-    except Exception:  # noqa: BLE001 - 历史/手工数据可能不完整，退回纯 edges
-        pass
+    for target, sources in workflow_dependency_map(definition).items():
+        if target in dependencies:
+            dependencies[target].update(sources)
 
     for edge in workflow_edges(definition):
         source = str(edge.get("source") or "")
@@ -125,6 +143,7 @@ def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
     # nodes、edges: null、节点结构异常）都必须在这里内部兜底，绝不能把异常
     # 抛给调用方，否则一行坏数据会让整批健康 run 都得不到处理。
     try:
+        _require_derivable_definition(definition)
         nodes = workflow_nodes(definition)
 
         indexed: dict[str, dict[str, Any]] = {}

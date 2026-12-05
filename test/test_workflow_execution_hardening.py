@@ -209,6 +209,39 @@ def test_timeout_falls_back_to_floor_for_invalid_definition() -> None:
     )
 
 
+def test_timeout_rejects_structurally_invalid_graph_instead_of_underestimating() -> None:
+    """结构性矛盾的图必须整体回退 12h，不能用剩余边算出貌似合理的 86.4h。
+
+    这些输入过去会被 ``_dependency_ids`` 吞掉 ``ValidationException``，然后
+    用剩余节点/边算出 ``4320min × 1.2 = 311,040s``（86.4h）——数值看似正常，
+    但预算基于一个自相矛盾的图，不可信。
+    """
+    md_node = {"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}
+
+    malformed_definitions = [
+        # 1. 重复节点 ID
+        {"nodes": [{"id": "a", "kind": "input"}, md_node], "edges": []},
+        # 2. 边引用未知节点
+        {"nodes": [md_node], "edges": [{"source": "a", "target": "ghost"}]},
+        # 3. 语义输入引用未知节点
+        {
+            "nodes": [{**md_node, "semantic_inputs": {"ligand": "node:ghost"}}],
+            "edges": [],
+        },
+        # 4. 节点列表混入非对象（workflow_nodes 会静默过滤，必须显式拦）
+        {"nodes": [md_node, "oops"], "edges": []},
+    ]
+
+    for definition in malformed_definitions:
+        assert workflow_run_timeout_seconds(definition) == 43_200, definition
+
+    # 对照：同样只有一个合法 MD 节点时，预算应仍是 86.4h，证明上面的 12h
+    # 不是因为节点预算算不出来，而是结构性校验整体回退。
+    assert (
+        workflow_run_timeout_seconds({"nodes": [md_node], "edges": []}) == 311_040
+    )
+
+
 @pytest.mark.asyncio
 async def test_reconcile_keeps_long_running_md_run_alive(db_session: AsyncSession) -> None:
     """含 gromacs-md 的 run 在 13 小时时不得被判失败（Q-07 核心回归）。"""
