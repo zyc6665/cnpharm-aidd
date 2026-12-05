@@ -631,8 +631,166 @@ async def test_expired_session_rejects_new_parts(
 
 
 # ---------------------------------------------------------------------------
-# 14) 定时清理过期会话
+# 15) 定时清理过期会话
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 14) 完成幂等：并发 / 重试的 complete 只产生一个文件、返回同一 URN（Q-14）
+# ---------------------------------------------------------------------------
+
+
+def test_complete_lock_statement_uses_for_update_on_postgres() -> None:
+    """生产方言（PostgreSQL）必须真的发出 ``FOR UPDATE``。
+
+    SQLite 没有行锁，测试里 ``FOR UPDATE`` 被方言忽略；这条编译断言保证生产
+    路径上的行锁没有被悄悄去掉，否则并发 complete 又会各自合并出一份文件。
+    """
+
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    statement = uploads_service._session_for_update_statement("upload-1")
+    pg_sql = str(statement.compile(dialect=postgresql.dialect())).upper()
+    assert "FOR UPDATE" in pg_sql
+    # SQLite 不支持行锁，能编译通过即可（行为由下面的旧视图用例覆盖）。
+    str(statement.compile(dialect=sqlite.dialect()))
+
+
+@pytest.mark.asyncio
+async def test_complete_is_idempotent_after_success(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+    """已完成会话再次 complete：200、同一 URN，files 表只多一行（Q-14）。"""
+
+    payload = b"idempotent-complete"
+    data = await _create_upload(
+        api_client, project.id, size=len(payload), idempotency_key="q14a"
+    )
+    upload_id = data["uploadId"]
+    await _put_part(api_client, upload_id, 1, payload)
+
+    before = await db_session.scalar(select(func.count(FileModel.id)))
+    request = {
+        "headers": _headers(OWNER),
+        "json": {"parts": [{"partNumber": 1, "etag": "e"}]},
+    }
+    first = await api_client.post(
+        f"/api/v1/uploads/{upload_id}:complete", **request
+    )
+    second = await api_client.post(
+        f"/api/v1/uploads/{upload_id}:complete", **request
+    )
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert (
+        second.json()["data"]["urn"] == first.json()["data"]["urn"]
+    ), "重试必须返回同一 URN，而不是再落一份文件"
+    assert second.json()["data"]["fileId"] == first.json()["data"]["fileId"]
+    assert second.json()["data"]["uploadId"] == upload_id
+
+    after = await db_session.scalar(select(func.count(FileModel.id)))
+    assert after == before + 1
+
+    stored = await db_session.scalar(
+        select(FileModel).where(FileModel.id == first.json()["data"]["fileId"])
+    )
+    assert stored is not None
+    assert stored.file_meta == {"uploadSessionId": upload_id}
+
+
+@pytest.mark.asyncio
+async def test_stale_session_complete_returns_same_file(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+    project: Project,
+) -> None:
+    """两个 complete 都持有 UPLOADING 旧视图时，后到者幂等返回同一文件（Q-14）。
+
+    这正是并发竞态的失败形态：两个请求在任一方提交前都通过了状态检查，于是
+    各自合并、各自 ``store_file_path``，产出两个永久文件与两个不同 URN。现在完成
+    路径先 ``SELECT ... FOR UPDATE`` 并用库里的最新行覆盖旧视图，后到者看到的
+    是 COMPLETED，按 ``file_meta.uploadSessionId`` 找回先到者的文件。
+    """
+
+    payload = b"race-complete"
+    data = await _create_upload(
+        api_client, project.id, size=len(payload), idempotency_key="q14b"
+    )
+    upload_id = data["uploadId"]
+    await _put_part(api_client, upload_id, 1, payload)
+
+    stale_factory = async_sessionmaker(
+        db_session.bind, expire_on_commit=False, autoflush=False
+    )
+    async with stale_factory() as stale:
+        stale_session = await uploads_service.get_upload_session(
+            stale, upload_id=upload_id
+        )
+        assert stale_session.state == "UPLOADING"
+
+        # 先到者完成并提交。
+        first = await api_client.post(
+            f"/api/v1/uploads/{upload_id}:complete",
+            headers=_headers(OWNER),
+            json={"parts": [{"partNumber": 1, "etag": "e"}]},
+        )
+        assert first.status_code == 200, first.text
+
+        # 后到者仍拿着 UPLOADING 的内存视图再完成一次：必须返回同一文件。
+        again = await uploads_service.complete_upload_session(
+            stale, session=stale_session, user=users[OWNER], parts=[]
+        )
+
+    assert f"file:{again.id}" == first.json()["data"]["urn"]
+    count = await db_session.scalar(select(func.count(FileModel.id)))
+    assert count == 1, "并发完成只能产生一个永久文件"
+
+
+@pytest.mark.asyncio
+async def test_complete_discards_staging_only_once(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+    project: Project,
+) -> None:
+    """暂存分片只由先到者清理一次，幂等重入不再 discard（Q-14）。"""
+
+    payload = b"discard-once"
+    data = await _create_upload(
+        api_client, project.id, size=len(payload), idempotency_key="q14c"
+    )
+    upload_id = data["uploadId"]
+    await _put_part(api_client, upload_id, 1, payload)
+
+    class CountingStaging:
+        def __init__(self, inner):
+            self._inner = inner
+            self.discards = 0
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        async def discard(self, session_id: str) -> None:
+            self.discards += 1
+            await self._inner.discard(session_id)
+
+    staging = CountingStaging(uploads_service.build_part_staging())
+    session_obj = await uploads_service.get_upload_session(
+        db_session, upload_id=upload_id
+    )
+
+    first = await uploads_service.complete_upload_session(
+        db_session, session=session_obj, user=users[OWNER], parts=[], staging=staging
+    )
+    assert staging.discards == 1
+
+    second = await uploads_service.complete_upload_session(
+        db_session, session=session_obj, user=users[OWNER], parts=[], staging=staging
+    )
+    assert second.id == first.id
+    assert staging.discards == 1, "幂等重入不得再次清理暂存分片"
 
 
 @pytest.mark.asyncio
