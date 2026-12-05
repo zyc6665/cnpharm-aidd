@@ -29,6 +29,7 @@ from app.common.responses import success_response
 from app.common.search import DEFAULT_KEYWORD_MAX_LENGTH, LIKE_ESCAPE, like_pattern
 from app.logging.audit import AuditAction, ResourceType, get_audit_logger
 from app.schemas.users import UserResponse
+from app.services.refresh_token_store import revoke_all_for_user
 
 router = APIRouter()
 
@@ -354,6 +355,10 @@ async def change_password(
     # 更新密码
     current_user.password_hash = hash_password(password_change.new_password)
     current_user.updated_at = utcnow()
+    # 改密是入侵响应动作：必须让改密前签发的 refresh token 全部失效，否则
+    # 「发现令牌泄露 → 改密码」无法把攻击者踢下线。access token 不落库，
+    # 60 分钟内仍不可撤销，留待 Q-10b（token_version）解决。
+    await revoke_all_for_user(db, str(current_user.id))
     await db.commit()
 
     get_audit_logger().log_user_action(
@@ -692,6 +697,9 @@ async def admin_reset_user_password(
 
     user.password_hash = hash_password(password_reset.new_password)
     user.updated_at = utcnow()
+    # 管理员强制重置同样要让该用户已签发的 refresh 全部失效（接管/泄露处置）。
+    # 与自助改密一致，access token 的即时失效留待 Q-10b（token_version）。
+    await revoke_all_for_user(db, str(user.id))
     await db.commit()
 
     get_audit_logger().log_admin_operation(
