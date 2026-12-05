@@ -46,7 +46,7 @@
                         {{ tool.category }}
                       </a-tag>
                       <span class="tool-stats">
-                        <PlayCircleOutlined /> {{ tool.run_count || tool.usage_count || 0 }}
+                        <PlayCircleOutlined /> {{ tool.run_count || tool.statistics?.usage_count || 0 }}
                       </span>
                     </div>
                   </template>
