@@ -3,6 +3,7 @@
 
 import asyncio
 import fnmatch
+from collections.abc import Mapping
 from typing import Optional, Any, List, Dict
 from datetime import datetime, timedelta
 from dataclasses import dataclass
@@ -87,6 +88,27 @@ class MemoryCacheBackend(CacheBackend):
                 await self._cleanup_expired()
 
             return True
+
+    async def set_many(
+        self,
+        values: Mapping[str, Any],
+        *,
+        ex: Optional[int] = None,
+    ) -> bool:
+        """原子地写入一批键（持锁一次，全部校验后一次性落盘）。"""
+        if not values:
+            return True
+        expires_at = utcnow() + timedelta(seconds=ex) if ex else None
+        # 先构造全部条目：构造阶段不修改缓存，任何异常都不会留下半批键。
+        entries = {
+            key: CacheEntry(value=value, expires_at=expires_at)
+            for key, value in values.items()
+        }
+        async with self._lock:
+            self._cache.update(entries)
+            if len(self._cache) % 100 == 0:
+                await self._cleanup_expired()
+        return True
 
     async def delete_if_value(self, key: str, value: Any) -> bool:
         """仅当缓存值匹配时删除键。"""
