@@ -54,6 +54,7 @@ vi.mock('@ant-design/icons-vue', () => ({
 import { message } from 'ant-design-vue'
 import { getDesignGenerationResult, findMoleculeTableArtifact, loadDesignTable } from '@/api/design'
 import { uploadFile } from '@/api/files'
+import { openTaskEventStream } from '@/api/task-events'
 import { getTaskDetail } from '@/api/tasks'
 import { fetchProtectedFileText, saveBlobAsFile } from '@/utils/protected-file-access'
 import GenerationResults from './GenerationResults.vue'
@@ -199,6 +200,7 @@ describe('GenerationResults', () => {
     vi.clearAllMocks()
     push.mockReset()
     window.localStorage.clear()
+    vi.mocked(openTaskEventStream).mockReturnValue({ available: true, close: vi.fn() } as never)
     vi.mocked(getTaskDetail).mockRejectedValue(new Error('no task detail in unit test'))
     vi.mocked(getDesignGenerationResult).mockResolvedValue({
       status: 'success',
@@ -726,6 +728,77 @@ describe('GenerationResults', () => {
         expect(saveButton.attributes('disabled')).toBeDefined()
       }
     )
+  })
+
+  describe('load error handling', () => {
+    const httpError = (status: number) =>
+      Object.assign(new Error(`HTTP ${status}`), {
+        isAxiosError: true,
+        response: { status },
+      })
+
+    it.each([404, 403] as const)(
+      'renders the error state and never polls when the result API returns %s',
+      async (status) => {
+        // 只伪造 interval：flushPromises 依赖真实 setTimeout。
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+        try {
+          vi.mocked(getDesignGenerationResult).mockRejectedValue(httpError(status))
+          const wrapper = mount(GenerationResults, { global: { plugins: [i18n], stubs } })
+          await flushPromises()
+
+          const errorAlert = wrapper.find('[data-testid="results-load-error"]')
+          expect(errorAlert.exists()).toBe(true)
+          expect(errorAlert.text()).toContain(t('design.results.loadFailedHint'))
+          // 终态错误不再展示无限进度条。
+          expect(wrapper.find('[data-testid="results-progress"]').exists()).toBe(false)
+
+          // 404/403 不进入轮询：推进多个轮询周期也不产生新的任务详情请求。
+          const callsAfterMount = vi.mocked(getTaskDetail).mock.calls.length
+          await vi.advanceTimersByTimeAsync(20000)
+          await flushPromises()
+          expect(vi.mocked(getTaskDetail).mock.calls.length).toBe(callsAfterMount)
+          wrapper.unmount()
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('keeps polling through transient 500 errors but stops after the consecutive failure limit', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        vi.mocked(openTaskEventStream).mockReturnValue({ available: false, close: vi.fn() } as never)
+        vi.mocked(getDesignGenerationResult).mockResolvedValue({
+          status: 'running',
+          project_id: 'p1',
+          outputs: [],
+        } as never)
+        vi.mocked(getTaskDetail).mockRejectedValue(httpError(500))
+        const wrapper = mount(GenerationResults, { global: { plugins: [i18n], stubs } })
+        await flushPromises()
+
+        // 首次 loadResult 内部也会调用一次 getTaskDetail；之后的调用都来自 5s 轮询。
+        const baseline = vi.mocked(getTaskDetail).mock.calls.length
+        await vi.advanceTimersByTimeAsync(5000 * 5)
+        await flushPromises()
+        expect(vi.mocked(getTaskDetail).mock.calls.length - baseline).toBe(5)
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(false)
+
+        // 第 6 次连续失败达到上限：展示错误态并停止轮询。
+        await vi.advanceTimersByTimeAsync(5000)
+        await flushPromises()
+        expect(wrapper.find('[data-testid="results-load-error"]').exists()).toBe(true)
+        const callsAtStop = vi.mocked(getTaskDetail).mock.calls.length
+
+        await vi.advanceTimersByTimeAsync(20000)
+        await flushPromises()
+        expect(vi.mocked(getTaskDetail).mock.calls.length).toBe(callsAtStop)
+        wrapper.unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('Round 4 review improvements', () => {

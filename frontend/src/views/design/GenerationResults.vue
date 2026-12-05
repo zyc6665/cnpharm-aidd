@@ -23,10 +23,11 @@
       type="error"
       show-icon
       :message="t('design.results.loadFailed')"
+      :description="t('design.results.loadFailedHint')"
       data-testid="results-load-error"
     />
 
-    <section v-if="!isTerminal" class="results-progress" data-testid="results-progress">
+    <section v-if="!isTerminal && !loadError" class="results-progress" data-testid="results-progress">
       <a-progress :percent="progressPercent" status="active" />
       <p class="results-progress__text">
         {{ t('design.results.statusLabel') }}：{{ statusText }}
@@ -741,6 +742,7 @@
 <script setup lang="ts">
   import { copyToClipboard } from '@/utils/clipboard'
   import { formatNumber } from '@/domain/common/format'
+  import { isAxiosError } from 'axios'
   import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { message } from 'ant-design-vue'
@@ -898,6 +900,19 @@
 
   let stream: TaskEventStreamHandle | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  /** 轮询连续失败上限：5s 一次，连续 6 次（约 30s）拿不到任务状态就停止追踪并展示错误态。 */
+  const POLL_MAX_CONSECUTIVE_FAILURES = 6
+  let pollFailureCount = 0
+
+  /** 404/403 是终态：任务不存在/被删或当前账号无权访问，重试和轮询都不会恢复。 */
+  function isTerminalHttpError(error: unknown): boolean {
+    if (!isAxiosError(error)) {
+      return false
+    }
+    const status = error.response?.status
+    return status === 403 || status === 404
+  }
 
   const isTerminal = computed(() => (status.value ? isTaskTerminalStatus(status.value) : false))
   // `timeout` 属于 failureStatuses；`rejected` 是「没让跑」的终态，同样不能当作成功展示或允许保存。
@@ -1821,8 +1836,14 @@
       if (result.status === 'success') {
         await Promise.all([loadTable(result), taskResponse ? Promise.resolve() : loadViewerTask()])
       }
-    } catch {
-      // 结果尚未生成时后端可能返回 404，转为追踪任务状态。
+    } catch (error) {
+      // 404/403 是终态（任务被删或无权访问），继续轮询只会留下无限进度条；
+      // 其余按瞬时错误处理，继续追踪任务状态。
+      if (isTerminalHttpError(error)) {
+        loadError.value = true
+        stopTracking()
+        return
+      }
       void loadViewerTask()
       startTracking()
     }
@@ -1882,6 +1903,7 @@
     if (stream || pollTimer) {
       return
     }
+    pollFailureCount = 0
     stream = openTaskEventStream(taskId.value, {
       onSnapshot: applyProgress,
       onStatus: applyProgress,
@@ -1903,6 +1925,7 @@
     pollTimer = setInterval(async () => {
       try {
         const response = await getTaskDetail(taskId.value)
+        pollFailureCount = 0
         taskDetail.value = response.data
         progressPercent.value = Math.max(0, Math.min(100, Math.round(response.data.progress ?? 0)))
         progressMessage.value = response.data.progress_message ?? null
@@ -1911,8 +1934,18 @@
           stopTracking()
           await loadResult()
         }
-      } catch {
-        // 轮询失败时继续等待下一次。
+      } catch (error) {
+        // 任务被删/无权限时立即停止；网络或 5xx 抖动允许重试，但连续失败达到上限后停止追踪。
+        if (isTerminalHttpError(error)) {
+          loadError.value = true
+          stopTracking()
+          return
+        }
+        pollFailureCount += 1
+        if (pollFailureCount >= POLL_MAX_CONSECUTIVE_FAILURES) {
+          loadError.value = true
+          stopTracking()
+        }
       }
     }, 5000)
   }
