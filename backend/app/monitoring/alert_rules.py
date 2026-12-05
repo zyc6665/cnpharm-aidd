@@ -19,6 +19,18 @@ from app.monitoring.alert_manager import AlertManager, AlertSeverity, get_alert_
 
 logger = logging.getLogger(__name__)
 
+# 指标采集周期与「多久读不到算采集失效」。告警检查与指标采集是 beat 上
+# 两个独立任务：只要 run_alert_checks 还在跑，就能用本进程记录的时间戳
+# 判断采集链路是否已经停摆，不需要再读一次指标来「自证」。
+METRIC_COLLECTION_INTERVAL_SECONDS = 60
+METRIC_STALE_COLLECTION_CYCLES = 3
+METRIC_STALE_AFTER_SECONDS = (
+    METRIC_COLLECTION_INTERVAL_SECONDS * METRIC_STALE_COLLECTION_CYCLES
+)
+
+# 采集失效告警用独立命名空间，避免和业务规则状态/去重键互相覆盖。
+METRIC_COLLECTION_ALERT_PREFIX = "metric_collection_stale"
+
 
 class RuleType(str, Enum):
     """规则类型"""
@@ -76,16 +88,31 @@ class AlertRuleEngine:
     负责评估告警规则并触发告警。
     """
 
-    def __init__(self, alert_manager: Optional[AlertManager] = None):
+    def __init__(
+        self,
+        alert_manager: Optional[AlertManager] = None,
+        *,
+        metric_stale_after_seconds: int = METRIC_STALE_AFTER_SECONDS,
+    ):
         """初始化规则引擎
 
         Args:
             alert_manager: 告警管理器
+            metric_stale_after_seconds: 指标多久没有成功读到就判定采集失效
         """
         self.alert_manager = alert_manager
         self.rules: Dict[str, AlertRuleConfig] = {}
         self.states: Dict[str, RuleState] = {}
         self._metric_providers: Dict[str, Callable] = {}
+        self._metric_stale_after_seconds = max(int(metric_stale_after_seconds), 1)
+
+        # 指标采集健康度的进程内记录：最后一次成功读取的时间与值、首次
+        # 观察到该指标的时间，以及本轮采集失效告警是否已发出/始于何时。
+        self._metric_last_success: Dict[str, datetime] = {}
+        self._metric_last_value: Dict[str, float] = {}
+        self._metric_first_seen: Dict[str, datetime] = {}
+        self._collection_failure_alerted: set[str] = set()
+        self._collection_failure_since: Dict[str, datetime] = {}
 
     def register_rule(self, rule: AlertRuleConfig) -> None:
         """注册告警规则
@@ -191,6 +218,11 @@ class AlertRuleEngine:
         if value is None:
             return False, None
 
+        # 只有真正读到值才算「采集成功」。读不到（键过期、缓存/DB 异常）
+        # 不刷新时间戳，由 _check_metric_collection_health 单独判定失效。
+        self._metric_last_success[rule.metric_name] = utcnow()
+        self._metric_last_value[rule.metric_name] = value
+
         if rule.threshold is None:
             return False, value
 
@@ -216,10 +248,12 @@ class AlertRuleEngine:
         is_triggered, value = await self.evaluate_rule(rule)
         state.last_value = value
 
+        # 「读不到」不是「已恢复」。指标键过期/被删时 value 为 None，
+        # 必须原样保留 is_firing / alerted_in_episode，不能走下面的恢复
+        # 分支发出 current_value=None 的假恢复。采集失效由独立的
+        # _check_metric_collection_health 告警，混进业务规则状态会掩盖
+        # 真实的业务告警。
         if value is None:
-            # 无数据（provider 缺失、缓存/数据源不可用）：既不触发，也不能当成
-            # 「已恢复」——否则监控瞎了反而会把正在告警的规则静默降级为健康。
-            # 保持 is_firing 原样，等下一次拿到真实读数再判定。
             return None
 
         if is_triggered:
@@ -359,6 +393,8 @@ class AlertRuleEngine:
             List[Dict]: 触发的告警列表
         """
         alerts = []
+        # 本轮告警检查自身的运行时间戳：与指标采集任务无关，beat 活着就能判。
+        now = utcnow()
         for rule_name in list(self.rules):
             try:
                 alert = await self.check_rule(rule_name)
@@ -368,6 +404,139 @@ class AlertRuleEngine:
                 continue
             if alert:
                 alerts.append(alert)
+        try:
+            alerts.extend(await self._check_metric_collection_health(now))
+        except Exception:
+            # 采集健康检查自身出错也不能吞掉本轮已经产生的业务告警
+            logger.exception("Metric collection health check failed; continuing")
+        return alerts
+
+    async def _check_metric_collection_health(
+        self, now: datetime
+    ) -> List[Dict[str, Any]]:
+        """检查指标采集是否已经停摆，必要时发出独立的采集失效告警。
+
+        只用本轮 ``run_alert_checks`` 的时间戳与进程内记录的最后成功读取
+        时间判断，不重新读指标，因此不依赖采集任务自己还能写入。失效告警
+        不写入任何 ``RuleState``；恢复只能由「失效之后又读到正常值」触发，
+        读不到永远不算恢复。
+        """
+        monitored = sorted({
+            rule.metric_name
+            for rule in self.rules.values()
+            if rule.enabled and rule.metric_name in self._metric_providers
+        })
+        alerts: List[Dict[str, Any]] = []
+
+        for metric_name in monitored:
+            first_seen = self._metric_first_seen.setdefault(metric_name, now)
+            last_success = self._metric_last_success.get(metric_name)
+            reference = last_success or first_seen
+            stale_seconds = max((now - reference).total_seconds(), 0.0)
+
+            if stale_seconds >= self._metric_stale_after_seconds:
+                if metric_name in self._collection_failure_alerted:
+                    continue
+                self._collection_failure_alerted.add(metric_name)
+                self._collection_failure_since[metric_name] = now
+                last_success_at = last_success.isoformat() if last_success else None
+                alert_info = {
+                    "event": "firing",
+                    "rule_name": (
+                        f"{METRIC_COLLECTION_ALERT_PREFIX}:{metric_name}"
+                    ),
+                    "description": (
+                        "Metric collection has stopped producing values"
+                    ),
+                    "severity": AlertSeverity.WARNING.value,
+                    "metric_name": metric_name,
+                    "current_value": None,
+                    "threshold": self._metric_stale_after_seconds,
+                    "last_success_at": last_success_at,
+                    "stale_seconds": round(stale_seconds, 3),
+                    "labels": {"category": "monitoring"},
+                    "annotations": {
+                        "runbook": (
+                            "Check the monitoring queue, beat schedule and "
+                            "metric writer"
+                        ),
+                        "event": "firing",
+                    },
+                }
+                await self._notify_alert_manager(
+                    title=f"Alert: metric collection stale ({metric_name})",
+                    message=(
+                        f"No value for metric {metric_name} for "
+                        f"{stale_seconds:.0f}s "
+                        f"(threshold {self._metric_stale_after_seconds}s)"
+                    ),
+                    severity=AlertSeverity.WARNING,
+                    labels={"category": "monitoring", "metric": metric_name},
+                    annotations={"event": "firing"},
+                    dedupe_key=f"metric-collection:{metric_name}",
+                    cooldown=0,
+                )
+                logger.warning(
+                    "Metric collection stale for %s: no value for %.0fs "
+                    "(threshold %ss)",
+                    metric_name,
+                    stale_seconds,
+                    self._metric_stale_after_seconds,
+                )
+                alerts.append(alert_info)
+                continue
+
+            if metric_name not in self._collection_failure_alerted:
+                continue
+
+            # 只有「失效告警之后确实成功读到过值」才算恢复。仅时间窗口回到
+            # 阈值内、或从未成功读到值的指标都不发恢复。
+            failure_since = self._collection_failure_since.get(metric_name)
+            if (
+                last_success is None
+                or failure_since is None
+                or last_success < failure_since
+            ):
+                continue
+
+            self._collection_failure_alerted.discard(metric_name)
+            self._collection_failure_since.pop(metric_name, None)
+            last_value = self._metric_last_value.get(metric_name)
+            recovery_info = {
+                "event": "recovery",
+                "rule_name": f"{METRIC_COLLECTION_ALERT_PREFIX}:{metric_name}",
+                "description": "Metric collection is producing values again",
+                "severity": AlertSeverity.INFO.value,
+                "metric_name": metric_name,
+                "current_value": last_value,
+                "threshold": self._metric_stale_after_seconds,
+                "last_success_at": last_success.isoformat(),
+                "stale_seconds": 0.0,
+                "labels": {"category": "monitoring"},
+                "annotations": {
+                    "runbook": "No action required",
+                    "event": "recovery",
+                },
+            }
+            await self._notify_alert_manager(
+                title=f"Resolved: metric collection stale ({metric_name})",
+                message=(
+                    f"Metric {metric_name} is readable again "
+                    f"(value={last_value})"
+                ),
+                severity=AlertSeverity.INFO,
+                labels={"category": "monitoring", "metric": metric_name},
+                annotations={"event": "recovery"},
+                dedupe_key=f"metric-collection:{metric_name}:recovery",
+                cooldown=0,
+            )
+            logger.info(
+                "Metric collection recovered for %s: value=%s",
+                metric_name,
+                last_value,
+            )
+            alerts.append(recovery_info)
+
         return alerts
 
     def get_rule_states(self) -> Dict[str, Dict[str, Any]]:

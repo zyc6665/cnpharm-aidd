@@ -361,3 +361,106 @@ async def test_recovery_within_duration_sends_no_empty_recovery(virtual_clock):
     assert state.is_firing is False
     assert state.alerted_in_episode is False
     assert state.trigger_count == 0
+
+
+@pytest.mark.asyncio
+async def test_metric_collection_failure_alerts_after_three_stale_cycles(virtual_clock):
+    """指标连续 3 个采集周期读不到：只产生一条独立的采集失效告警。"""
+    engine = _alert_engine(virtual_clock)
+    virtual_clock["value"] = 0
+    assert await engine.check_all_rules() == []
+
+    virtual_clock["value"] = None
+    events = []
+    for _ in range(4):
+        virtual_clock["advance"](60)
+        events.extend(await engine.check_all_rules())
+
+    collection_alerts = [
+        event
+        for event in events
+        if event["rule_name"].startswith(alert_rules.METRIC_COLLECTION_ALERT_PREFIX)
+    ]
+    assert len(collection_alerts) == 1
+    alert = collection_alerts[0]
+    assert alert["event"] == "firing"
+    assert alert["severity"] == "warning"
+    assert alert["metric_name"] == "test.metric"
+    assert alert["threshold"] == alert_rules.METRIC_STALE_AFTER_SECONDS == 180
+    assert alert["stale_seconds"] >= 180
+    assert alert["last_success_at"] is not None
+    # 采集失效是独立告警，不改变业务规则状态
+    assert engine.states["test-rule"].is_firing is False
+
+
+@pytest.mark.asyncio
+async def test_metric_collection_recovery_requires_readable_value(virtual_clock):
+    """读不到不算恢复；键恢复并读到正常值后才发恢复。"""
+    engine = _alert_engine(virtual_clock)
+    virtual_clock["value"] = 0
+    await engine.check_all_rules()
+
+    virtual_clock["value"] = None
+    for _ in range(3):
+        virtual_clock["advance"](60)
+        await engine.check_all_rules()
+
+    # 已发出采集失效告警但继续读不到：不得出现任何恢复（尤其 None 恢复）
+    virtual_clock["advance"](60)
+    events = await engine.check_all_rules()
+    assert [event for event in events if event["event"] == "recovery"] == []
+
+    # 键恢复写入，读到正常值后才发恢复
+    virtual_clock["value"] = 7
+    virtual_clock["advance"](60)
+    events = await engine.check_all_rules()
+    recoveries = [event for event in events if event["event"] == "recovery"]
+    assert len(recoveries) == 1
+    assert recoveries[0]["metric_name"] == "test.metric"
+    assert recoveries[0]["current_value"] == 7
+    assert recoveries[0]["severity"] == "info"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_metric_does_not_clear_business_firing_state(virtual_clock):
+    """采集失效期间业务规则保持 firing，且不发 current_value=None 的恢复。"""
+    engine = _alert_engine(virtual_clock)
+    await engine.check_rule("test-rule")
+    virtual_clock["advance"](300)
+    firing = await engine.check_rule("test-rule")
+    assert firing["event"] == "firing"
+
+    state = engine.states["test-rule"]
+    assert state.is_firing is True
+    assert state.alerted_in_episode is True
+
+    virtual_clock["value"] = None
+    events = []
+    for _ in range(4):
+        virtual_clock["advance"](60)
+        events.extend(await engine.check_all_rules())
+
+    # 读不到不是回落：不发恢复，更不会有 current_value=None 的恢复
+    assert [event for event in events if event["event"] == "recovery"] == []
+    assert state.is_firing is True
+    assert state.alerted_in_episode is True
+    assert state.trigger_count == 1
+
+    # 采集失效由独立告警表达，而不是清掉业务规则状态
+    collection_alerts = [
+        event
+        for event in events
+        if event["rule_name"].startswith(alert_rules.METRIC_COLLECTION_ALERT_PREFIX)
+    ]
+    assert len(collection_alerts) == 1
+    assert collection_alerts[0]["event"] == "firing"
+
+    # 恢复正常值但业务规则仍在阈值上：业务规则保持 firing，只恢复采集告警
+    virtual_clock["value"] = 101
+    virtual_clock["advance"](60)
+    events = await engine.check_all_rules()
+    recoveries = [event for event in events if event["event"] == "recovery"]
+    assert len(recoveries) == 1
+    assert recoveries[0]["rule_name"] == "metric_collection_stale:test.metric"
+    assert state.is_firing is True
+    assert state.alerted_in_episode is True
