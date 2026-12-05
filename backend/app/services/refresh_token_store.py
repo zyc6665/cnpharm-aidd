@@ -87,6 +87,25 @@ async def revoke_all_for_user(db: AsyncSession, user_id: str) -> int:
     return int(result.rowcount or 0)
 
 
+async def invalidate_all_for_user(db: AsyncSession, user_id: str) -> int:
+    """口令变更时作废该用户全部 refresh 记录（删除而非吊销）。返回删除行数。
+
+    与 ``revoke_all_for_user`` 必须分开：被吊销但 ``replaced_by`` 为空的记录，
+    在 ``rotate_refresh_token`` 里会被判成 ``ROTATE_REUSE``，调用方随即吊销该
+    用户全部 refresh。若改密也走吊销，就会出现「改密 → 重新登录 → 旧设备拿
+    旧令牌刷新 → 新会话被一起踢掉」。删除后旧令牌重放得到 ``ROTATE_INVALID``
+    （普通 401），不会再触发全量吊销。
+
+    删除该用户全部行（含已吊销行）而不是只删未吊销行：已吊销的旧令牌同样是
+    「旧口令时期签发的凭证」，留着它被重放仍会命中复用检测。改密的行级证据由
+    ``AuditAction.PASSWORD_CHANGE`` 审计承担。
+    """
+    result = await db.execute(
+        delete(RefreshToken).where(RefreshToken.user_id == user_id)
+    )
+    return int(result.rowcount or 0)
+
+
 async def rotate_refresh_token(
     db: AsyncSession,
     *,
