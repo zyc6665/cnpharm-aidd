@@ -725,10 +725,11 @@ async def update_project_member(
     project_id: str,
     membership_id: str,
     data: ProjectMemberUpdate,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await require_project_role(
+    project, _membership = await require_project_role(
         db,
         project_id=project_id,
         user=current_user,
@@ -741,9 +742,24 @@ async def update_project_member(
     )
     if membership.role == "owner" and data.role != "owner":
         raise HTTPException(status_code=400, detail="不能修改项目 owner 角色")
+    # 提权/降权是「只读用户变成可写可删」的关键动作，审计行里必须同时留下
+    # 被操作用户名与变更前后角色，事后才看得出谁在什么时候放开了什么权限。
+    role_before = membership.role
+    member_username = membership.user.username if membership.user else None
     membership.role = data.role
     await db.commit()
     await db.refresh(membership)
+    record_domain_action(
+        action=AuditAction.UPDATE,
+        request=request,
+        current_user=current_user,
+        resource_type=ResourceType.PROJECT,
+        resource_id=project_id,
+        resource_name=str(project.name),
+        member_username=member_username,
+        role_before=role_before,
+        role_after=data.role,
+    )
     return success_response(data=_serialize_member(membership), message="项目成员已更新")
 
 
