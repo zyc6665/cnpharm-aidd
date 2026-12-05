@@ -28,7 +28,13 @@ from app.services.project_quotas import check_submission_allowed
 from app.services.rbac import require_project_action
 from app.services.run_input_normalization import normalize_string_mapping
 from app.services.workflow_task_lookup import find_existing_workflow_node_task
-from app.services.run_preparation import PreparedRun, RunContext, RunPreparationInput, prepare_run
+from app.services.run_preparation import (
+    PreparedRun,
+    RunContext,
+    RunPreparationInput,
+    prepare_run,
+    strip_client_workflow_attribution_params,
+)
 from app.services.tool_contracts import (
     build_tool_contract,
     contract_emits_standard_artifacts,
@@ -48,7 +54,12 @@ from app.tasks.attempts import (
     set_execution_attempt_id,
 )
 from app.tasks.commands import TaskCommand
-from app.common.task_context import set_task_project_id, task_project_id
+from app.common.task_context import (
+    WorkflowTaskContext,
+    current_workflow_task_context,
+    set_task_project_id,
+    task_project_id,
+)
 from app.tasks.direct_runner import direct_task_runner as default_direct_task_runner
 from app.tasks.naming import (
     resolve_task_display_name,
@@ -636,7 +647,7 @@ async def _record_quota_rejection(
     """
     try:
         workflow_run_id, workflow_node_id, workflow_node_attempt = _workflow_node_key(
-            command.task_input["params"]
+            current_workflow_task_context()
         )
         task = Task(
             user_id=command.user_id,
@@ -716,24 +727,23 @@ def _snapshot_gpu_required(extra_data: dict[str, object]) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _workflow_node_key(params: dict[str, object]) -> tuple[str | None, str | None, int | None]:
-    """Extract the workflow idempotency key from a prepared task's params.
+def _workflow_node_key(
+    context: WorkflowTaskContext | None,
+) -> tuple[str | None, str | None, int | None]:
+    """Return the workflow idempotency key from server-side context only.
 
-    ``workflow_run_id``/``workflow_node_id`` are written by the workflow
-    schedulers into every node task's params. Non-workflow tasks leave them
-    absent, so the returned key is all ``None`` and the DB unique index does
-    not apply (NULLs are distinct in a unique index).
+    ``workflow_run_id``/``workflow_node_id`` used to be read out of
+    ``TaskInput.params``.  That let any ordinary submission claim a workflow
+    node by putting the keys in its params (Q-08).  Attribution now comes from
+    ``WorkflowTaskContext``, which only the workflow schedulers install around
+    the ``schedule_task_fn`` call; non-workflow callers get all ``None`` and
+    the DB unique index does not apply (NULLs are distinct in a unique index).
     """
-    run_id = params.get("workflow_run_id")
-    node_id = params.get("workflow_node_id")
-    if not run_id or not node_id:
+    if context is None:
         return None, None, None
-    raw_attempt = params.get("workflow_node_attempt", 1)
-    try:
-        attempt = int(raw_attempt)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        attempt = 1
-    return str(run_id), str(node_id), attempt
+    if not context.run_id or not context.node_id:
+        return None, None, None
+    return str(context.run_id), str(context.node_id), max(int(context.attempt or 1), 1)
 
 
 async def create_and_schedule_tool_task(
@@ -801,9 +811,20 @@ async def create_and_schedule_tool_task(
         # 再把原异常抛出去保持 429 契约不变（docs/05 §9 的 42902 / 40303 口径）。
         await _record_quota_rejection(db, exc=exc, command=command, tool=tool)
         raise
+    # 归属只看服务端上下文；普通提交里的同名参数不能决定工作流归属（Q-08）。
+    workflow_context = current_workflow_task_context()
     task_input = command.task_input
+    if workflow_context is None:
+        # 非工作流任务：把客户端伪造的 routing 键从落库 params 里清掉，
+        # 否则调度器的历史数据回退查询可能把这条普通任务误认领进别人的 run。
+        task_input = {
+            **task_input,
+            "params": strip_client_workflow_attribution_params(
+                tool_version, task_input["params"]
+            ),
+        }
     workflow_run_id, workflow_node_id, workflow_node_attempt = _workflow_node_key(
-        task_input["params"]
+        workflow_context
     )
 
     task = Task(
@@ -863,6 +884,16 @@ async def create_and_schedule_tool_task(
             run_id=workflow_run_id,
             node_id=workflow_node_id,
             attempt=workflow_node_attempt or 1,
+            project_id=(
+                workflow_context.project_id
+                if workflow_context is not None
+                else task_project_id(task)
+            ),
+            tool_version_id=(
+                workflow_context.tool_version_id
+                if workflow_context is not None
+                else command.tool_version_id
+            ),
         )
         if existing is None:
             raise

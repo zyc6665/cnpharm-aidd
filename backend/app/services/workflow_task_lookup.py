@@ -6,6 +6,7 @@ from sqlalchemy import Text, cast, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.task_context import task_project_id
 from app.models.tasks import Task, TaskInput, TaskStatus
 
 # 这些状态下的节点任务仍代表一次有效调度；终态 FAILURE/CANCELED/TIMEOUT/REJECTED
@@ -27,12 +28,20 @@ async def find_existing_workflow_node_task(
     run_id: str,
     node_id: str,
     attempt: int = 1,
+    project_id: str | None = None,
+    tool_version_id: str | None = None,
 ) -> Task | None:
     """Return the task already scheduled for one workflow node attempt.
 
     查 ``(workflow_run_id, workflow_node_id, workflow_node_attempt)`` 三列
     （由迁移 20261030_06 落成真列 + 唯一索引），不再扫描「最近 20 条」再解析
     ``TaskInput.params``。
+
+    Q-08：认领必须校验五元组 ``project / run / node / attempt /
+    tool_version``。仅凭三列认领时，一条被历史回退逻辑误标（或并发写坏）的
+    任务会把结果与谱系并进另一个项目 / 另一个工具版本的节点。调用方应传入
+    ``project_id`` 与 ``tool_version_id``；不传时保留旧的宽松语义（仅供
+    legacy 调用方/测试）。
     """
     result = await db.execute(
         select(Task)
@@ -47,11 +56,27 @@ async def find_existing_workflow_node_task(
     )
     found = result.scalar_one_or_none()
     if found is not None:
-        return found
+        return (
+            found
+            if _claim_matches(
+                found,
+                project_id=project_id,
+                tool_version_id=tool_version_id,
+            )
+            else None
+        )
 
     legacy = await _find_legacy_task_by_params(db, run_id=str(run_id), node_id=str(node_id))
     if legacy is None:
         return None
+    if not _claim_matches(
+        legacy,
+        project_id=project_id,
+        tool_version_id=tool_version_id,
+    ):
+        return None
+    # project / tool_version 已经在上面用 ``_claim_matches`` 校验过；认领只补
+    # run/node/attempt 三列，任务行自己的项目与工具版本不会被改写。
     return await _claim_snapshot_columns(
         db,
         legacy,
@@ -59,6 +84,24 @@ async def find_existing_workflow_node_task(
         node_id=str(node_id),
         attempt=int(attempt),
     )
+
+
+def _claim_matches(
+    task: Task,
+    *,
+    project_id: str | None,
+    tool_version_id: str | None,
+) -> bool:
+    """五元组里 run/node/attempt 已在 SQL 过滤，这里补 project / tool_version。"""
+    if project_id is not None:
+        task_project = task_project_id(task)
+        if task_project is None or str(task_project) != str(project_id):
+            return False
+    if tool_version_id is not None:
+        task_version = getattr(task, "tool_version_id", None)
+        if task_version is None or str(task_version) != str(tool_version_id):
+            return False
+    return True
 
 
 # ``TaskInput.params`` 里这两个键的历史写法（都见过 ``workflow_run_id``，兼容驼峰以防早期数据）

@@ -49,6 +49,16 @@ RunSurface = Literal["tool_detail", "standalone_node", "workflow_node", "agent_p
 # Keys the platform (not the user) injects into task params: workflow routing,
 # loop/map state, and legacy executor inputs.  They are not part of any tool's
 # user-facing ``parameters_schema`` and must not trip ``additionalProperties``.
+# Routing/lineage keys that only the server-side workflow context may set.
+# A normal (non-workflow) submission must not persist them (Q-08).
+WORKFLOW_ATTRIBUTION_PARAM_KEYS = frozenset({
+    "workflow_run_id",
+    "workflow_node_id",
+    "workflow_definition_id",
+    "workflow_node_type",
+    "workflow_node_attempt",
+})
+
 _PLATFORM_INJECTED_PARAM_KEYS = frozenset({
     "workflow_run_id",
     "workflow_node_id",
@@ -439,6 +449,33 @@ def _validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> No
     params.clear()
     params.update(platform_params)
     params.update(instance)
+
+
+def strip_client_workflow_attribution_params(
+    tool_version: Any,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Drop client-supplied workflow routing keys from a non-workflow task.
+
+    Workflow attribution must come from the server-side
+    :class:`~app.common.task_context.WorkflowTaskContext`, never from request
+    params.  If a normal submission keeps ``workflow_run_id`` in
+    ``TaskInput.params``, the scheduler's legacy recovery path could later
+    "claim" that task into somebody else's run, so remove the keys before they
+    are persisted.
+
+    A key the tool's own ``parameters_schema`` explicitly declares is real tool
+    input (see ``_platform_parameter_keys``) and is left untouched.
+    """
+    schema = _parameters_schema(tool_version)
+
+    def _should_strip(key: str) -> bool:
+        if key not in WORKFLOW_ATTRIBUTION_PARAM_KEYS:
+            return False
+        # 只有工具契约明确声明了同名参数时，用户值才是真正的工具输入。
+        return schema is None or not _schema_declares_parameter(schema, key)
+
+    return {key: value for key, value in params.items() if not _should_strip(key)}
 
 
 def validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> None:
