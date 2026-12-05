@@ -6,19 +6,23 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import get_cache
 from app.common.time import utcnow
 from app.config import settings
 from app.database.session import async_session_factory
+from app.models.tasks import Task, TaskStatus
 from app.models.users import User
 from app.models.workflows import WorkflowRun
+from app.tasks.resource_lease import release_task_resource_reservation
 from app.tasks.service import create_and_schedule_tool_task
+from app.tasks.state_machine import TaskStateMachine
+from app.services.workflow_run_timeout import workflow_run_timeout_seconds
 from app.services.workflow_runs import sync_workflow_run
 
 
@@ -30,29 +34,146 @@ WORKFLOW_RECONCILE_LOCK_KEY = "workflow:reconcile:lock"
 ScheduleTaskFn = Callable[..., Awaitable[object]]
 
 
-def _expire_timed_out_run(run: WorkflowRun) -> bool:
-    """把超过 ``WORKFLOW_RUN_TIMEOUT_SECONDS`` 的非终结 run 置为 failure。
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """统一成无时区 UTC，避免 aware/naive 混算抛 TypeError（库里是 naive）。"""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _expire_timed_out_run(
+    run: WorkflowRun,
+    *,
+    timeout_seconds: int | None = None,
+    anchor: datetime | None = None,
+) -> bool:
+    """把超过有效超时的非终结 run 置为 failure。
+
+    有效超时由 ``workflow_run_timeout_seconds`` 按画布关键路径推导（Q-07），
+    调用方每轮只算一次并传入；不传时按 run 自身 definition 推导。
+
+    超时锚点不能只看 ``run.created_at``：``prepare_workflow_node_retry`` 重试
+    单个节点时会把 run 重置回 pending，但保留原 ``created_at``（见
+    ``workflow_run_retry.py``）。若仍以创建时间计时，一个「跑了很久后才重试」
+    的 run 会在下一轮巡检被立刻判死。因此调用方传入最近活动时间
+    ``max(run.created_at, 该 run 名下子任务 created_at 的最大值)``——重试会
+    产生新的子任务，锚点自然前移，无需新增列/迁移。
 
     只对 ``reconcile_waiting_workflow_runs`` 选出的非终结 run 调用。返回 True
     表示本次已把该 run 收敛为 failure（调用方据此计入 processed 并跳过同步）。
     """
-    timeout_seconds = int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS)
-    if timeout_seconds <= 0 or run.created_at is None:
+    effective_timeout = (
+        int(timeout_seconds)
+        if timeout_seconds is not None
+        else workflow_run_timeout_seconds(run.definition)
+    )
+    if effective_timeout <= 0:
         return False
-    created_at = run.created_at
-    if created_at.tzinfo is not None:
-        created_at = created_at.astimezone(UTC).replace(tzinfo=None)
+    started_at = _naive_utc(anchor if anchor is not None else run.created_at)
+    if started_at is None:
+        return False
     now = utcnow()
-    if now - created_at < timedelta(seconds=timeout_seconds):
+    if now - started_at < timedelta(seconds=effective_timeout):
         return False
     run.status = "failure"
     run.error_message = (
-        "Workflow run timed out: created_at="
-        f"{created_at.isoformat()} exceeded "
-        f"WORKFLOW_RUN_TIMEOUT_SECONDS={timeout_seconds}"
+        "Workflow run timed out: last activity at "
+        f"{started_at.isoformat()} exceeded "
+        f"effective timeout {effective_timeout}s "
+        f"(WORKFLOW_RUN_TIMEOUT_SECONDS={int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS)})"
     )
     run.finished_at = now
     return True
+
+
+async def _latest_child_task_created_at(
+    db: AsyncSession,
+    *,
+    run_id: str,
+) -> datetime | None:
+    """返回该 run 名下子任务的最新创建时间；没有子任务时返回 None。"""
+    result = await db.execute(
+        select(func.max(Task.created_at)).where(Task.workflow_run_id == run_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _timeout_open_child_tasks(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    timeout_seconds: int,
+) -> int:
+    """把超时 run 下仍开着的子任务（RUNNING / QUEUED）显式置为 TIMEOUT。
+
+    父 run 落 failure 前先做这一步，避免「父 run 已失败、子任务继续烧算力」：
+
+    - RUNNING：worker 已经在算，置 TIMEOUT 并释放租约；
+    - QUEUED：消息还在 broker 里，不处理的话 worker 照样会取走执行。
+      除置 TIMEOUT、释放租约外，还尽力 revoke 对应 broker 消息。
+
+    单个子任务失败只记日志：子任务收敛失败不能反过来阻止父 run 收口。
+    """
+    result = await db.execute(
+        select(Task)
+        .where(
+            Task.workflow_run_id == run_id,
+            Task.status.in_(
+                (TaskStatus.RUNNING.value, TaskStatus.QUEUED.value)
+            ),
+        )
+        .with_for_update()
+    )
+    timed_out = 0
+    for task in result.scalars().all():
+        was_queued = task.status == TaskStatus.QUEUED.value
+        celery_task_id = task.celery_task_id
+        try:
+            TaskStateMachine.mark_timeout(
+                task,
+                error_message=(
+                    f"Workflow run timed out after {timeout_seconds}s"
+                ),
+                progress_message="工作流超时",
+            )
+        except Exception:  # noqa: BLE001 - 状态已被并发改写时跳过该行
+            logger.exception(
+                "Failed to mark child task %s of timed-out workflow run %s as TIMEOUT",
+                task.id,
+                run_id,
+            )
+            continue
+        # 排队中的消息必须在 broker 侧撤销，否则 worker 仍会取走这条消息、
+        # 白白占用一个并发槽（worker 侧可见任务已 TIMEOUT 后自行退出，
+        # 但消息消费与算力调度已经发生）。尽力而为，失败不影响收口。
+        if was_queued and celery_task_id:
+            try:
+                from app.tasks.queue_manager import TaskQueueManager
+
+                TaskQueueManager.revoke_task(celery_task_id, terminate=False)
+            except Exception:  # noqa: BLE001 - broker 不可用时交给 stale 回收
+                logger.exception(
+                    "Failed to revoke queued child task %s message for timed-out "
+                    "workflow run %s",
+                    task.id,
+                    run_id,
+                )
+        # 与排队超时巡检一致：只有状态机接受超时后才归还租约，避免把已被
+        # worker 接管的任务配额提前释放。
+        try:
+            await release_task_resource_reservation(
+                task,
+                reason="workflow_run_timeout",
+            )
+        except Exception:  # noqa: BLE001 - 租约归还失败交给 stale 回收
+            logger.exception(
+                "Failed to release resource reservation for timed-out child task %s",
+                task.id,
+            )
+        timed_out += 1
+    return timed_out
 
 
 async def reconcile_waiting_workflow_runs(
@@ -88,9 +209,39 @@ async def reconcile_waiting_workflow_runs(
         owner_id = str(run.owner_id)
         processed_run_ids.add(run_id)
 
-        if _expire_timed_out_run(run):
+        effective_timeout = workflow_run_timeout_seconds(run.definition)
+        # 锚点 = max(run.created_at, 子任务最新 created_at)。节点级重试会把
+        # run 重置为 pending 却保留 created_at，只按 run 创建时间计时会让重试
+        # 后的 run 立刻被判超时；重试新建的子任务会自然把锚点前移。
+        latest_child_created_at = await _latest_child_task_created_at(
+            db, run_id=run_id
+        )
+        anchor = max(
+            (
+                value
+                for value in (
+                    _naive_utc(run.created_at),
+                    _naive_utc(latest_child_created_at),
+                )
+                if value
+            ),
+            default=None,
+        )
+        if _expire_timed_out_run(
+            run, timeout_seconds=effective_timeout, anchor=anchor
+        ):
+            # 先收口子任务再落父 run：父 run 一旦 terminal，巡检就不再回来
+            # 处理这条 run，留下的 RUNNING/QUEUED 子任务会继续烧算力。
+            timed_out_tasks = await _timeout_open_child_tasks(
+                db,
+                run_id=run_id,
+                timeout_seconds=effective_timeout,
+            )
             logger.warning(
-                "Mark workflow run %s as failure: %s", run_id, run.error_message
+                "Mark workflow run %s as failure: %s (timed out %d child task(s))",
+                run_id,
+                run.error_message,
+                timed_out_tasks,
             )
             await db.commit()
             processed += 1

@@ -1,0 +1,143 @@
+"""Derive a workflow run's effective timeout from its canvas.
+
+Q-07：单个 run 的预算不能再用一个固定的 12 小时，否则 72 小时的 MD 节点会在
+第 13 小时被父 run 判失败，而子任务仍按自己的契约继续烧算力。
+
+预算口径：
+
+    effective = max(
+        WORKFLOW_RUN_TIMEOUT_SECONDS,                 # 兜底下限（默认 12h）
+        ceil(关键路径秒数 × WORKFLOW_RUN_TIMEOUT_BUFFER_RATIO),
+    )
+
+关键路径是**串行链上工具时限之和**；并行分支（例如 MD 与自由能都从同一个
+上游节点出发）取 max 而不是 sum，因为它们可以同时跑。工具时限的唯一真源是
+``platform_tool_seeding.TOOL_TIMEOUT_MINUTES``，本模块只读不写。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from app.config import settings
+from app.services.platform_tool_seeding import timeout_minutes_for
+from app.services.workflow_validation import (
+    is_tool_node,
+    node_id,
+    workflow_dependency_map,
+    workflow_edges,
+    workflow_nodes,
+)
+
+
+DEFAULT_BUFFER_RATIO = 1.2
+
+
+def _node_budget_seconds(node: dict[str, Any]) -> float:
+    """单个节点的预算秒数；非工具节点（input/condition/map/loop）不占时限。"""
+    if not is_tool_node(node):
+        return 0.0
+    slug = str(node.get("tool_slug") or "").strip()
+    if not slug:
+        return 0.0
+    return float(timeout_minutes_for(slug)) * 60.0
+
+
+def _dependency_ids(
+    definition: dict[str, Any],
+    *,
+    indexed_node_ids: set[str],
+) -> dict[str, set[str]]:
+    """返回节点依赖图，**包含 condition 的分支边**。
+
+    ``workflow_dependency_map`` 出于调度需要刻意忽略 condition 的 true/false
+    分支边（运行时只会走其中一条）；但做超时推导时两条分支都可能被执行，
+    必须都算进关键路径，故这里把原始 edges 再并进来。
+    """
+    dependencies: dict[str, set[str]] = {current: set() for current in indexed_node_ids}
+    try:
+        for target, sources in workflow_dependency_map(definition).items():
+            if target in dependencies:
+                dependencies[target].update(sources)
+    except Exception:  # noqa: BLE001 - 历史/手工数据可能不完整，退回纯 edges
+        pass
+
+    for edge in workflow_edges(definition):
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        if source in indexed_node_ids and target in indexed_node_ids:
+            dependencies[target].add(source)
+    return dependencies
+
+
+def _critical_path_seconds(
+    dependencies: dict[str, set[str]],
+    weights: dict[str, float],
+) -> float:
+    """DAG 上带节点权重的关键路径（最长路径）秒数。
+
+    并行分支天然取 max：一个节点的起始时间取所有前驱的最晚完成时间。
+    若图存在环（正常创建流程会拒绝），返回 0 让调用方退回兜底下限。
+    """
+    dependents: dict[str, list[str]] = {current: [] for current in dependencies}
+    indegree: dict[str, int] = {}
+    for target, sources in dependencies.items():
+        indegree[target] = len(sources)
+        for source in sources:
+            dependents.setdefault(source, []).append(target)
+
+    ready = [current for current, degree in indegree.items() if degree == 0]
+    finish: dict[str, float] = {current: 0.0 for current in dependencies}
+    critical = 0.0
+    visited = 0
+
+    while ready:
+        current = ready.pop()
+        visited += 1
+        finish[current] += weights.get(current, 0.0)
+        critical = max(critical, finish[current])
+        for target in dependents.get(current, []):
+            finish[target] = max(finish[target], finish[current])
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                ready.append(target)
+
+    if visited != len(dependencies):
+        return 0.0
+    return critical
+
+
+def workflow_run_timeout_seconds(definition: dict[str, Any] | None) -> int:
+    """返回一个工作流 run 的有效超时（秒）。
+
+    对空/非法/成环的 definition 一律退回 ``WORKFLOW_RUN_TIMEOUT_SECONDS``，
+    保证巡检不会因为历史脏数据而不收口。
+    """
+    floor = max(int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS), 0)
+    ratio = float(settings.WORKFLOW_RUN_TIMEOUT_BUFFER_RATIO)
+    if not math.isfinite(ratio) or ratio < 1.0:
+        ratio = DEFAULT_BUFFER_RATIO
+
+    if not isinstance(definition, dict):
+        return floor
+    try:
+        nodes = workflow_nodes(definition)
+    except Exception:  # noqa: BLE001 - 历史数据可能缺少 nodes
+        return floor
+
+    indexed: dict[str, dict[str, Any]] = {}
+    for node in nodes:
+        current = node_id(node)
+        if current:
+            indexed[current] = node
+
+    dependencies = _dependency_ids(definition, indexed_node_ids=set(indexed))
+    weights = {current: _node_budget_seconds(node) for current, node in indexed.items()}
+    critical_seconds = _critical_path_seconds(dependencies, weights)
+    if critical_seconds <= 0:
+        return floor
+    return max(floor, int(math.ceil(critical_seconds * ratio)))
+
+
+__all__ = ["workflow_run_timeout_seconds"]
