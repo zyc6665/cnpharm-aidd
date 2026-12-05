@@ -638,9 +638,10 @@ async def _delete_statistics_row(db: AsyncSession, file: FileModel) -> None:
 
     ``File.statistics`` 关系没有 ``cascade``，而 ``FileStatistics.file_id`` 既是
     主键又是外键；直接 ``db.delete(file)`` 会让 SQLAlchemy 尝试把子行外键置
-    NULL，主键不允许为空而抛 AssertionError。这里显式删掉子行并立即 flush，
-    再卸载父对象上可能已加载的 ``statistics`` 关系——父行删除时会重新查询，
-    已无子行可置空。
+    NULL，主键不允许为空而抛 AssertionError。这里显式删掉子行并 flush（让子行
+    删除先落到数据库，便于调试时看清执行顺序），再卸载父对象上可能已加载的
+    ``statistics`` 关系——反向验证表明 ``expire`` 必不可少：父行删除时会重新
+    查询关系，只有卸载后才会发现已无子行可置空。
     （根治的 cascade 改动在 models/，属红区 Q-01b。）
     """
     statistics = await db.get(FileStatistics, file.id)
@@ -725,16 +726,19 @@ async def batch_delete_files(
     deleted_count = 0
     failed_ids: List[str] = []
 
+    # 上限按请求体原始条数判断：先去重再校验会让「501 个相同 ID」去重成 1 条
+    # 绕过限制。超长 SQL / 过多绑定参数的风险来自请求规模，不是去重后的规模。
+    if len(file_ids) > MAX_BATCH_DELETE_FILES:
+        raise ValidationException(
+            f"一次最多删除 {MAX_BATCH_DELETE_FILES} 个文件",
+            detail={"max_batch_size": MAX_BATCH_DELETE_FILES},
+        )
+
     unique_ids = list(dict.fromkeys(file_ids))
     if not unique_ids:
         return success_response(
             data={"deleted_count": 0, "failed_ids": []},
             message="成功删除 0 个文件",
-        )
-    if len(unique_ids) > MAX_BATCH_DELETE_FILES:
-        raise ValidationException(
-            f"一次最多删除 {MAX_BATCH_DELETE_FILES} 个文件",
-            detail={"max_batch_size": MAX_BATCH_DELETE_FILES},
         )
 
     result = await db.execute(

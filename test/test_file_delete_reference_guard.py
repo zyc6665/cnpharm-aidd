@@ -466,3 +466,20 @@ async def test_batch_delete_rejects_more_than_limit(
 
     assert response.status_code == 422
     assert str(MAX_BATCH_DELETE_FILES) in response.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_rejects_duplicate_ids_over_limit(
+    api_client: httpx.AsyncClient,
+) -> None:
+    """上限按请求体原始条数判断，重复 ID 不能去重后绕过。"""
+    from app.api.v1.files import MAX_BATCH_DELETE_FILES
+
+    response = await api_client.post(
+        "/api/v1/files/batch-delete",
+        headers={"Authorization": "Bearer owner-token"},
+        json=[f"file-{MAX_BATCH_DELETE_FILES}"] * (MAX_BATCH_DELETE_FILES + 1),
+    )
+
+    assert response.status_code == 422
+    assert str(MAX_BATCH_DELETE_FILES) in response.json()["message"]
