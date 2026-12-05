@@ -147,16 +147,16 @@
                   <div class="tool-stats">
                     <span class="tool-stat">
                       <PlayCircleOutlined />
-                      {{ formatNumber(tool.statistics?.usage_count) }}
+                      {{ formatToolStatCount(tool.statistics?.usage_count) }}
                     </span>
                     <span class="tool-stat">
                       <EyeOutlined />
-                      {{ formatNumber(tool.statistics?.view_count) }}
+                      {{ formatToolStatCount(tool.statistics?.view_count) }}
                     </span>
                     <span class="tool-stat">
                       <HeartFilled v-if="tool.is_favorited" class="favorited" />
                       <HeartOutlined v-else />
-                      {{ formatNumber(tool.statistics?.favorite_count) }}
+                      {{ formatToolStatCount(tool.statistics?.favorite_count) }}
                     </span>
                   </div>
                   <a-button
@@ -216,11 +216,10 @@
 import LoadingBar from '@/components/common/LoadingBar.vue'
   import {
     buildToolListParams,
-    formatToolCount,
+    formatToolStatCount,
     getToolSortLabelKey,
     getToolViewLabelKey
   } from '@/domain/tools'
-  import { EMPTY_DISPLAY } from '@/domain/common/format'
   import { modelFamilyLabelKey } from '@/domain/tools/model-families'
   import { resolveToolWorkspace } from '@/domain/design/toolWorkspaces'
   import {
@@ -268,10 +267,6 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const hasActiveFilters = computed(() => Boolean(
     searchKeyword.value.trim() || selectedCategory.value || selectedTag.value
   ))
-
-  // 后端只在 statistics 里下发计数；无统计数据时按空值显示 `-`，不能谎报 0。
-  const formatNumber = (value?: number | null) =>
-    value == null ? EMPTY_DISPLAY : formatToolCount(value)
 
   const fetchData = async () => {
     await toolsStore.fetchTools(
