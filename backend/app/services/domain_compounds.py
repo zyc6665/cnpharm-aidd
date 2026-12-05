@@ -308,31 +308,39 @@ async def ensure_fingerprint(db: AsyncSession, compound: Compound) -> MoleculeFi
 
     指纹是缓存而不是真值，所以 ``computed_at`` 只是诊断信息；重算不会让历史结果
     失效（相似性查询每次都是现算 Tanimoto）。
+
+    写入用 SAVEPOINT 圈住：并发首次导入同一分子时 ``flush`` 可能撞唯一键，
+    只回滚这一小段即可，绝不能 ``db.rollback()`` 把外层请求已经写好的分子、
+    版本行一起回滚掉（旧实现的整批丢失就是这么来的）。
     """
-    existing = await db.get(MoleculeFingerprint, compound.id)
-    if existing is not None and existing.fp_ecfp4:
-        return existing
-    payload = fingerprints_of(compound.canonical_smiles)
-    if existing is None:
-        existing = MoleculeFingerprint(
-            compound_id=compound.id,
-            fp_ecfp4=payload.fp_ecfp4,
-            fp_maccs=payload.fp_maccs,
-            fp_ecfp4_bits=payload.fp_ecfp4_bits,
-            rdkit_version=payload.rdkit_version,
-            computed_at=utcnow(),
-        )
-        db.add(existing)
-    else:
-        existing.fp_ecfp4 = payload.fp_ecfp4
-        existing.fp_maccs = payload.fp_maccs
-        existing.fp_ecfp4_bits = payload.fp_ecfp4_bits
-        existing.rdkit_version = payload.rdkit_version
-        existing.computed_at = utcnow()
     try:
-        await db.flush()
+        async with db.begin_nested():
+            existing = await db.get(MoleculeFingerprint, compound.id)
+            if existing is not None and existing.fp_ecfp4:
+                return existing
+            payload = fingerprints_of(compound.canonical_smiles)
+            if existing is None:
+                existing = MoleculeFingerprint(
+                    compound_id=compound.id,
+                    fp_ecfp4=payload.fp_ecfp4,
+                    fp_maccs=payload.fp_maccs,
+                    fp_ecfp4_bits=payload.fp_ecfp4_bits,
+                    rdkit_version=payload.rdkit_version,
+                    computed_at=utcnow(),
+                )
+                db.add(existing)
+            else:
+                existing.fp_ecfp4 = payload.fp_ecfp4
+                existing.fp_maccs = payload.fp_maccs
+                existing.fp_ecfp4_bits = payload.fp_ecfp4_bits
+                existing.rdkit_version = payload.rdkit_version
+                existing.computed_at = utcnow()
+            await db.flush()
     except IntegrityError:  # pragma: no cover - 并发首次导入同一分子的兜底
-        await db.rollback()
+        # 并发对手已经写入：直接复用它的指纹；仍然查不到才是真的冲突。
+        existing = await db.get(MoleculeFingerprint, compound.id)
+        if existing is not None and existing.fp_ecfp4:
+            return existing
         raise ConflictException("分子指纹并发写入冲突，请重试")
     return existing
 
@@ -527,16 +535,23 @@ async def import_compounds(
                 break
             continue
         try:
-            compound, created = await upsert_compound(
-                db,
-                smiles=row.smiles,
-                name=row.name,
-                user=user,
-                refresh_descriptors=dedupe_strategy == "INCHIKEY_UPDATE",
-            )
-        except ValidationException as exc:
+            # 每条分子一个 SAVEPOINT：第 N 条写库失败只回滚它自己，前面已经写入
+            # 的分子仍留在外层事务里，最终随请求统一 commit；返回体给出结构化
+            # 失败数，而不是让整批导入 500/409。
+            async with db.begin_nested():
+                compound, created = await upsert_compound(
+                    db,
+                    smiles=row.smiles,
+                    name=row.name,
+                    user=user,
+                    refresh_descriptors=dedupe_strategy == "INCHIKEY_UPDATE",
+                )
+        except (ValidationException, ConflictException, IntegrityError) as exc:
             outcome.failed += 1
-            outcome.add_error(row.row_number, str(exc))
+            outcome.add_error(
+                row.row_number,
+                "数据库写入冲突" if isinstance(exc, IntegrityError) else str(exc),
+            )
             if on_error == "ABORT":
                 break
             continue
@@ -704,8 +719,9 @@ async def update_candidate_set(
     description: str | None = None,
 ) -> CandidateSet:
     """Optimistic-lock update of a candidate set (docs/04 §5.6, 40903)."""
-    # 先取出主键：冲突分支里要 rollback，rollback 会让 ORM 实例过期，之后再读
-    # 属性会触发隐式 IO 并抛 MissingGreenlet。
+    # 冲突分支要读到对手刚提交的 version。用 ``expire`` 让身份映射里的旧实例
+    # 重新取数，而不是 ``db.rollback()``——后者会把外层事务里已写的其它变更
+    # （任务产物、候选集项等）一起回滚掉。
     set_id = str(candidate_set.id)
     values: dict[str, Any] = {"version": expected_version + 1, "updated_at": utcnow()}
     if name is not None:
@@ -719,7 +735,7 @@ async def update_candidate_set(
         .values(**values)
     )
     if result.rowcount == 0:
-        await db.rollback()
+        db.expire(candidate_set)
         current = await load_candidate_set(db, set_id)
         raise ConflictException(
             "候选集已被其他人修改，请刷新后重试",
