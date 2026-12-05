@@ -99,6 +99,126 @@ async def test_rule_engine_skips_none_metric_without_marking_healthy():
     assert state.is_firing is False
 
 
+# ---------------------------------------------------------------------------
+# Q-22：磁盘检查失败不得折算成「用了 0%」，挂载点可配置
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_disk_usage_failure_returns_none_and_does_not_mark_recovered(monkeypatch):
+    """``shutil.disk_usage`` 抛异常 → provider 返回 None，正在告警的规则不恢复。"""
+
+    def failing_disk_usage(path):
+        raise OSError(f"cannot stat {path}")
+
+    monkeypatch.setattr("shutil.disk_usage", failing_disk_usage)
+
+    assert await alert_rules.check_disk_usage() is None
+
+    from datetime import timedelta
+
+    from app.common.time import utcnow
+
+    engine = alert_rules.AlertRuleEngine()
+    rule = next(
+        item
+        for item in alert_rules.create_default_rules()
+        if item.name == "disk_usage_high"
+    )
+    engine.register_rule(rule)
+    engine.register_metric_provider(
+        "disk_usage_percent", alert_rules.check_disk_usage
+    )
+
+    state = engine.states[rule.name]
+    # 磁盘此前已经处于告警中：取不到读数时不能被静默标记为已恢复。
+    state.is_firing = True
+    state.firing_since = utcnow() - timedelta(seconds=rule.duration + 60)
+
+    assert await engine.check_rule(rule.name) is None
+    assert state.is_firing is True
+    assert state.trigger_count == 0
+
+
+@pytest.mark.asyncio
+async def test_disk_usage_is_none_when_total_is_zero(monkeypatch):
+    """总容量为 0 无法计算使用率，按「无数据」返回 None。"""
+
+    monkeypatch.setattr("shutil.disk_usage", lambda path: (0, 0, 0))
+
+    assert await alert_rules.check_disk_usage() is None
+
+
+@pytest.mark.asyncio
+async def test_disk_usage_85_percent_triggers_80_threshold_rule():
+    """85% 读数在默认 80% 阈值规则上触发告警（Q-22 验收 2）。"""
+
+    from datetime import timedelta
+
+    from app.common.time import utcnow
+
+    engine = alert_rules.AlertRuleEngine()
+    rule = next(
+        item
+        for item in alert_rules.create_default_rules()
+        if item.name == "disk_usage_high"
+    )
+    engine.register_rule(rule)
+
+    async def high_disk_usage():
+        return 85.0
+
+    engine.register_metric_provider("disk_usage_percent", high_disk_usage)
+
+    state = engine.states[rule.name]
+    # 第一次评估只进入 firing（duration=300 秒尚未满足）。
+    assert await engine.check_rule(rule.name) is None
+    assert state.is_firing is True
+
+    # 模拟「连续 85% 已超过持续时间」。
+    state.firing_since = utcnow() - timedelta(seconds=rule.duration + 1)
+    alert = await engine.check_rule(rule.name)
+
+    assert alert is not None
+    assert alert["rule_name"] == "disk_usage_high"
+    assert alert["current_value"] == 85.0
+    assert alert["threshold"] == 80.0
+
+
+@pytest.mark.asyncio
+async def test_disk_usage_uses_configured_mount_point(monkeypatch, tmp_path):
+    """挂载点可由 ``DISK_USAGE_CHECK_PATH`` 覆盖（Q-22 验收 3）。"""
+
+    observed: dict[str, str] = {}
+
+    def fake_disk_usage(path):
+        observed["path"] = path
+        return (200, 170, 30)
+
+    monkeypatch.setattr("shutil.disk_usage", fake_disk_usage)
+    monkeypatch.setenv("DISK_USAGE_CHECK_PATH", str(tmp_path))
+
+    assert await alert_rules.check_disk_usage() == pytest.approx(85.0)
+    assert observed["path"] == str(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_disk_usage_defaults_to_root(monkeypatch):
+    """未配置时仍检查 ``/``，不改变既有部署行为（Q-22 验收 3）。"""
+
+    observed: dict[str, str] = {}
+
+    def fake_disk_usage(path):
+        observed["path"] = path
+        return (100, 42, 58)
+
+    monkeypatch.setattr("shutil.disk_usage", fake_disk_usage)
+    monkeypatch.delenv("DISK_USAGE_CHECK_PATH", raising=False)
+
+    assert await alert_rules.check_disk_usage() == pytest.approx(42.0)
+    assert observed["path"] == "/"
+
+
 @pytest.mark.asyncio
 async def test_task_failure_rate_counts_timeout_as_failed(monkeypatch):
     """失败率必须把 TIMEOUT 计入失败：超时率升高同样意味着任务没跑成。"""
