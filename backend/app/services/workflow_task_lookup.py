@@ -66,23 +66,26 @@ async def find_existing_workflow_node_task(
             else None
         )
 
-    legacy = await _find_legacy_task_by_params(db, run_id=str(run_id), node_id=str(node_id))
-    if legacy is None:
-        return None
-    if not _claim_matches(
-        legacy,
+    legacy = await _find_legacy_task_by_params(
+        db,
+        run_id=str(run_id),
+        node_id=str(node_id),
+        attempt=int(attempt),
         project_id=project_id,
         tool_version_id=tool_version_id,
-    ):
+    )
+    if legacy is None:
         return None
-    # project / tool_version 已经在上面用 ``_claim_matches`` 校验过；认领只补
-    # run/node/attempt 三列，任务行自己的项目与工具版本不会被改写。
+    # 五元组已在回退查询里逐项校验；认领只补 run/node/attempt 三列，
+    # 任务行自己的项目与工具版本不会被改写。
     return await _claim_snapshot_columns(
         db,
         legacy,
         run_id=str(run_id),
         node_id=str(node_id),
         attempt=int(attempt),
+        project_id=project_id,
+        tool_version_id=tool_version_id,
     )
 
 
@@ -104,8 +107,23 @@ def _claim_matches(
     return True
 
 
-# ``TaskInput.params`` 里这两个键的历史写法（都见过 ``workflow_run_id``，兼容驼峰以防早期数据）
-_SNAPSHOT_PARAM_KEYS = ("workflow_run_id", "workflowRunId")
+# 历史任务只能按服务端上下文写入的**规范键名**认领。旧驼峰拼写（
+# ``workflowRunId`` 等）不再接受：它们无法区分服务端注入与客户端伪造，
+# 而 Q-08 之后普通提交的规范键已在落库前剥除。
+_LEGACY_RUN_PARAM_KEY = "workflow_run_id"
+_LEGACY_NODE_PARAM_KEY = "workflow_node_id"
+_LEGACY_ATTEMPT_PARAM_KEY = "workflow_node_attempt"
+
+
+def _legacy_attempt(params: dict[str, object]) -> int | None:
+    """读取历史 params 里的 attempt；缺失按 1，非法值视为不可认领。"""
+    raw = params.get(_LEGACY_ATTEMPT_PARAM_KEY)
+    if raw in (None, ""):
+        return 1
+    try:
+        return max(int(raw), 1)
+    except (TypeError, ValueError):
+        return None
 
 
 async def _find_legacy_task_by_params(
@@ -113,6 +131,9 @@ async def _find_legacy_task_by_params(
     *,
     run_id: str,
     node_id: str,
+    attempt: int,
+    project_id: str | None,
+    tool_version_id: str | None,
 ) -> Task | None:
     """回退按 ``TaskInput.params`` 找回没有快照列的历史任务。
 
@@ -120,6 +141,11 @@ async def _find_legacy_task_by_params(
     同组若有多条非终态重复行，落选者三列留 NULL。没有这条回退，它们就再也查不到——
     调度器会另建一条新任务，而那条旧任务继续跑，重复占算力、重复写产物。这里查到即
     顺手认领（写回三列），下一个调度周期起就走精确三列查询。
+
+    Q-08b：回退查询必须与精确查询一样按五元组过滤。此前只看 run/node 就把
+    请求里的 attempt 写回，attempt=1 的历史行会被 attempt=2 的查询认领，
+    幂等键形同虚设；project/tool_version 也必须在这里逐候选校验，否则第一
+    个 params 匹配但项目不符的候选会遮住后面真正匹配的行。
     """
     result = await db.execute(
         select(Task)
@@ -136,10 +162,19 @@ async def _find_legacy_task_by_params(
         params = row.scalar_one_or_none()
         if not isinstance(params, dict):
             continue
-        legacy_run = next((params.get(key) for key in _SNAPSHOT_PARAM_KEYS if params.get(key)), None)
-        legacy_node = next((params.get(key) for key in ("workflow_node_id", "workflowNodeId") if params.get(key)), None)
-        if str(legacy_run or "") == run_id and str(legacy_node or "") == node_id:
-            return task
+        if str(params.get(_LEGACY_RUN_PARAM_KEY) or "") != run_id:
+            continue
+        if str(params.get(_LEGACY_NODE_PARAM_KEY) or "") != node_id:
+            continue
+        if _legacy_attempt(params) != attempt:
+            continue
+        if not _claim_matches(
+            task,
+            project_id=project_id,
+            tool_version_id=tool_version_id,
+        ):
+            continue
+        return task
     return None
 
 
@@ -150,11 +185,14 @@ async def _claim_snapshot_columns(
     run_id: str,
     node_id: str,
     attempt: int,
-) -> Task:
+    project_id: str | None,
+    tool_version_id: str | None,
+) -> Task | None:
     """给回退查到的历史行补写三列；并发下只允许一个写入者成功。
 
     用 ``WHERE workflow_run_id IS NULL`` 保证「谁先认领谁生效」，撞唯一索引说明别人
-    已经认领了另一行，此时重新精确查一次即可，不要把 ``IntegrityError`` 抛给调度器。
+    已经认领了另一行，此时重新精确查一次；Q-08b 要求这次回查重新应用五元组，
+    不能因为「刚插入失败」就跳过 project/tool_version 校验。
     """
     try:
         async with db.begin_nested():
@@ -168,9 +206,19 @@ async def _claim_snapshot_columns(
                 )
             )
     except IntegrityError:
-        claimed = await _find_by_snapshot(db, run_id=run_id, node_id=node_id, attempt=attempt)
-        if claimed is not None:
+        claimed = await _find_by_snapshot(
+            db,
+            run_id=run_id,
+            node_id=node_id,
+            attempt=attempt,
+        )
+        if claimed is not None and _claim_matches(
+            claimed,
+            project_id=project_id,
+            tool_version_id=tool_version_id,
+        ):
             return claimed
+        return None
     refreshed = await db.get(Task, task.id, populate_existing=True)
     return refreshed or task
 

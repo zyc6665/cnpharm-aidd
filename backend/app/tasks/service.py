@@ -618,6 +618,7 @@ async def _record_quota_rejection(
     exc: QuotaExceededException,
     command: TaskCommand,
     tool: Tool,
+    task_input: dict[str, object],
 ) -> None:
     """把一次被配额拦下的提交落成 ``REJECTED`` 终态行（docs/03 §3.4）。
 
@@ -670,7 +671,6 @@ async def _record_quota_rejection(
             created_at=task.created_at,
             task_id=task.id,
         )
-        task_input = command.task_input
         db.add(
             TaskInput(
                 task_id=task.id,
@@ -799,6 +799,18 @@ async def create_and_schedule_tool_task(
         requested_input_bindings=task_data.input_bindings,
         extra_data=extra_data,
     )
+    # 归属只看服务端上下文；普通提交里的同名参数不能决定工作流归属（Q-08）。
+    # Q-08b：剥除必须在配额校验前算一次，拒绝行与正常行共用同一份 params，
+    # 否则 429 落库的 REJECTED 行会保留客户端伪造的 workflow_* 键。
+    workflow_context = current_workflow_task_context()
+    task_input = command.task_input
+    if workflow_context is None:
+        # 非工作流任务：把客户端伪造的 routing 键从落库 params 里清掉，
+        # 否则调度器的历史数据回退查询可能把这条普通任务误认领进别人的 run。
+        task_input = {
+            **task_input,
+            "params": strip_client_workflow_attribution_params(task_input["params"]),
+        }
     try:
         await _enforce_project_quota(
             db,
@@ -809,20 +821,14 @@ async def create_and_schedule_tool_task(
     except QuotaExceededException as exc:
         # 配额被拒 → 先落一条 REJECTED 终态行（docs/03 §3.4 ``CREATED --> REJECTED``），
         # 再把原异常抛出去保持 429 契约不变（docs/05 §9 的 42902 / 40303 口径）。
-        await _record_quota_rejection(db, exc=exc, command=command, tool=tool)
+        await _record_quota_rejection(
+            db,
+            exc=exc,
+            command=command,
+            tool=tool,
+            task_input=task_input,
+        )
         raise
-    # 归属只看服务端上下文；普通提交里的同名参数不能决定工作流归属（Q-08）。
-    workflow_context = current_workflow_task_context()
-    task_input = command.task_input
-    if workflow_context is None:
-        # 非工作流任务：把客户端伪造的 routing 键从落库 params 里清掉，
-        # 否则调度器的历史数据回退查询可能把这条普通任务误认领进别人的 run。
-        task_input = {
-            **task_input,
-            "params": strip_client_workflow_attribution_params(
-                tool_version, task_input["params"]
-            ),
-        }
     workflow_run_id, workflow_node_id, workflow_node_attempt = _workflow_node_key(
         workflow_context
     )

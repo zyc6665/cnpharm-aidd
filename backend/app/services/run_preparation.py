@@ -452,10 +452,9 @@ def _validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> No
 
 
 def strip_client_workflow_attribution_params(
-    tool_version: Any,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    """Drop client-supplied workflow routing keys from a non-workflow task.
+    """Drop server-only workflow routing keys from a non-workflow task.
 
     Workflow attribution must come from the server-side
     :class:`~app.common.task_context.WorkflowTaskContext`, never from request
@@ -464,18 +463,15 @@ def strip_client_workflow_attribution_params(
     "claim" that task into somebody else's run, so remove the keys before they
     are persisted.
 
-    A key the tool's own ``parameters_schema`` explicitly declares is real tool
-    input (see ``_platform_parameter_keys``) and is left untouched.
+    Q-08b：不再豁免工具 schema 声明的同名字段。历史认领侧只接受服务端上下
+    文写入的规范键名，若这里因为 schema 碰撞而放过同名值，客户端仍能伪造
+    一条可被认领的 params。规范键名属于保留命名空间，工具契约不能占用。
     """
-    schema = _parameters_schema(tool_version)
-
-    def _should_strip(key: str) -> bool:
-        if key not in WORKFLOW_ATTRIBUTION_PARAM_KEYS:
-            return False
-        # 只有工具契约明确声明了同名参数时，用户值才是真正的工具输入。
-        return schema is None or not _schema_declares_parameter(schema, key)
-
-    return {key: value for key, value in params.items() if not _should_strip(key)}
+    return {
+        key: value
+        for key, value in params.items()
+        if key not in WORKFLOW_ATTRIBUTION_PARAM_KEYS
+    }
 
 
 def validate_parameters_schema(tool_version: Any, params: dict[str, Any]) -> None:
