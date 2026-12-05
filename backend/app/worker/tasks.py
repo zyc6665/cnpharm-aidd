@@ -427,9 +427,15 @@ async def _execute_tool_task_impl_inner(
             logger.info("任务 %s 已取消，跳过排队消息", task_id)
             return _canceled_task_result()
 
-        # 更新状态为运行中（QUEUED/PENDING 均可开始执行）
+        # 更新状态为运行中（QUEUED/PENDING 均可开始执行）。
+        # 传入 attempt_id 让状态机区分「同一 attempt 的重复投递（worker 崩溃后
+        # 消息重投）→ 续接」与「过期 attempt 的迟到消息 → 拒绝」。
         previous_status = task.status
-        TaskStateMachine.start(task, progress_message="任务开始执行")
+        TaskStateMachine.start(
+            task,
+            progress_message="任务开始执行",
+            attempt_id=attempt_id,
+        )
 
         # 添加日志
         log = TaskLog(

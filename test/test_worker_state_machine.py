@@ -130,6 +130,38 @@ class TestStateMachineTransitions:
         with pytest.raises(TaskStateError):
             TaskStateMachine.start(task)
 
+    def test_running_same_attempt_redelivery_resumes_without_transition(self):
+        """Q-06：worker 崩溃后消息重投，同 attempt 的 RUNNING 任务是续接。"""
+        task = _make_task(TaskStatus.RUNNING)
+        task.started_at = datetime(2024, 1, 1, 12, 0, 0)
+        task.extra_data = {"execution_attempt_id": "attempt-1"}
+
+        TaskStateMachine.start(task, attempt_id="attempt-1")
+
+        assert task.status == TaskStatus.RUNNING.value
+        # 续接不改写开始时间，也不产生终态
+        assert task.started_at == datetime(2024, 1, 1, 12, 0, 0)
+        assert task.finished_at is None
+        # 转换表本身仍不允许 RUNNING -> RUNNING，避免任何调用方绕过 attempt 校验
+        assert TaskStatus.RUNNING not in TaskStateMachine.TRANSITIONS[TaskStatus.RUNNING]
+
+    def test_running_legacy_attempt_redelivery_resumes(self):
+        """旧任务没有 execution_attempt_id，重复投递同样只能续接。"""
+        task = _make_task(TaskStatus.RUNNING)
+        task.extra_data = {}
+
+        TaskStateMachine.start(task, attempt_id="attempt-1")
+
+        assert task.status == TaskStatus.RUNNING.value
+
+    def test_running_foreign_attempt_is_rejected(self):
+        """任务已被新 attempt 接管时，旧 attempt 的迟到消息必须被拒绝。"""
+        task = _make_task(TaskStatus.RUNNING)
+        task.extra_data = {"execution_attempt_id": "attempt-new"}
+
+        with pytest.raises(TaskStateError):
+            TaskStateMachine.start(task, attempt_id="attempt-old")
+
     def test_update_progress_only_when_running(self):
         task = _make_task(TaskStatus.RUNNING)
         TaskStateMachine.update_progress(task, 50.0, "halfway")

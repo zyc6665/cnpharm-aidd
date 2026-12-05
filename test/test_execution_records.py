@@ -404,6 +404,107 @@ async def test_reconcile_running_execution_records_keeps_long_running_task():
 
 
 @pytest.mark.asyncio
+async def test_reconcile_running_execution_records_closes_expired_attempt():
+    """Q-06：任务已被新 attempt 接管，旧 attempt 的 running 记录必须收口。"""
+    from app.execution.records import reconcile_running_execution_records
+
+    now = datetime(2026, 9, 20, 12, 0, 0)
+    record = SimpleNamespace(
+        status="running",
+        request_snapshot={"task_id": "retried-task", "attempt_id": "attempt-old"},
+        error_message=None,
+        finished_at=None,
+        started_at=now - timedelta(days=30),
+    )
+
+    class FakeResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [record]
+
+    class FakeSession:
+        async def execute(self, statement):
+            return FakeResult()
+
+        async def get(self, model, task_id):
+            return SimpleNamespace(
+                status="RUNNING",
+                extra_data={"execution_attempt_id": "attempt-new"},
+                error_message=None,
+                finished_at=None,
+            )
+
+        async def flush(self):
+            return None
+
+    reconciled = await reconcile_running_execution_records(
+        FakeSession(),
+        now=now,
+        stale_after=timedelta(days=1),
+    )
+
+    assert reconciled == 1
+    assert record.status == "failed"
+    assert "过期" in (record.error_message or "")
+    assert record.finished_at == now
+
+
+@pytest.mark.asyncio
+async def test_start_task_execution_record_reuses_same_attempt_record():
+    """重复投递不新建第二条执行记录（产物/记录都按 attempt 幂等）。"""
+    from app.execution.records import (
+        start_task_execution_record,
+        task_execution_record_id,
+    )
+
+    existing = SimpleNamespace(id="record-existing")
+
+    class FakeSession:
+        def __init__(self):
+            self.added = []
+
+        async def execute(self, statement):
+            class FakeResult:
+                def scalar_one_or_none(self):
+                    return "package-version-1"
+
+            return FakeResult()
+
+        async def scalar(self, statement):
+            return existing
+
+        def add(self, record):
+            self.added.append(record)
+
+        async def flush(self):
+            return None
+
+    task = SimpleNamespace(
+        id="task-1",
+        tool_id="tool-1",
+        user_id="user-1",
+        extra_data={"project_id": "project-1"},
+    )
+    session = FakeSession()
+
+    record = await start_task_execution_record(
+        session,
+        task=task,
+        tool_slug="remote-tool",
+        tool_version_id="tool-version-1",
+        tool_version="1.0.0",
+        tool_type="k8s_job",
+        attempt_id="attempt-1",
+    )
+
+    assert record is existing
+    assert session.added == []
+    assert task_execution_record_id(task) == "record-existing"
+
+
+@pytest.mark.asyncio
 async def test_reconcile_running_execution_records_skips_locked_rows():
     from app.execution.records import reconcile_running_execution_records
 
@@ -459,6 +560,10 @@ async def test_reconcile_query_filters_healthy_running_tasks_before_batch_limit(
     sql = str(statement.compile(dialect=sqlite.dialect()))
     assert "LEFT OUTER JOIN tasks" in sql
     assert "tasks.status !=" in sql
+    # Q-06：attempt 不一致的 RUNNING 任务记录也要进巡检批次。
+    # SQLite 把 JSON 路径作为绑定参数，所以只断言两处 JSON 提取都进了 WHERE。
+    assert sql.count("JSON_EXTRACT") >= 2
+    assert "!=" in sql
 
 
 def test_running_records_query_locks_only_the_execution_record_table():
