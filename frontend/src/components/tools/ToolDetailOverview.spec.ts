@@ -55,6 +55,35 @@ describe('ToolDetailOverview', () => {
     expect(wrapper.text()).toContain('Adds standard artifact outputs.')
   })
 
+  it('统计缺失时显示占位符而不是假零', () => {
+    const wrapper = mount(ToolDetailOverview, {
+      props: {
+        tool: makeTool({ statistics: undefined, current_version: undefined }),
+      },
+      global: { plugins: [i18n], stubs },
+    })
+
+    const stats = wrapper.find('.tool-stats').text()
+    expect(stats).toContain('-')
+    expect(stats).not.toContain('0')
+  })
+
+  it('统计为真实 0 时显示 0', () => {
+    const wrapper = mount(ToolDetailOverview, {
+      props: {
+        tool: makeTool({
+          statistics: { usage_count: 0, view_count: 0, favorite_count: 0 },
+          current_version: undefined,
+        }),
+      },
+      global: { plugins: [i18n], stubs },
+    })
+
+    const stats = wrapper.find('.tool-stats').text()
+    expect(stats).toContain('0')
+    expect(stats).not.toContain('-')
+  })
+
   it('omits changelog when the current version has none', () => {
     const wrapper = mount(ToolDetailOverview, {
       props: {
