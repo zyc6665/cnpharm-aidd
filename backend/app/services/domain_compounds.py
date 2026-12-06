@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 from collections.abc import Iterable, Sequence
@@ -234,7 +235,8 @@ async def upsert_compound(
     ``refresh_descriptors=True`` 会在复用时用最新的 RDKit 重算 ``props``——升级
     RDKit 之后跑一次导入即可刷新全部派生性质，不需要单独的批处理脚本。
     """
-    descriptor = describe_smiles(smiles)
+    # RDKit 规范化是纯 CPU 计算，大分子/批量导入时会占满事件循环。
+    descriptor = await asyncio.to_thread(describe_smiles, smiles)
     existing = await find_compound_by_inchikey(db, descriptor.inchikey)
     if existing is not None:
         before_hash = data_versions.content_hash_of(_compound_version_content(existing))
@@ -318,7 +320,10 @@ async def ensure_fingerprint(db: AsyncSession, compound: Compound) -> MoleculeFi
             existing = await db.get(MoleculeFingerprint, compound.id)
             if existing is not None and existing.fp_ecfp4:
                 return existing
-            payload = fingerprints_of(compound.canonical_smiles)
+            # 指纹计算同样是重 CPU 工作，放线程里跑，SAVEPOINT 覆盖范围不变。
+            payload = await asyncio.to_thread(
+                fingerprints_of, compound.canonical_smiles
+            )
             if existing is None:
                 existing = MoleculeFingerprint(
                     compound_id=compound.id,
@@ -518,8 +523,13 @@ async def import_compounds(
     on_error: str = "SKIP_AND_CONTINUE",
 ) -> ImportOutcome:
     """Import a molecule library file, returning the summary and per-row errors."""
-    rows = parse_compound_rows(
-        content, filename=filename, smiles_column=smiles_column, name_column=name_column
+    # 5 万行 SDF 的 RDKit 解析是分钟级同步计算，必须离开事件循环。
+    rows = await asyncio.to_thread(
+        parse_compound_rows,
+        content,
+        filename=filename,
+        smiles_column=smiles_column,
+        name_column=name_column,
     )
     if len(rows) > MAX_IMPORT_ROWS:
         raise ValidationException(
@@ -814,6 +824,21 @@ class SimilarityHit:
     similarity: float
 
 
+def _score_similarity_rows(
+    rows: Sequence[Any], query_fp: bytes | None, threshold: float
+) -> list[SimilarityHit]:
+    """对已加载的行做 Tanimoto 打分并排序（纯 CPU，供线程池调用）。"""
+    hits: list[SimilarityHit] = []
+    for compound, fingerprint in rows:
+        if not fingerprint.fp_ecfp4:
+            continue
+        score = tanimoto_from_bytes(query_fp, fingerprint.fp_ecfp4)
+        if score >= threshold:
+            hits.append(SimilarityHit(compound=compound, similarity=score))
+    hits.sort(key=lambda item: item.similarity, reverse=True)
+    return hits
+
+
 async def search_similar(
     db: AsyncSession,
     *,
@@ -835,7 +860,7 @@ async def search_similar(
     <200ms），过滤只收窄候选行。超过 ``MAX_PROJECT_CANDIDATES`` 量级必须换专用索引
     或外部检索服务（二期）。
     """
-    query_payload = fingerprints_of(smiles)
+    query_payload = await asyncio.to_thread(fingerprints_of, smiles)
     stmt = (
         select(Compound, MoleculeFingerprint)
         .join(MoleculeFingerprint, MoleculeFingerprint.compound_id == Compound.id)
@@ -853,14 +878,11 @@ async def search_similar(
         )
         stmt = stmt.where(Compound.id.in_(visible_compound_ids))
     result = await db.execute(stmt)
-    hits: list[SimilarityHit] = []
-    for compound, fingerprint in result.all():
-        if not fingerprint.fp_ecfp4:
-            continue
-        score = tanimoto_from_bytes(query_payload.fp_ecfp4, fingerprint.fp_ecfp4)
-        if score >= threshold:
-            hits.append(SimilarityHit(compound=compound, similarity=score))
-    hits.sort(key=lambda item: item.similarity, reverse=True)
+    # 2 万条 × Tanimoto 是百毫秒级同步计算，整段移到线程池，避免搜索期间
+    # 事件循环停摆。
+    hits = await asyncio.to_thread(
+        _score_similarity_rows, result.all(), query_payload.fp_ecfp4, threshold
+    )
     return hits[: max(1, min(int(limit), 200))]
 
 

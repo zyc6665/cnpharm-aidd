@@ -1,5 +1,6 @@
 """校验 Docker/OCI 镜像归档并导入内部 Registry。"""
 
+import asyncio
 import hashlib
 import gzip
 import json
@@ -45,6 +46,39 @@ def _digest_file(path: Path) -> tuple[str, int]:
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
+
+
+def _list_archive_files(archive_path: Path) -> set[str]:
+    with tarfile.open(archive_path, mode="r:*") as archive:
+        return {member.name for member in archive.getmembers() if member.isfile()}
+
+
+def _read_json_file(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def _describe_layers(
+    item: dict, files: dict[str, Path], *, is_oci: bool
+) -> list[dict]:
+    """逐层计算 digest/size（最坏情况要读完整个 16GB 归档）。"""
+    media_type = (
+        "application/vnd.oci.image.layer.v1.tar+gzip"
+        if is_oci
+        else "application/vnd.docker.image.rootfs.diff.tar"
+    )
+    layers = []
+    for layer_name in item["Layers"]:
+        layer_path = files[layer_name]
+        digest, size = _digest_file(layer_path)
+        layers.append(
+            {
+                "mediaType": media_type,
+                "size": size,
+                "digest": f"sha256:{digest}",
+                "path": layer_path,
+            }
+        )
+    return layers
 
 
 def _safe_member(member: tarfile.TarInfo, *, allow_directory: bool = False) -> None:
@@ -314,47 +348,40 @@ async def import_image_archive(
 
     with TemporaryDirectory(prefix="aidd-image-import-") as temporary:
         work_dir = Path(temporary)
-        seekable_archive = _prepare_archive_for_random_access(archive_path, work_dir)
+        # 解压、列目录、读 JSON、逐层 sha256 都是同步 CPU/IO 重活（归档上限
+        # 16GB），全部丢到线程池，避免导入期间把 API 事件循环钉死、健康检查
+        # 和其它请求一起排队。
+        seekable_archive = await asyncio.to_thread(
+            _prepare_archive_for_random_access, archive_path, work_dir
+        )
         try:
-            with tarfile.open(seekable_archive, mode="r:*") as archive:
-                names = {member.name for member in archive.getmembers() if member.isfile()}
+            names = await asyncio.to_thread(_list_archive_files, seekable_archive)
         except (tarfile.TarError, OSError) as exc:
             raise ImageArchiveError("无法读取镜像归档") from exc
 
         if "index.json" in names and "oci-layout" in names:
-            item, files, source_manifest, manifest_media_type = _load_oci_archive(
-                seekable_archive, work_dir
+            item, files, source_manifest, manifest_media_type = await asyncio.to_thread(
+                _load_oci_archive, seekable_archive, work_dir
             )
             is_oci = True
         else:
-            item, files = _load_archive(seekable_archive, work_dir)
+            item, files = await asyncio.to_thread(
+                _load_archive, seekable_archive, work_dir
+            )
             source_manifest = None
             manifest_media_type = "application/vnd.docker.distribution.manifest.v2+json"
             is_oci = False
 
         config_path = files[item["Config"]]
-        config_digest, config_size = _digest_file(config_path)
-        config = json.loads(config_path.read_text())
+        config_digest, config_size = await asyncio.to_thread(_digest_file, config_path)
+        config = await asyncio.to_thread(_read_json_file, config_path)
         platform = f"{config.get('os', 'linux')}/{config.get('architecture', 'amd64')}"
         if platform != "linux/amd64":
             raise ImageArchiveError("当前只支持 linux/amd64 镜像")
 
-        layers = []
-        for layer_name in item["Layers"]:
-            layer_path = files[layer_name]
-            digest, size = _digest_file(layer_path)
-            layers.append(
-                {
-                    "mediaType": (
-                        "application/vnd.oci.image.layer.v1.tar+gzip"
-                        if is_oci
-                        else "application/vnd.docker.image.rootfs.diff.tar"
-                    ),
-                    "size": size,
-                    "digest": f"sha256:{digest}",
-                    "path": layer_path,
-                }
-            )
+        layers = await asyncio.to_thread(
+            _describe_layers, item, files, is_oci=is_oci
+        )
 
         manifest = {
             "schemaVersion": 2,
