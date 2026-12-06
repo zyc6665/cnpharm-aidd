@@ -366,6 +366,9 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
     overall_status, _services = await _collect_health_status(
         db, _readiness_probe_failure_streaks
     )
+    # 刻意让 degraded 也返回 200：degraded 表示非核心依赖（如缓存）连续失败，
+    # 业务仍可服务。若这里返回 503，编排层会反复摘流量/重启 Pod，反而放大抖动；
+    # 核心依赖真正不可用时状态是 unhealthy，由这里 503 与 /health 告警共同覆盖。
     http_status = 200 if overall_status in {"healthy", "degraded"} else 503
     if http_status == 503:
         logger.warning("就绪检查失败: status=%s", overall_status)
