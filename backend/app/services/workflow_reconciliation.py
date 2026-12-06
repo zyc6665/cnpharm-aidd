@@ -5,21 +5,26 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.cache import get_cache
 from app.common.time import utcnow
-from app.config import settings
+from app.config import settings, use_direct_task_execution
 from app.database.session import async_session_factory
 from app.models.tasks import Task, TaskStatus
+from app.models.tools import Tool
 from app.models.users import User
 from app.models.workflows import WorkflowRun
+from app.tasks.direct_runner import direct_task_runner
 from app.tasks.resource_lease import release_task_resource_reservation
 from app.tasks.service import create_and_schedule_tool_task
 from app.tasks.state_machine import TaskStateMachine
@@ -31,6 +36,13 @@ logger = logging.getLogger(__name__)
 
 NON_TERMINAL_WORKFLOW_RUN_STATUSES = ("pending", "waiting_task")
 WORKFLOW_RECONCILE_LOCK_KEY = "workflow:reconcile:lock"
+
+# 总墙钟上限（P3-1）：活动锚点会随每次子任务创建/节点重试前移，只按「距上次
+# 活动」判超时，一个不断重试或不断派生新子任务的 run 永远不会失败。再加一道
+# 绝对上限：max(有效超时 × 2, TASK_TIMEOUT_MAX_SECONDS)。下限取单个任务的
+# 平台上限（7 天），避免 12h 兜底图被过早判死；2 倍覆盖「多个 72h 节点串行」
+# 与 loop 多轮这类合法长任务。
+ANCHOR_DRIFT_HARD_CAP_MULTIPLIER = 2.0
 
 ScheduleTaskFn = Callable[..., Awaitable[object]]
 
@@ -85,6 +97,7 @@ def _expire_timed_out_run(
     *,
     timeout_seconds: int | None = None,
     anchor: datetime | None = None,
+    tool_timeout_minutes: dict[str, int] | None = None,
 ) -> bool:
     """把超过有效超时的非终结 run 置为 failure。
 
@@ -98,6 +111,10 @@ def _expire_timed_out_run(
     ``max(run.created_at, 该 run 名下子任务 created_at 的最大值)``——重试会
     产生新的子任务，锚点自然前移，无需新增列/迁移。
 
+    除了「距上次活动」的判据，还有一道总墙钟上限（``created_at`` 起算的
+    ``ANCHOR_DRIFT_HARD_CAP_MULTIPLIER × 有效超时``，且不低于单个任务的平台
+    上限）：锚点会被重试/新子任务不断前移，没有绝对上限的 run 永远不会失败。
+
     只对 ``reconcile_waiting_workflow_runs`` 选出的非终结 run 调用。返回 True
     表示本次已把该 run 收敛为 failure（调用方据此计入 processed 并跳过同步）。
     """
@@ -105,7 +122,8 @@ def _expire_timed_out_run(
         effective_timeout = int(timeout_seconds)
     else:
         effective_timeout, fallback_reason = workflow_run_timeout_decision(
-            run.definition
+            run.definition,
+            tool_timeout_minutes=tool_timeout_minutes,
         )
         if fallback_reason:
             _log_timeout_fallback(
@@ -115,19 +133,39 @@ def _expire_timed_out_run(
             )
     if effective_timeout <= 0:
         return False
+    now = utcnow()
+    created_at = _naive_utc(run.created_at)
     started_at = _naive_utc(anchor if anchor is not None else run.created_at)
     if started_at is None:
         return False
-    now = utcnow()
-    if now - started_at < timedelta(seconds=effective_timeout):
-        return False
-    run.status = "failure"
-    run.error_message = (
-        "Workflow run timed out: last activity at "
-        f"{started_at.isoformat()} exceeded "
-        f"effective timeout {effective_timeout}s "
-        f"(WORKFLOW_RUN_TIMEOUT_SECONDS={int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS)})"
+
+    activity_expired = now - started_at >= timedelta(seconds=effective_timeout)
+    hard_cap_seconds = max(
+        int(effective_timeout * ANCHOR_DRIFT_HARD_CAP_MULTIPLIER),
+        int(getattr(settings, "TASK_TIMEOUT_MAX_SECONDS", 0) or 0),
     )
+    wall_clock_expired = (
+        created_at is not None
+        and now - created_at >= timedelta(seconds=hard_cap_seconds)
+    )
+    if not (activity_expired or wall_clock_expired):
+        return False
+
+    run.status = "failure"
+    if activity_expired:
+        run.error_message = (
+            "Workflow run timed out: last activity at "
+            f"{started_at.isoformat()} exceeded "
+            f"effective timeout {effective_timeout}s "
+            f"(WORKFLOW_RUN_TIMEOUT_SECONDS={int(settings.WORKFLOW_RUN_TIMEOUT_SECONDS)})"
+        )
+    else:
+        run.error_message = (
+            "Workflow run timed out: wall-clock lifetime since "
+            f"{created_at.isoformat()} exceeded hard cap {hard_cap_seconds}s "
+            f"(effective timeout {effective_timeout}s; retries kept moving "
+            "the activity anchor)"
+        )
     run.finished_at = now
     return True
 
@@ -144,6 +182,58 @@ async def _latest_child_task_created_at(
     return result.scalar_one_or_none()
 
 
+def _terminate_child_task_execution(task: Task, *, was_running: bool) -> None:
+    """尽力终止子任务的执行体（P1-2）。
+
+    ``mark_timeout`` 只改数据库状态，不会让 worker/容器停下来：
+
+    - RUNNING：必须 ``revoke_task(terminate=True, signal="SIGTERM")`` 撤掉活跃
+      子进程，否则 GPU 作业继续跑、配额却已归还 → 后续调度超卖。direct 执行
+      模式没有 broker 消息，按 ``cancellation.py`` 的语义交给 direct runner。
+    - QUEUED：消息还在 broker 里，``terminate=False`` 撤销即可，避免 worker
+      之后把这条消息取走。
+
+    这是尽力而为的同步调用（broker IO），失败只记日志：父 run 仍必须收口。
+    """
+    if use_direct_task_execution():
+        try:
+            direct_task_runner.cancel_task(str(task.id))
+        except Exception:  # noqa: BLE001 - direct runner 不可用时交给 stale 回收
+            logger.exception(
+                "Failed to cancel direct execution of timed-out child task %s",
+                task.id,
+            )
+        return
+
+    celery_task_id = task.celery_task_id
+    if not celery_task_id:
+        if was_running:
+            logger.warning(
+                "Timed-out child task %s is RUNNING but has no celery_task_id; "
+                "cannot terminate its worker process",
+                task.id,
+            )
+        return
+    try:
+        from app.tasks.queue_manager import TaskQueueManager
+
+        try:
+            TaskQueueManager.revoke_task(
+                celery_task_id,
+                terminate=was_running,
+                signal="SIGTERM",
+            )
+        except TypeError:
+            # 兼容只有单参数签名的轻量测试替身/旧集成。
+            TaskQueueManager.revoke_task(celery_task_id)
+    except Exception:  # noqa: BLE001 - broker 不可用时交给 stale 回收
+        logger.exception(
+            "Failed to revoke %s child task %s for timed-out workflow run",
+            "running" if was_running else "queued",
+            task.id,
+        )
+
+
 async def _timeout_open_child_tasks(
     db: AsyncSession,
     *,
@@ -154,9 +244,10 @@ async def _timeout_open_child_tasks(
 
     父 run 落 failure 前先做这一步，避免「父 run 已失败、子任务继续烧算力」：
 
-    - RUNNING：worker 已经在算，置 TIMEOUT 并释放租约；
+    - RUNNING：worker 已经在算，置 TIMEOUT、``terminate=True`` 终止执行体，
+      **不归还租约**——worker 退出前仍持有它，提前归还会让配额超卖；
     - QUEUED：消息还在 broker 里，不处理的话 worker 照样会取走执行。
-      除置 TIMEOUT、释放租约外，还尽力 revoke 对应 broker 消息。
+      置 TIMEOUT、``terminate=False`` 撤销消息并归还租约。
 
     单个子任务失败只记日志：子任务收敛失败不能反过来阻止父 run 收口。
     """
@@ -172,8 +263,7 @@ async def _timeout_open_child_tasks(
     )
     timed_out = 0
     for task in result.scalars().all():
-        was_queued = task.status == TaskStatus.QUEUED.value
-        celery_task_id = task.celery_task_id
+        was_running = task.status == TaskStatus.RUNNING.value
         try:
             TaskStateMachine.mark_timeout(
                 task,
@@ -189,35 +279,135 @@ async def _timeout_open_child_tasks(
                 run_id,
             )
             continue
-        # 排队中的消息必须在 broker 侧撤销，否则 worker 仍会取走这条消息、
-        # 白白占用一个并发槽（worker 侧可见任务已 TIMEOUT 后自行退出，
-        # 但消息消费与算力调度已经发生）。尽力而为，失败不影响收口。
-        if was_queued and celery_task_id:
-            try:
-                from app.tasks.queue_manager import TaskQueueManager
-
-                TaskQueueManager.revoke_task(celery_task_id, terminate=False)
-            except Exception:  # noqa: BLE001 - broker 不可用时交给 stale 回收
-                logger.exception(
-                    "Failed to revoke queued child task %s message for timed-out "
-                    "workflow run %s",
-                    task.id,
-                    run_id,
-                )
-        # 与排队超时巡检一致：只有状态机接受超时后才归还租约，避免把已被
-        # worker 接管的任务配额提前释放。
-        try:
-            await release_task_resource_reservation(
-                task,
-                reason="workflow_run_timeout",
-            )
-        except Exception:  # noqa: BLE001 - 租约归还失败交给 stale 回收
-            logger.exception(
-                "Failed to release resource reservation for timed-out child task %s",
+        # 只改数据库状态不会停掉 worker：RUNNING 必须 terminate 活跃子进程，
+        # QUEUED 撤销 broker 消息。尽力而为，失败不影响收口。
+        _terminate_child_task_execution(task, was_running=was_running)
+        if was_running:
+            # 与 cancellation.py 一致：running worker 可能仍持有租约到执行器
+            # finally 退出，这里归还会让后续调度超卖。交给执行器退出时释放。
+            logger.info(
+                "Keep resource reservation of timed-out RUNNING child task %s "
+                "until its worker exits (workflow run %s)",
                 task.id,
+                run_id,
             )
+        else:
+            # 与排队超时巡检一致：只有状态机接受超时后才归还租约，避免把已被
+            # worker 接管的任务配额提前释放。
+            try:
+                await release_task_resource_reservation(
+                    task,
+                    reason="workflow_run_timeout",
+                )
+            except Exception:  # noqa: BLE001 - 租约归还失败交给 stale 回收
+                logger.exception(
+                    "Failed to release resource reservation for timed-out child task %s",
+                    task.id,
+                )
         timed_out += 1
     return timed_out
+
+
+def _definition_budget_nodes(definition: Any) -> Iterator[dict[str, Any]]:
+    """遍历参与预算推导的节点（顶层 + loop body），对脏数据保持沉默。"""
+    if not isinstance(definition, dict):
+        return
+    nodes = definition.get("nodes")
+    if not isinstance(nodes, list):
+        return
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        yield node
+        body = node.get("body")
+        if isinstance(body, list):
+            for child in body:
+                if isinstance(child, dict):
+                    yield child
+
+
+def _tool_timeout_minutes_from_version(tool: Tool) -> int | None:
+    """从工具的当前版本配置取真实执行时限（分钟），按平台上限截断。"""
+    config = getattr(getattr(tool, "current_version", None), "config", None)
+    minutes: int | None = None
+    if isinstance(config, dict):
+        profile = config.get("resource_profile")
+        if isinstance(profile, dict):
+            value = profile.get("timeout_minutes")
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value > 0
+            ):
+                minutes = int(math.ceil(float(value)))
+    if minutes is None:
+        timeout_sec = getattr(tool, "timeout_sec", None)
+        if (
+            isinstance(timeout_sec, (int, float))
+            and not isinstance(timeout_sec, bool)
+            and timeout_sec > 0
+        ):
+            minutes = int(math.ceil(float(timeout_sec) / 60.0))
+    if minutes is None:
+        return None
+    max_seconds = int(getattr(settings, "TASK_TIMEOUT_MAX_SECONDS", 0) or 0)
+    if max_seconds > 0:
+        minutes = min(minutes, max(1, max_seconds // 60))
+    return max(1, minutes)
+
+
+async def _tool_timeout_minutes_index(
+    db: AsyncSession,
+    definition: Any,
+) -> dict[str, int]:
+    """加载定义里各工具的真实时限（分钟），供超时推导覆盖平台工具表。
+
+    自定义/用户工具不在 ``platform_tool_seeding.TOOL_TIMEOUT_MINUTES`` 里，
+    若按默认 60 分钟估，长任务会退回 12h floor（Q-07 返修 P2-3）。这里按
+    slug/tool_id 批量查库，取 ``resource_profile.timeout_minutes``（缺失时
+    退回 ``tools.timeout_sec``），并按 ``TASK_TIMEOUT_MAX_SECONDS`` 截断。
+
+    查询失败不阻断巡检：返回空索引，推导退回平台工具表。
+    """
+    slugs: set[str] = set()
+    tool_ids: set[str] = set()
+    for node in _definition_budget_nodes(definition):
+        slug = str(node.get("tool_slug") or "").strip()
+        if slug:
+            slugs.add(slug)
+        tool_id = str(node.get("tool_id") or "").strip()
+        if tool_id:
+            tool_ids.add(tool_id)
+    if not slugs and not tool_ids:
+        return {}
+
+    conditions = []
+    if slugs:
+        conditions.append(Tool.slug.in_(sorted(slugs)))
+    if tool_ids:
+        conditions.append(Tool.id.in_(sorted(tool_ids)))
+    try:
+        result = await db.execute(
+            select(Tool)
+            .options(selectinload(Tool.current_version))
+            .where(or_(*conditions))
+        )
+        tools = list(result.scalars().all())
+    except Exception:  # noqa: BLE001 - 超时推导不能因工具查询失败而中断巡检
+        logger.exception(
+            "Failed to load tool timeouts for workflow timeout derivation"
+        )
+        return {}
+
+    index: dict[str, int] = {}
+    for tool in tools:
+        minutes = _tool_timeout_minutes_from_version(tool)
+        if minutes is None:
+            continue
+        if tool.slug:
+            index[str(tool.slug)] = minutes
+        index[str(tool.id)] = minutes
+    return index
 
 
 async def reconcile_waiting_workflow_runs(
@@ -253,49 +443,67 @@ async def reconcile_waiting_workflow_runs(
         owner_id = str(run.owner_id)
         processed_run_ids.add(run_id)
 
-        effective_timeout, fallback_reason = workflow_run_timeout_decision(
-            run.definition
-        )
-        if fallback_reason:
-            _log_timeout_fallback(
-                run_id,
-                fallback_reason,
-                timeout_seconds=effective_timeout,
+        # 超时判定 + 子任务收口整段都必须在逐 run 的异常保护内：工具时限查询、
+        # 子任务活动时间查询、子任务收口任何一步抛错都不能中断整批巡检
+        # （与下面的 sync_workflow_run 保护语义一致，P2-1）。
+        expired = False
+        try:
+            tool_timeout_minutes = await _tool_timeout_minutes_index(
+                db, run.definition
             )
-        # 锚点 = max(run.created_at, 子任务最新 created_at)。节点级重试会把
-        # run 重置为 pending 却保留 created_at，只按 run 创建时间计时会让重试
-        # 后的 run 立刻被判超时；重试新建的子任务会自然把锚点前移。
-        latest_child_created_at = await _latest_child_task_created_at(
-            db, run_id=run_id
-        )
-        anchor = max(
-            (
-                value
-                for value in (
-                    _naive_utc(run.created_at),
-                    _naive_utc(latest_child_created_at),
+            effective_timeout, fallback_reason = workflow_run_timeout_decision(
+                run.definition,
+                tool_timeout_minutes=tool_timeout_minutes,
+            )
+            if fallback_reason:
+                _log_timeout_fallback(
+                    run_id,
+                    fallback_reason,
+                    timeout_seconds=effective_timeout,
                 )
-                if value
-            ),
-            default=None,
-        )
-        if _expire_timed_out_run(
-            run, timeout_seconds=effective_timeout, anchor=anchor
-        ):
-            # 先收口子任务再落父 run：父 run 一旦 terminal，巡检就不再回来
-            # 处理这条 run，留下的 RUNNING/QUEUED 子任务会继续烧算力。
-            timed_out_tasks = await _timeout_open_child_tasks(
-                db,
-                run_id=run_id,
-                timeout_seconds=effective_timeout,
+            # 锚点 = max(run.created_at, 子任务最新 created_at)。节点级重试会把
+            # run 重置为 pending 却保留 created_at，只按 run 创建时间计时会让
+            # 重试后的 run 立刻被判超时；重试新建的子任务会自然把锚点前移
+            # （总墙钟上限另由 _expire_timed_out_run 兜住）。
+            latest_child_created_at = await _latest_child_task_created_at(
+                db, run_id=run_id
             )
-            logger.warning(
-                "Mark workflow run %s as failure: %s (timed out %d child task(s))",
-                run_id,
-                run.error_message,
-                timed_out_tasks,
+            anchor = max(
+                (
+                    value
+                    for value in (
+                        _naive_utc(run.created_at),
+                        _naive_utc(latest_child_created_at),
+                    )
+                    if value
+                ),
+                default=None,
             )
-            await db.commit()
+            if _expire_timed_out_run(
+                run, timeout_seconds=effective_timeout, anchor=anchor
+            ):
+                # 先收口子任务再落父 run：父 run 一旦 terminal，巡检就不再回来
+                # 处理这条 run，留下的 RUNNING/QUEUED 子任务会继续烧算力。
+                timed_out_tasks = await _timeout_open_child_tasks(
+                    db,
+                    run_id=run_id,
+                    timeout_seconds=effective_timeout,
+                )
+                logger.warning(
+                    "Mark workflow run %s as failure: %s (timed out %d child task(s))",
+                    run_id,
+                    run.error_message,
+                    timed_out_tasks,
+                )
+                await db.commit()
+                expired = True
+        except Exception:
+            logger.exception("Failed to reconcile workflow run %s", run_id)
+            await db.rollback()
+            expired = False
+            processed += 1
+            continue
+        if expired:
             processed += 1
             continue
 

@@ -572,11 +572,16 @@ async def _create_child_task_for_run(
 
 
 @pytest.mark.asyncio
-async def test_timed_out_run_cancels_running_child_tasks(
+async def test_timed_out_running_child_is_terminated_without_releasing_lease(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """父 run 超时收敛前，仍在 RUNNING 的子任务要落 TIMEOUT 并释放租约。"""
+    """P1-2：RUNNING 子任务要 terminate 执行体，且不得提前归还租约。
+
+    只改数据库状态不会停掉 worker：GPU 作业继续跑、配额却已归还 → 后续调度
+    超卖。正确语义与 ``cancellation.py`` 一致：RUNNING 用
+    ``revoke_task(terminate=True, signal="SIGTERM")``，只有非 running 才 release。
+    """
     owner, run = await _create_run(
         db_session,
         node_states={"md": {"status": "running"}},
@@ -589,19 +594,37 @@ async def test_timed_out_run_cancels_running_child_tasks(
         owner,
         run,
         created_at=utcnow() - timedelta(hours=100),
+        celery_task_id="celery-running-1",
     )
     task_id = str(task.id)
 
     released: list[tuple[str, str]] = []
+    revoked: list[tuple[str, bool]] = []
 
     async def record_release(task, *, reason, **kwargs):
         released.append((str(task.id), reason))
         return True
 
+    def record_revoke(cls, celery_task_id, terminate=False, signal="SIGTERM"):
+        revoked.append((celery_task_id, terminate))
+        return True
+
+    from app.tasks.queue_manager import TaskQueueManager
+
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "use_direct_task_execution",
+        lambda: False,
+    )
     monkeypatch.setattr(
         workflow_reconciliation_module,
         "release_task_resource_reservation",
         record_release,
+    )
+    monkeypatch.setattr(
+        TaskQueueManager,
+        "revoke_task",
+        classmethod(record_revoke),
     )
 
     processed = await reconcile_waiting_workflow_runs(
@@ -617,7 +640,71 @@ async def test_timed_out_run_cancels_running_child_tasks(
     row = (await db_session.execute(select(Task).where(Task.id == task_id))).scalar_one()
     assert row.status == TaskStatus.TIMEOUT.value
     assert "Workflow run timed out" in (row.error_message or "")
-    assert released == [(task_id, "workflow_run_timeout")]
+    assert revoked == [("celery-running-1", True)]
+    # 关键断言：RUNNING 不归还租约（worker 退出时由执行器释放）。
+    assert released == []
+
+
+@pytest.mark.asyncio
+async def test_timed_out_running_child_uses_direct_runner_without_release(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3：direct 执行模式没有 broker 消息，取消要交给 direct runner，同样不 release。"""
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "running"}},
+        execution_order=["md"],
+        nodes=[{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(hours=100),
+    )
+    task = await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        created_at=utcnow() - timedelta(hours=100),
+    )
+    task_id = str(task.id)
+
+    released: list[str] = []
+    canceled: list[str] = []
+
+    async def record_release(task, *, reason, **kwargs):
+        released.append(str(task.id))
+        return True
+
+    class RecordingRunner:
+        def cancel_task(self, task_id: str) -> bool:
+            canceled.append(task_id)
+            return True
+
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "use_direct_task_execution",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "direct_task_runner",
+        RecordingRunner(),
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "release_task_resource_reservation",
+        record_release,
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+    await db_session.commit()
+
+    assert processed == 1
+    assert run.status == "failure"
+    assert canceled == [task_id]
+    assert released == []
 
 
 @pytest.mark.asyncio
@@ -693,6 +780,11 @@ async def test_timed_out_run_marks_queued_child_task_timeout(
 
     monkeypatch.setattr(
         workflow_reconciliation_module,
+        "use_direct_task_execution",
+        lambda: False,
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
         "release_task_resource_reservation",
         record_release,
     )
@@ -714,8 +806,142 @@ async def test_timed_out_run_marks_queued_child_task_timeout(
     db_session.expire_all()
     row = (await db_session.execute(select(Task).where(Task.id == task_id))).scalar_one()
     assert row.status == TaskStatus.TIMEOUT.value
+    # QUEUED：撤销消息但不 terminate；租约可以立即归还。
     assert revoked == [("celery-queued-1", False)]
     assert released == [(task_id, "workflow_run_timeout")]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_continues_when_child_activity_query_raises(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-1：子任务活动时间查询抛错不能让整批巡检中断。"""
+    _, broken = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        created_at=utcnow() - timedelta(minutes=2),
+    )
+    _, healthy = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        created_at=utcnow() - timedelta(minutes=1),
+    )
+    broken_id = str(broken.id)
+    healthy_id = str(healthy.id)
+
+    async def failing_latest_child(db, *, run_id):
+        if run_id == broken_id:
+            raise RuntimeError("child activity query failed")
+        return None
+
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "_latest_child_task_created_at",
+        failing_latest_child,
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 2
+    statuses = dict(
+        (
+            await db_session.execute(
+                select(WorkflowRun.id, WorkflowRun.status).where(
+                    WorkflowRun.id.in_((broken_id, healthy_id))
+                )
+            )
+        ).all()
+    )
+    assert statuses[broken_id] == "waiting_task"
+    assert statuses[healthy_id] == "waiting_task"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_expires_run_that_keeps_refreshing_anchor(
+    db_session: AsyncSession,
+) -> None:
+    """P3-1：锚点被新子任务不断前移时，总墙钟上限仍要收口。"""
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "waiting_task"}},
+        execution_order=["md"],
+        nodes=[{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(hours=200),
+    )
+    # 1 小时前创建的子任务把活动锚点前移：按「距上次活动」判据不会超时
+    # （MD 预算 86.4h），但 run 已经活了 200h，超过硬上限 172.8h。
+    await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        status=TaskStatus.SUCCESS.value,
+        created_at=utcnow() - timedelta(hours=1),
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 1
+    assert run.status == "failure"
+    assert "hard cap" in (run.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_reconcile_uses_db_timeout_for_unregistered_custom_tool(
+    db_session: AsyncSession,
+) -> None:
+    """P2-3：自定义工具按库里真实的 resource_profile.timeout_minutes 推导预算。
+
+    修复前未登记 slug 按默认 60min 估 → 13h 的 run 被 12h floor 误杀。
+    """
+    owner, run = await _create_run(
+        db_session,
+        node_states={"custom": {"status": "running"}},
+        execution_order=["custom"],
+        nodes=[{"id": "custom", "kind": "tool", "tool_slug": "custom-long-md"}],
+        created_at=utcnow() - timedelta(hours=13),
+    )
+    tool = Tool(
+        owner_id=owner.id,
+        name="Custom Long Tool",
+        slug="custom-long-md",
+        status=ToolStatus.PUBLISHED.value,
+        is_public=True,
+    )
+    db_session.add(tool)
+    await db_session.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={
+            "type": "k8s_job",
+            "resource_profile": {"timeout_minutes": 1440},
+        },
+    )
+    db_session.add(version)
+    await db_session.flush()
+    tool.current_version_id = version.id
+    await db_session.commit()
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 1
+    assert run.status == "waiting_task"
+    assert run.error_message is None
 
 
 @pytest.mark.asyncio
