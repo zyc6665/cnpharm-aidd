@@ -192,6 +192,38 @@ def test_timeout_derives_parallel_critical_path_not_sum() -> None:
     assert timeout_seconds >= 72 * 60 * 60
 
 
+def test_timeout_keeps_legal_graph_budgets_unchanged() -> None:
+    """返修验收：合法图的预算与返修前一致（loop/map 支持不能改变旧口径）。"""
+    md = {"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}
+    free_energy = {"id": "fe", "kind": "tool", "tool_slug": "gmx-mmpbsa"}
+    prep = {"id": "prep", "kind": "tool", "tool_slug": "builtin-protein-preparation"}
+
+    # 单 MD：4320min × 1.2 = 86.4h。
+    assert workflow_run_timeout_seconds({"nodes": [md], "edges": []}) == 311_040
+    # 并行：MD 与自由能同时跑，关键路径取 max，仍是 86.4h。
+    assert (
+        workflow_run_timeout_seconds({"nodes": [md, free_energy], "edges": []})
+        == 311_040
+    )
+    # 完整预设：60min 前处理串在 MD 前，(60+4320)min × 1.2 = 87.6h。
+    assert (
+        workflow_run_timeout_seconds(
+            {
+                "nodes": [prep, md],
+                "edges": [{"source": "prep", "target": "md"}],
+            }
+        )
+        == 315_360
+    )
+    # 无工具节点：12h 下限。
+    assert (
+        workflow_run_timeout_seconds(
+            {"nodes": [{"id": "input", "kind": "input"}], "edges": []}
+        )
+        == 43_200
+    )
+
+
 def test_timeout_falls_back_to_floor_for_invalid_definition() -> None:
     assert workflow_run_timeout_seconds({}) == 43_200
     assert workflow_run_timeout_seconds(None) == 43_200
@@ -281,6 +313,196 @@ def test_timeout_falls_back_when_dependency_map_fails_and_edges_unusable(
     )
 
     assert workflow_run_timeout_seconds(definition) == 43_200
+
+
+def test_timeout_counts_loop_iterations_from_body_budget() -> None:
+    """P1-1：loop 预算 = max_iterations × body 关键路径，不能恒为 0 退回 12h。
+
+    gromacs-md 单轮 4320min（72h），2 轮迭代的预算必须 ≥ 2×72h×1.2；
+    修复前 loop 节点按非工具节点处理权重为 0，整条链退化为 43,200。
+    """
+    definition = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "max_iterations": 2,
+                "body": [{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+            }
+        ],
+        "edges": [],
+    }
+
+    timeout_seconds = workflow_run_timeout_seconds(definition)
+
+    assert timeout_seconds == 622_080
+    assert timeout_seconds >= int(2 * 72 * 60 * 60 * 1.2)
+    assert timeout_seconds != 43_200
+
+
+def test_timeout_counts_map_node_explicitly() -> None:
+    """P1-1：map 节点按自己的工具显式计入预算，不依赖 kind='tool' 的偶然判定。
+
+    map 子任务分批创建、活动锚点随每批前移，单件时限就是该节点对预算的贡献。
+    """
+    definition = {
+        "nodes": [
+            {
+                "id": "dock",
+                "kind": "map",
+                "tool_slug": "gromacs-md",
+                "over": "workflow_input:ligands",
+                "max_parallelism": 4,
+            }
+        ],
+        "edges": [],
+    }
+
+    # 单件 4320min × 1.2 = 311,040s；不能因为是 map 节点就退回 12h。
+    assert workflow_run_timeout_seconds(definition) == 311_040
+
+
+def test_timeout_counts_both_condition_branches_in_critical_path() -> None:
+    """P3：condition 的 true/false 两条分支边都要并入依赖图。
+
+    ``workflow_dependency_map`` 为调度刻意忽略 branch 边；若超时推导也忽略，
+    分支节点会变成根节点，串行在 condition 前的 60min 上游就丢了：
+    预算会从 315,360 掉到 311,040。
+    """
+    definition = {
+        "nodes": [
+            {"id": "prep", "kind": "tool", "tool_slug": "builtin-protein-preparation"},
+            {
+                "id": "cond",
+                "kind": "condition",
+                "expression": {"op": "==", "left": "a", "right": "a"},
+            },
+            {"id": "md", "kind": "tool", "tool_slug": "gromacs-md"},
+            {"id": "fe", "kind": "tool", "tool_slug": "gmx-mmpbsa"},
+        ],
+        "edges": [
+            {"source": "prep", "target": "cond"},
+            {"source": "cond", "target": "md", "branch": "true"},
+            {"source": "cond", "target": "fe", "branch": "false"},
+        ],
+    }
+
+    assert workflow_run_timeout_seconds(definition) == 315_360
+
+
+def test_timeout_detects_cycle_and_falls_back_to_floor() -> None:
+    """P3：成环时拓扑排序覆盖不全，必须退回 12h 并给出 cycle 原因。"""
+    from app.services.workflow_run_timeout import workflow_run_timeout_decision
+
+    definition = {
+        "nodes": [
+            {"id": "a", "kind": "tool", "tool_slug": "gromacs-md"},
+            {"id": "b", "kind": "tool", "tool_slug": "gromacs-md"},
+        ],
+        "edges": [
+            {"source": "a", "target": "b"},
+            {"source": "b", "target": "a"},
+        ],
+    }
+
+    timeout_seconds, reason = workflow_run_timeout_decision(definition)
+
+    assert timeout_seconds == 43_200
+    assert reason is not None
+    assert "cycle" in reason
+
+
+def test_timeout_caps_pathological_graph_size_and_derived_value() -> None:
+    """P2-2：持锁推导必须有界——图规模超限回退 12h，推导值按平台上限封顶。"""
+    too_many_nodes = {
+        "nodes": [{"id": f"n{i}", "kind": "input"} for i in range(513)],
+        "edges": [],
+    }
+    assert workflow_run_timeout_seconds(too_many_nodes) == 43_200
+
+    too_many_edges = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": [{"source": "a", "target": "a"}] * 2049,
+    }
+    assert workflow_run_timeout_seconds(too_many_edges) == 43_200
+
+    # 5 个 MD 串行：5×4320min×1.2 = 1,555,200s，超过 2×TASK_TIMEOUT_MAX_SECONDS
+    # （1,209,600s），必须截断而不是推出 18 天预算。
+    serial_md = {
+        "nodes": [
+            {"id": name, "kind": "tool", "tool_slug": "gromacs-md"}
+            for name in ("a", "b", "c", "d", "e")
+        ],
+        "edges": [
+            {"source": "a", "target": "b"},
+            {"source": "b", "target": "c"},
+            {"source": "c", "target": "d"},
+            {"source": "d", "target": "e"},
+        ],
+    }
+    assert workflow_run_timeout_seconds(serial_md) == 1_209_600
+
+    # loop 100 轮同理：不能被 max_iterations 放大到数月。
+    loop_100 = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "max_iterations": 100,
+                "body": [{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+            }
+        ],
+        "edges": [],
+    }
+    assert workflow_run_timeout_seconds(loop_100) == 1_209_600
+
+
+def test_timeout_prefers_real_tool_timeout_for_custom_slug() -> None:
+    """P2-3：未登记 slug 不能按默认 60min 估，调用方传入真实时限后应按它推导。"""
+    definition = {
+        "nodes": [{"id": "custom", "kind": "tool", "tool_slug": "custom-long-md"}],
+        "edges": [],
+    }
+
+    # 平台工具表未登记：默认 60min × 1.2 仍低于 12h 下限。
+    assert workflow_run_timeout_seconds(definition) == 43_200
+
+    # 数据库里的真实 resource_profile.timeout_minutes = 1440（24h）：
+    # 1440min × 1.2 = 103,680s，不应再被 12h 误杀。
+    assert (
+        workflow_run_timeout_seconds(
+            definition, tool_timeout_minutes={"custom-long-md": 1440}
+        )
+        == 103_680
+    )
+
+
+def test_timeout_reports_inner_exception_when_explicit_edges_unusable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3：降级路径的日志要带上内层异常（显式边为何不可用），不能只报外层。"""
+    from app.services.workflow_run_timeout import workflow_run_timeout_decision
+
+    definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": [{"source": "a", "target": "ghost"}],
+    }
+
+    def failing_dependency_map(_definition):
+        raise RuntimeError("dependency map unavailable")
+
+    monkeypatch.setattr(
+        "app.services.workflow_run_timeout.workflow_dependency_map",
+        failing_dependency_map,
+    )
+
+    timeout_seconds, reason = workflow_run_timeout_decision(definition)
+
+    assert timeout_seconds == 43_200
+    assert reason is not None
+    assert "dependency map failed" in reason
+    assert "explicit edges unavailable" in reason
+    assert "unknown node" in reason
 
 
 @pytest.mark.asyncio
