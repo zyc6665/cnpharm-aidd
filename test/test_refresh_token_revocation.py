@@ -40,6 +40,7 @@ from app.services import refresh_token_store  # noqa: E402
 
 MEMBER_USERNAME = "revoke-member"
 ADMIN_USERNAME = "revoke-admin"
+REFRESH_COOKIE = "cpumodel_refresh"
 OLD_PASSWORD = "OldPassword-123"
 NEW_PASSWORD = "NewPassword-456"
 ADMIN_PASSWORD = "AdminPassword-789"
@@ -350,6 +351,17 @@ async def test_concurrent_refresh_race_does_not_revoke_other_sessions(
     assert "已被使用" not in loser.text
     # 竞态降级必须留痕，便于事后判断是否被利用。
     assert "rotation race" in caplog.text
+
+    # 落败方的响应必须清掉认证 Cookie：否则浏览器保留旧 refresh，下一次自动
+    # 刷新会命中 REUSE 预检查，把赢家刚轮换出的会话一起吊销（P2-1）。
+    cleared = [
+        header
+        for header in loser.headers.get_list("set-cookie")
+        if header.startswith(f"{REFRESH_COOKIE}=")
+    ]
+    assert cleared, "ROTATE_RACE 响应必须下发清除 refresh Cookie 的 Set-Cookie"
+    assert "max-age=0" in cleared[0].lower(), cleared[0]
+    assert not api_client.cookies.get(REFRESH_COOKIE), "浏览器不应继续持有旧 refresh"
 
     # 关键验收：设备 B 与赢家刚拿到的新令牌都必须仍然可用。
     alive_b = await _refresh_with_body(api_client, session_b["refresh_token"])
