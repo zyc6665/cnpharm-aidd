@@ -231,6 +231,8 @@ def test_timeout_rejects_structurally_invalid_graph_instead_of_underestimating()
         },
         # 4. 节点列表混入非对象（workflow_nodes 会静默过滤，必须显式拦）
         {"nodes": [md_node, "oops"], "edges": []},
+        # 5. 边列表混入非对象（workflow_edges 会静默过滤，必须显式拦，Q-31）
+        {"nodes": [md_node], "edges": ["not an edge"]},
     ]
 
     for definition in malformed_definitions:
@@ -241,6 +243,44 @@ def test_timeout_rejects_structurally_invalid_graph_instead_of_underestimating()
     assert (
         workflow_run_timeout_seconds({"nodes": [md_node], "edges": []}) == 311_040
     )
+
+
+def test_timeout_uses_explicit_edges_when_dependency_map_fails(monkeypatch) -> None:
+    """依赖映射读取失败但显式边可用：仍按显式边推导，不降到 12h（Q-31）。"""
+    definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": [],
+    }
+
+    def failing_dependency_map(_definition):
+        raise RuntimeError("dependency map unavailable")
+
+    monkeypatch.setattr(
+        "app.services.workflow_run_timeout.workflow_dependency_map",
+        failing_dependency_map,
+    )
+
+    assert workflow_run_timeout_seconds(definition) == 311_040
+
+
+def test_timeout_falls_back_when_dependency_map_fails_and_edges_unusable(
+    monkeypatch,
+) -> None:
+    """依赖映射失败且显式边引用未知节点：显式边也不可用，整体退回 12h。"""
+    definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": [{"source": "a", "target": "ghost"}],
+    }
+
+    def failing_dependency_map(_definition):
+        raise RuntimeError("dependency map unavailable")
+
+    monkeypatch.setattr(
+        "app.services.workflow_run_timeout.workflow_dependency_map",
+        failing_dependency_map,
+    )
+
+    assert workflow_run_timeout_seconds(definition) == 43_200
 
 
 @pytest.mark.asyncio
@@ -785,6 +825,53 @@ async def test_reconcile_survives_dirty_definition_before_healthy_run(
     dirty.definition = {
         "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
         "edges": None,
+    }
+    _, healthy = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        created_at=utcnow() - timedelta(minutes=1),
+    )
+    dirty_id = str(dirty.id)
+    healthy_id = str(healthy.id)
+    await db_session.commit()
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 2
+    statuses = dict(
+        (
+            await db_session.execute(
+                select(WorkflowRun.id, WorkflowRun.status).where(
+                    WorkflowRun.id.in_((dirty_id, healthy_id))
+                )
+            )
+        ).all()
+    )
+    assert statuses[dirty_id] == "waiting_task"
+    assert statuses[healthy_id] == "waiting_task"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_survives_non_object_edges_before_healthy_run(
+    db_session: AsyncSession,
+) -> None:
+    """非对象边触发 12h 兜底，后续健康 run 仍要处理且不能变终态（Q-31）。"""
+    _, dirty = await _create_run(
+        db_session,
+        node_states={"a": {"status": "running"}},
+        execution_order=["a"],
+        nodes=[{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(minutes=2),
+    )
+    # workflow_edges 会静默过滤的非对象边；预算推导必须内部兜底为 12h。
+    dirty.definition = {
+        "nodes": [{"id": "a", "kind": "tool", "tool_slug": "gromacs-md"}],
+        "edges": ["not an edge"],
     }
     _, healthy = await _create_run(
         db_session,
