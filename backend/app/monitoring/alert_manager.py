@@ -210,6 +210,10 @@ class AlertManager:
     async def _check_cooldown(self, dedupe_key: str, cooldown: int) -> bool:
         """检查冷却时间
 
+        去重/冷却状态外置到缓存，用 ``SET NX EX`` 原子占位：prefork 多进程
+        或重启后，同一个 dedupe_key 在冷却窗口内也只有一个进程能发出告警。
+        缓存不可用时退回进程内 ``_last_alert_times``，单进程语义保持不变。
+
         Args:
             dedupe_key: 去重键
             cooldown: 冷却时间（秒）
@@ -217,6 +221,31 @@ class AlertManager:
         Returns:
             bool: 是否可以发送
         """
+        if cooldown <= 0:
+            return True
+
+        ttl = max(int(cooldown), 1)
+        try:
+            from app.cache.factory import get_cache_backend
+
+            acquired = await get_cache_backend().set(
+                f"alert:cooldown:{dedupe_key}",
+                "1",
+                ex=ttl,
+                nx=True,
+            )
+            if acquired is False:
+                logger.debug(f"Alert suppressed (shared cooldown): {dedupe_key}")
+                return False
+            self._last_alert_times[dedupe_key] = utcnow()
+            return True
+        except Exception:
+            logger.warning(
+                "共享告警冷却检查失败，退回进程内冷却: %s",
+                dedupe_key,
+                exc_info=True,
+            )
+
         last_time = self._last_alert_times.get(dedupe_key)
         if last_time is None:
             return True
