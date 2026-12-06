@@ -23,26 +23,24 @@ from app.database.session import get_db
 from app.models.users import User
 from app.schemas.uploads import UploadCompleteRequest, UploadSessionCreate
 from app.services import uploads as uploads_service
-from app.services.project_access import require_project_role
+from app.services.rbac import require_project_write
 
 router = APIRouter(prefix="/uploads", tags=["分片上传"])
-
-#: 项目内允许创建/续传/合并/取消上传会话的角色。
-WRITE_ROLES = ("owner", "editor")
 
 
 async def _load_authorized_session(db: AsyncSession, *, upload_id: str, user: User):
     """取会话并校验调用者在会话所属项目里有写权限。
 
-    先解析会话再判权限，是为了让「别人的上传 id」也走 404 而不是 403——两者都能
-    不暴露存在性，但 404 与「会话不存在」语义一致，前端无需区分。
+    先解析会话再判权限：会话不存在直接 404；调用者不是会话所属项目的成员时，
+    ``require_project_role`` 也返回 404「研究项目不存在」（不暴露项目存在性）；
+    调用者是项目成员但角色不是 owner/editor（如 viewer）时返回 403。
+    本层**不按 ``created_by`` 限制**：同项目的写角色协作者可以操作彼此的上传会话。
     """
     session = await uploads_service.get_upload_session(db, upload_id=upload_id)
-    await require_project_role(
+    await require_project_write(
         db,
         project_id=str(session.project_id),
         user=user,
-        allowed_roles=WRITE_ROLES,
     )
     return session
 
@@ -55,11 +53,10 @@ async def create_upload(
     db: AsyncSession = Depends(get_db),
 ):
     """创建分片上传会话（幂等：同 project + 同幂等键返回同一会话）。"""
-    await require_project_role(
+    await require_project_write(
         db,
         project_id=data.project_id,
         user=current_user,
-        allowed_roles=WRITE_ROLES,
     )
     session = await uploads_service.create_upload_session(
         db,
