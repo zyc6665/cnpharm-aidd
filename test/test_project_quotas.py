@@ -1366,6 +1366,11 @@ async def test_create_task_blocked_by_quota_records_rejected_task_row(
         )
     ).scalar_one()
     assert rejected_input.params == {}
+    # 被配额拒绝的提交不是工作流任务：归属三列必须全 NULL，否则伪造的
+    # routing 键会以另一种形式落库（Q-08b）。
+    assert rejected.workflow_run_id is None
+    assert rejected.workflow_node_id is None
+    assert rejected.workflow_node_attempt is None
 
     # 关键：不允许留下 PENDING 空壳。
     pending = (

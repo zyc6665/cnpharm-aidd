@@ -6,8 +6,61 @@ from sqlalchemy import Text, cast, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.exceptions import ConflictException
 from app.common.task_context import task_project_id
 from app.models.tasks import Task, TaskInput, TaskStatus
+
+# 归属五元组里，run/node/attempt 由 SQL 条件过滤，剩下这两个维度的失配
+# 说明「三元组已被占用，但占用的不是本次调度」。
+MISMATCH_PROJECT = "project_id"
+MISMATCH_TOOL_VERSION = "tool_version_id"
+MISMATCH_OCCUPANCY = "occupancy"
+
+
+class WorkflowTaskAttributionConflict(ConflictException):
+    """工作流节点的幂等键已被另一条任务占用，且归属校验不通过。
+
+    为什么必须显式抛出（而不是 ``return None`` 让调用方去新建）：唯一索引
+    ``uq_tasks_workflow_node_attempt`` 是全量唯一（迁移 20261030_06），被占用的
+    ``(run, node, attempt)`` 不会因为「查不到」而释放。旧实现 ``return None``
+    后调用方继续建任务，撞唯一键 → ``IntegrityError`` → 回查仍失配 → 裸 ``raise``，
+    该节点在每一轮 reconcile 都冒 500、永不推进（Q-08 返修）。
+
+    这个异常携带占位任务与失配维度，调度器据此把节点标记为失败并给出可读原因。
+    """
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        attempt: int,
+        occupied_task_id: str | None,
+        mismatched_dimensions: tuple[str, ...],
+    ) -> None:
+        self.run_id = str(run_id)
+        self.node_id = str(node_id)
+        self.attempt = int(attempt)
+        self.occupied_task_id = (
+            str(occupied_task_id) if occupied_task_id is not None else None
+        )
+        self.mismatched_dimensions = tuple(mismatched_dimensions)
+        dimensions = ", ".join(self.mismatched_dimensions) or MISMATCH_OCCUPANCY
+        super().__init__(
+            "Workflow node task is occupied by another task: "
+            f"run_id={self.run_id} node_id={self.node_id} "
+            f"attempt={self.attempt} occupied_task_id={self.occupied_task_id} "
+            f"mismatched={dimensions}",
+            detail={
+                "reason": "workflow_task_attribution_conflict",
+                "run_id": self.run_id,
+                "node_id": self.node_id,
+                "attempt": self.attempt,
+                "occupied_task_id": self.occupied_task_id,
+                "mismatched_dimensions": list(self.mismatched_dimensions),
+            },
+        )
+
 
 # 这些状态下的节点任务仍代表一次有效调度；终态 FAILURE/CANCELED/TIMEOUT/REJECTED
 # 允许同一节点重新建任务（数据库幂等键此时已随旧任务存在，故重试走「就地重试」
@@ -56,15 +109,23 @@ async def find_existing_workflow_node_task(
     )
     found = result.scalar_one_or_none()
     if found is not None:
-        return (
-            found
-            if _claim_matches(
-                found,
-                project_id=project_id,
-                tool_version_id=tool_version_id,
-            )
-            else None
+        mismatches = _claim_mismatches(
+            found,
+            project_id=project_id,
+            tool_version_id=tool_version_id,
         )
+        if mismatches:
+            # 三元组仍被这一行占着（唯一索引全量生效）。返回 None 会让调用方
+            # 新建任务并撞唯一键，所以这里必须把「被占用但不是本次调度」显式
+            # 报告给调度器，由它把节点标记失败（Q-08 返修 P1）。
+            raise WorkflowTaskAttributionConflict(
+                run_id=run_id,
+                node_id=node_id,
+                attempt=attempt,
+                occupied_task_id=found.id,
+                mismatched_dimensions=tuple(mismatches),
+            )
+        return found
 
     legacy = await _find_legacy_task_by_params(
         db,
@@ -89,6 +150,25 @@ async def find_existing_workflow_node_task(
     )
 
 
+def _claim_mismatches(
+    task: Task,
+    *,
+    project_id: str | None,
+    tool_version_id: str | None,
+) -> list[str]:
+    """五元组里 run/node/attempt 已在 SQL 过滤，这里补 project / tool_version。"""
+    mismatches: list[str] = []
+    if project_id is not None:
+        task_project = task_project_id(task)
+        if task_project is None or str(task_project) != str(project_id):
+            mismatches.append(MISMATCH_PROJECT)
+    if tool_version_id is not None:
+        task_version = getattr(task, "tool_version_id", None)
+        if task_version is None or str(task_version) != str(tool_version_id):
+            mismatches.append(MISMATCH_TOOL_VERSION)
+    return mismatches
+
+
 def _claim_matches(
     task: Task,
     *,
@@ -96,15 +176,11 @@ def _claim_matches(
     tool_version_id: str | None,
 ) -> bool:
     """五元组里 run/node/attempt 已在 SQL 过滤，这里补 project / tool_version。"""
-    if project_id is not None:
-        task_project = task_project_id(task)
-        if task_project is None or str(task_project) != str(project_id):
-            return False
-    if tool_version_id is not None:
-        task_version = getattr(task, "tool_version_id", None)
-        if task_version is None or str(task_version) != str(tool_version_id):
-            return False
-    return True
+    return not _claim_mismatches(
+        task,
+        project_id=project_id,
+        tool_version_id=tool_version_id,
+    )
 
 
 # 历史任务只能按服务端上下文写入的**规范键名**认领。旧驼峰拼写（
@@ -239,3 +315,30 @@ async def _find_by_snapshot(
         )
     )
     return result.scalars().first()
+
+
+async def find_task_occupying_workflow_node(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    node_id: str,
+    attempt: int,
+) -> Task | None:
+    """Return the row holding ``(run, node, attempt)`` regardless of status.
+
+    唯一索引不区分状态：一条已终态（FAILURE/CANCELED/...）的行同样占着三元组。
+    精确查询只认 ACTIVE 状态，所以插入撞唯一键后仍可能「查不到」占用者；这里
+    补一次不带状态过滤的查询，让调用方能把控制流变成明确的归属冲突，而不是
+    裸 ``raise IntegrityError``（Q-08 返修 P1）。
+    """
+    result = await db.execute(
+        select(Task)
+        .where(
+            Task.workflow_run_id == str(run_id),
+            Task.workflow_node_id == str(node_id),
+            Task.workflow_node_attempt == int(attempt),
+        )
+        .order_by(Task.created_at.desc(), Task.id.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()

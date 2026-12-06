@@ -30,7 +30,10 @@ from app.services.standard_input_slots import (
     artifact_input_slots_for_run,
     tool_accepts_standard_input_bindings,
 )
-from app.services.tool_contracts import build_tool_contract
+from app.services.tool_contracts import (
+    RESERVED_WORKFLOW_PARAM_NAMESPACE,
+    build_tool_contract,
+)
 from app.services.workflow_run_input_sources import (
     WorkflowInputSources,
     resolve_workflow_input_sources,
@@ -51,14 +54,6 @@ RunSurface = Literal["tool_detail", "standalone_node", "workflow_node", "agent_p
 # user-facing ``parameters_schema`` and must not trip ``additionalProperties``.
 # Routing/lineage keys that only the server-side workflow context may set.
 # A normal (non-workflow) submission must not persist them (Q-08).
-WORKFLOW_ATTRIBUTION_PARAM_KEYS = frozenset({
-    "workflow_run_id",
-    "workflow_node_id",
-    "workflow_definition_id",
-    "workflow_node_type",
-    "workflow_node_attempt",
-})
-
 _PLATFORM_INJECTED_PARAM_KEYS = frozenset({
     "workflow_run_id",
     "workflow_node_id",
@@ -71,6 +66,18 @@ _PLATFORM_INJECTED_PARAM_KEYS = frozenset({
     "input_files",
     "builtin_inputs",
 })
+
+
+# 保留命名空间的声明在 ``tool_contracts.RESERVED_WORKFLOW_PARAM_NAMESPACE``：
+# ``workflow_`` 前缀整体保留，工具契约声明同前缀参数也不会被持久化（Q-08b）。
+def is_reserved_workflow_param(name: Any) -> bool:
+    """Whether ``name`` lives in the platform-reserved ``workflow_`` namespace.
+
+    ``workflow_`` 前缀是平台保留的参数命名空间（Q-08b）。这些键只由服务端的
+    工作流归属上下文写入；客户端提交的同名值在落库前一律剥除，即使工具的
+    ``parameters_schema`` 显式声明了它们。工具契约不得占用该前缀。
+    """
+    return str(name).startswith(RESERVED_WORKFLOW_PARAM_NAMESPACE)
 
 
 @dataclass(frozen=True)
@@ -465,12 +472,13 @@ def strip_client_workflow_attribution_params(
 
     Q-08b：不再豁免工具 schema 声明的同名字段。历史认领侧只接受服务端上下
     文写入的规范键名，若这里因为 schema 碰撞而放过同名值，客户端仍能伪造
-    一条可被认领的 params。规范键名属于保留命名空间，工具契约不能占用。
+    一条可被认领的 params。``workflow_`` 前缀整体属于保留命名空间，工具契约
+    不能占用；同前缀的任何键都在这里剥除。
     """
     return {
         key: value
         for key, value in params.items()
-        if key not in WORKFLOW_ATTRIBUTION_PARAM_KEYS
+        if not is_reserved_workflow_param(key)
     }
 
 

@@ -9,13 +9,11 @@ from typing import Any, Iterator
 
 
 PROJECT_ID_KEY = "project_id"
-WORKFLOW_ATTRIBUTION_PARAM_KEYS = frozenset(
-    {
-        "workflow_run_id",
-        "workflow_node_id",
-        "workflow_node_attempt",
-    }
-)
+
+# 工作流 routing 参数属于平台保留命名空间，唯一真源是
+# ``app.services.tool_contracts.RESERVED_WORKFLOW_PARAM_NAMESPACE``：剥除逻辑在
+# ``app.services.run_preparation.is_reserved_workflow_param``。这里不再维护
+# 第二份键集合，避免两份名单漂移（Q-08 返修 P3）。
 
 
 @dataclass(frozen=True)

@@ -27,7 +27,13 @@ from app.services.project_migration import ensure_migration_project_for_owner
 from app.services.project_quotas import check_submission_allowed
 from app.services.rbac import require_project_action
 from app.services.run_input_normalization import normalize_string_mapping
-from app.services.workflow_task_lookup import find_existing_workflow_node_task
+from app.services.workflow_task_lookup import (
+    MISMATCH_OCCUPANCY,
+    WorkflowTaskAttributionConflict,
+    _claim_mismatches,
+    find_existing_workflow_node_task,
+    find_task_occupying_workflow_node,
+)
 from app.services.run_preparation import (
     PreparedRun,
     RunContext,
@@ -885,24 +891,52 @@ async def create_and_schedule_tool_task(
             raise
         # 并发/重复调度同一工作流节点：唯一约束已拒绝第二条插入，回查先落库
         # 的那条并原样返回（幂等语义），不让它冒成 500。
+        claim_project_id = (
+            workflow_context.project_id
+            if workflow_context is not None
+            else task_project_id(task)
+        )
+        claim_tool_version_id = (
+            workflow_context.tool_version_id
+            if workflow_context is not None
+            else command.tool_version_id
+        )
+        # 精确命中但归属失配时，lookup 会抛 ``WorkflowTaskAttributionConflict``；
+        # 那条行仍占着唯一键，不能回退成「没找到 → 再建一次」。
         existing = await find_existing_workflow_node_task(
             db,
             run_id=workflow_run_id,
             node_id=workflow_node_id,
             attempt=workflow_node_attempt or 1,
-            project_id=(
-                workflow_context.project_id
-                if workflow_context is not None
-                else task_project_id(task)
-            ),
-            tool_version_id=(
-                workflow_context.tool_version_id
-                if workflow_context is not None
-                else command.tool_version_id
-            ),
+            project_id=claim_project_id,
+            tool_version_id=claim_tool_version_id,
         )
         if existing is None:
-            raise
+            # 唯一索引不区分状态：占用者可能是已终态行，精确查询（只认 ACTIVE）
+            # 看不到它。补一次全量查询，把可识别的占用变成受控冲突；真查不到
+            # 才保留原始 IntegrityError。
+            occupant = await find_task_occupying_workflow_node(
+                db,
+                run_id=workflow_run_id,
+                node_id=workflow_node_id,
+                attempt=workflow_node_attempt or 1,
+            )
+            if occupant is None:
+                raise
+            raise WorkflowTaskAttributionConflict(
+                run_id=workflow_run_id,
+                node_id=workflow_node_id,
+                attempt=workflow_node_attempt or 1,
+                occupied_task_id=occupant.id,
+                mismatched_dimensions=tuple(
+                    _claim_mismatches(
+                        occupant,
+                        project_id=claim_project_id,
+                        tool_version_id=claim_tool_version_id,
+                    )
+                    or [MISMATCH_OCCUPANCY]
+                ),
+            ) from None
         logger.info(
             "工作流节点任务已存在，返回既有任务: run_id=%s node_id=%s task_id=%s",
             workflow_run_id,
