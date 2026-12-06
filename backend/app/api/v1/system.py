@@ -366,9 +366,19 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
     overall_status, _services = await _collect_health_status(
         db, _readiness_probe_failure_streaks
     )
-    # 刻意让 degraded 也返回 200：degraded 表示非核心依赖（如缓存）连续失败，
-    # 业务仍可服务。若这里返回 503，编排层会反复摘流量/重启 Pod，反而放大抖动；
-    # 核心依赖真正不可用时状态是 unhealthy，由这里 503 与 /health 告警共同覆盖。
+    # 刻意让 degraded 也返回 200，这是**有代价的取舍**，必须写清楚：
+    #
+    # 实际映射（见 _collect_health_status）：db / schema 异常 → unhealthy（503）；
+    # cache、storage、tool_package、executor_gateway、celery 任一异常 → degraded（**仍 200**）。
+    # 也就是说 celery 无 worker 或 executor gateway 不可用时，Pod 仍被判为 Ready 并接流量，
+    # 此时用户提交的任务**必然失败**——这是已知窗口，不是"非核心依赖"那么简单。
+    #
+    # 为什么仍然返回 200：这三类依赖在部署初期/滚动更新时抖动频繁，一旦 503 会被编排层
+    # 反复摘流量与重启 Pod，把"局部依赖抖动"放大成"整服务不可用"。当前选择是把判据交给
+    # /health（管理页可见）与告警链路（Q-23/Q-27），而不是交给 kubelet 重启。
+    #
+    # 若要改成"核心依赖不可用即 503"，把 celery / executor_gateway 的分支从 degraded
+    # 改为 unhealthy 即可（一行判断），但需同步调整部署就绪探针与滚动更新策略。
     http_status = 200 if overall_status in {"healthy", "degraded"} else 503
     if http_status == 503:
         logger.warning("就绪检查失败: status=%s", overall_status)
