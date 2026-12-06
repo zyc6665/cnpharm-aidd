@@ -35,6 +35,14 @@ def _reset_alert_singletons(monkeypatch: pytest.MonkeyPatch):
     alert_rules._rule_engine = None
     alert_manager_module._alert_manager = None
 
+    # 告警去重与采集健康状态现在放在共享缓存里：每个用例换一份新的
+    # Memory 后端，既不跨用例串状态，也不会去连真实 Redis。
+    shared_cache = MemoryCacheBackend()
+    monkeypatch.setattr(
+        "app.cache.factory.get_cache_backend",
+        lambda *args, **kwargs: shared_cache,
+    )
+
     async def _constant_metric() -> float:
         return 0.0
 
