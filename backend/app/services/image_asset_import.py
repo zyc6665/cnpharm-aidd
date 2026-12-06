@@ -504,6 +504,19 @@ async def import_image_archive(
             logger.warning(
                 "镜像导入暂存目录清理失败，需人工清理: %s (%s)", work_dir, exc
             )
+        except asyncio.CancelledError:
+            # 清理调用自身的 future 已排队后被 shutdown(cancel_futures=True)
+            # 取消：执行器可能已关闭，不能再经线程池；同步兜底清理，删失败
+            # 留痕（路径 + 原因），最后必须重抛取消，不能吞掉调用方的取消语义。
+            try:
+                _remove_tree(work_dir)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning(
+                    "镜像导入暂存目录清理失败，需人工清理: %s (%s)", work_dir, exc
+                )
+            raise
 
 
 async def import_docker_save(*args, **kwargs) -> dict:

@@ -21,7 +21,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -625,3 +627,105 @@ async def test_temp_dir_cleanup_failure_is_logged(
         if record.levelno == logging.WARNING
     ]
     assert any(str(staging["dir"]) in message for message in messages), messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cleanup_fails", [False, True], ids=["cleanup-ok", "cleanup-fail"]
+)
+async def test_cancelled_cleanup_future_does_not_leak_temp_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cleanup_fails: bool,
+) -> None:
+    """清理 future 入队后被 shutdown 取消，必须同步兜底并重抛取消（Q-30）。
+
+    ``_run_blocking`` 的同步兜底只在 ``run_in_executor`` 入队抛
+    ``RuntimeError`` 时生效。若清理调用已成功排队，随后
+    ``shutdown(cancel_futures=True)`` 把它取消，``await`` 会抛
+    ``CancelledError``；``finally`` 不兜底就会静默泄漏暂存目录，调用方也拿
+    不到取消语义。本用例占住执行器，让清理 future 只能排队再被取消。
+    """
+    from app.services import image_asset_import as image_module
+
+    archive_path = tmp_path / "image.tar"
+    _build_docker_archive(archive_path)
+
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(executor)
+    release = threading.Event()
+    # 占住唯一工作线程，让 finally 里的清理 future 只能排队。
+    loop.run_in_executor(executor, release.wait, 10.0)
+
+    original_mkdtemp = image_module.mkdtemp
+    real_run_blocking = image_module._run_blocking
+    real_rmtree = shutil.rmtree
+    staging: dict[str, Path] = {}
+    cleanup_enqueued = threading.Event()
+
+    def recording_mkdtemp(*args, **kwargs):
+        path = original_mkdtemp(*args, **kwargs)
+        staging["dir"] = Path(path)
+        return path
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise PermissionError(13, "目录被占用", str(path))
+
+    async def controlled_run_blocking(func, /, *args, **kwargs):
+        if func is image_module._remove_tree:
+            cleanup_enqueued.set()
+            return await real_run_blocking(func, *args, **kwargs)
+        # 前面重活同步跑，占住执行器只为让清理 future 排队后被取消。
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(image_module, "mkdtemp", recording_mkdtemp)
+    monkeypatch.setattr(image_module, "RegistryClient", _FakeRegistryClient)
+    monkeypatch.setattr(image_module, "_run_blocking", controlled_run_blocking)
+    if cleanup_fails:
+        monkeypatch.setattr(image_module.shutil, "rmtree", failing_rmtree)
+
+    task = asyncio.create_task(
+        image_module.import_image_archive(
+            archive_path,
+            repository="aidd/test",
+            tag="v1",
+            archive_sha256="0" * 64,
+            archive_size_bytes=archive_path.stat().st_size,
+        )
+    )
+    try:
+        for _ in range(500):
+            if cleanup_enqueued.is_set() or task.done():
+                break
+            await asyncio.sleep(0.01)
+        assert cleanup_enqueued.is_set(), "清理 future 没有成功入队"
+
+        executor.shutdown(wait=False, cancel_futures=True)
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    try:
+        if cleanup_fails:
+            messages = [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno == logging.WARNING
+            ]
+            assert any(
+                str(staging["dir"]) in message for message in messages
+            ), messages
+        else:
+            assert not staging["dir"].exists(), "取消后留下了未清理的暂存目录"
+    finally:
+        # 用例失败（例如反向验证）时也别把测试暂存目录留在 %TEMP%。
+        real_rmtree(staging["dir"], ignore_errors=True)
