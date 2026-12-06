@@ -18,6 +18,7 @@ from app.common.time import utcnow
 from app.models.artifacts import ArtifactVersionFile
 from app.models.files import File, FileAccessLog
 from app.models.tasks import TaskInput, TaskOutput
+from app.models.traceability import TaskInputSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +51,11 @@ async def collect_file_reference_sources(
 ) -> Dict[str, List[str]]:
     """返回每个 ``file_id`` 仍被哪些表引用。
 
-    覆盖三张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
-    ``TaskOutput.file_ids``。后两者是 JSON 数组且无外键，数据库拦不住删除，
-    因此用 ``CAST(json AS TEXT) LIKE`` 预筛后，再在 Python 里按数组成员精确
-    判定，避免 ``file-1`` 误命中 ``file-10`` 之类的子串。
+    覆盖四张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
+    ``TaskOutput.file_ids`` 与 ``TaskInputSnapshot.file_id``。后三者无外键
+    （JSON 数组或裸 ``String(36)``），数据库拦不住删除。JSON 列先用
+    ``CAST(json AS TEXT) LIKE`` 预筛，再在 Python 里按数组成员精确判定，避免
+    ``file-1`` 误命中 ``file-10`` 之类的子串；快照列则直接按列等值查询。
 
     每张表只发一条 SQL（O(1) 往返），不随文件数量线性增长。软删清理与显式
     删除共用同一份引用判定，避免两处规则漂移。
@@ -86,6 +88,18 @@ async def collect_file_reference_sources(
                 continue
             if any(file_id in blob for blob in blobs):
                 sources[file_id].append(label)
+
+    # 快照是只追加的溯源记录，``file_id`` 为无外键的裸字符串；漏掉它会让
+    # 「任务已结束」的文件被删后仍留下指向空对象的快照。
+    snapshot_rows = await db.execute(
+        select(TaskInputSnapshot.file_id).where(
+            TaskInputSnapshot.file_id.in_(file_ids)
+        )
+    )
+    for (file_id,) in snapshot_rows.all():
+        key = str(file_id)
+        if key in sources and "TaskInputSnapshot" not in sources[key]:
+            sources[key].append("TaskInputSnapshot")
 
     return sources
 
