@@ -35,6 +35,7 @@ from app.database.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.files import File as FileModel  # noqa: E402
 from app.models.projects import Organization, Project, ProjectMember  # noqa: E402
+from app.models.uploads import UploadSession  # noqa: E402
 from app.models.users import User, UserRole, UserStatus  # noqa: E402
 from app.services import uploads as uploads_service  # noqa: E402
 
@@ -102,6 +103,34 @@ async def project(db_session: AsyncSession, users: dict[str, User]) -> Project:
     )
     db_session.add(
         ProjectMember(project_id=record.id, user_id=users[VIEWER].id, role="viewer")
+    )
+    await db_session.commit()
+    await db_session.refresh(record)
+    return record
+
+
+@pytest_asyncio.fixture
+async def second_project(
+    db_session: AsyncSession, users: dict[str, User]
+) -> Project:
+    """VIEWER 拥有的第二个项目；OWNER / OUTSIDER 都不是成员。
+
+    用于验证幂等键的作用域是 ``project_id + key``，不会跨项目复用他人的会话。
+    """
+
+    organization = Organization(name="Upload Lab Two", slug="upload-lab-two")
+    db_session.add(organization)
+    await db_session.flush()
+    record = Project(
+        organization_id=organization.id,
+        created_by=users[VIEWER].id,
+        name="Second upload program",
+        status="active",
+    )
+    db_session.add(record)
+    await db_session.flush()
+    db_session.add(
+        ProjectMember(project_id=record.id, user_id=users[VIEWER].id, role="owner")
     )
     await db_session.commit()
     await db_session.refresh(record)
@@ -826,3 +855,164 @@ async def test_expire_stale_upload_sessions_sweeps_only_expired(
     )
     assert stale_row is not None and stale_row.state == "EXPIRED"
     assert fresh_row is not None and fresh_row.state == "INITIATED"
+
+
+# ---------------------------------------------------------------------------
+# 16) 鉴权负向：未登录 / 非项目成员 / viewer 只读 / 跨项目幂等键
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_upload_endpoints_require_authentication(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+    """五个上传端点未带凭证一律 401，且不会产生任何会话。"""
+
+    create = await api_client.post(
+        "/api/v1/uploads",
+        headers={"X-Idempotency-Key": "anon-create"},
+        json={
+            "projectId": project.id,
+            "filename": "anon.sdf",
+            "size": 8,
+        },
+    )
+    read = await api_client.get("/api/v1/uploads/not-a-session")
+    part = await api_client.put(
+        "/api/v1/uploads/not-a-session/parts/1",
+        headers={"Content-Type": "application/octet-stream"},
+        content=b"x",
+    )
+    complete = await api_client.post(
+        "/api/v1/uploads/not-a-session:complete", json={"parts": []}
+    )
+    delete = await api_client.delete("/api/v1/uploads/not-a-session")
+
+    for response in (create, read, part, complete, delete):
+        assert response.status_code == 401, response.text
+    count = await db_session.scalar(select(func.count(UploadSession.id)))
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_non_project_member_cannot_create_upload(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+    """非项目成员创建会话 → 404（与项目访问既有约定一致，钉住具体码）。"""
+
+    create = await api_client.post(
+        "/api/v1/uploads",
+        headers=_headers(OUTSIDER, idempotency_key="outsider-create"),
+        json={
+            "projectId": project.id,
+            "filename": "outsider.sdf",
+            "size": 8,
+        },
+    )
+    assert create.status_code == 404, create.text
+    assert create.json()["message"] == "研究项目不存在"
+    count = await db_session.scalar(select(func.count(UploadSession.id)))
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_non_project_member_cannot_read_other_upload(
+    api_client: httpx.AsyncClient, project: Project
+) -> None:
+    """非项目成员拿他人的 uploadId 查询 → 404，而不是泄露会话存在性。"""
+
+    data = await _create_upload(
+        api_client, project.id, idempotency_key="owner-for-outsider"
+    )
+    read = await api_client.get(
+        f"/api/v1/uploads/{data['uploadId']}", headers=_headers(OUTSIDER)
+    )
+    assert read.status_code == 404, read.text
+    assert read.json()["message"] == "研究项目不存在"
+
+
+@pytest.mark.asyncio
+async def test_viewer_cannot_create_upload(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+    """viewer 是项目成员但无写角色：创建 → 403，且不产生会话。"""
+
+    create = await api_client.post(
+        "/api/v1/uploads",
+        headers=_headers(VIEWER, idempotency_key="viewer-create"),
+        json={
+            "projectId": project.id,
+            "filename": "viewer.sdf",
+            "size": 8,
+        },
+    )
+    assert create.status_code == 403, create.text
+    assert "没有执行此项目操作的权限" in create.text
+    count = await db_session.scalar(select(func.count(UploadSession.id)))
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_viewer_cannot_complete_upload(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+    """viewer 读取他人会话与完成上传均 403，会话状态不受影响。"""
+
+    data = await _create_upload(
+        api_client, project.id, idempotency_key="owner-for-viewer"
+    )
+    upload_id = data["uploadId"]
+
+    read = await api_client.get(
+        f"/api/v1/uploads/{upload_id}", headers=_headers(VIEWER)
+    )
+    assert read.status_code == 403, read.text
+
+    complete = await api_client.post(
+        f"/api/v1/uploads/{upload_id}:complete",
+        headers=_headers(VIEWER),
+        json={"parts": [{"partNumber": 1, "etag": "e"}]},
+    )
+    assert complete.status_code == 403, complete.text
+
+    session = await db_session.scalar(
+        select(UploadSession).where(UploadSession.id == upload_id)
+    )
+    assert session is not None and session.state == "INITIATED"
+
+
+@pytest.mark.asyncio
+async def test_idempotency_key_is_scoped_to_project(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+    project: Project,
+    second_project: Project,
+) -> None:
+    """同一幂等键跨项目不会复用他人会话（作用域是 project_id + key）。"""
+
+    shared_key = "shared-across-projects"
+    first = await _create_upload(
+        api_client, project.id, idempotency_key=shared_key
+    )
+
+    response = await api_client.post(
+        "/api/v1/uploads",
+        headers=_headers(VIEWER, idempotency_key=shared_key),
+        json={
+            "projectId": second_project.id,
+            "filename": "other-project.sdf",
+            "size": 12,
+        },
+    )
+    assert response.status_code == 200, response.text
+    second = response.json()["data"]
+
+    assert second["uploadId"] != first["uploadId"]
+    assert second["objectKey"].startswith(f"{second_project.id}/upload/")
+
+    rows = (await db_session.scalars(select(UploadSession))).all()
+    by_id = {row.id: row for row in rows}
+    assert by_id[first["uploadId"]].project_id == project.id
+    assert by_id[second["uploadId"]].project_id == second_project.id
+    assert by_id[second["uploadId"]].created_by == users[VIEWER].id
