@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Q
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, case, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 from typing import Optional, List
 from datetime import timedelta
@@ -651,30 +652,113 @@ async def _delete_statistics_row(db: AsyncSession, file: FileModel) -> None:
     db.expire(file, ["statistics"])
 
 
-async def _purge_file_record(db: AsyncSession, file: FileModel) -> None:
-    """按「先软删落库、再清对象、最后硬删行」的顺序删除单个文件。
+def _reference_conflict(file_id: str, labels: List[str], *, phase: str) -> ConflictException:
+    """构造引用守卫的 409： ``phase`` 区分首次检查后并发写入的引用来源。"""
+    return ConflictException(
+        "文件仍被产物或任务引用，无法删除",
+        detail={
+            "file_id": file_id,
+            "reference_sources": labels,
+            "detected_at": phase,
+        },
+    )
 
-    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库（这一步失败
-    必须向上传播）。随后对象清理失败只记日志并保留软删行：文件对用户已经不
-    可见，残留对象交给生命周期任务兜底重试，接口仍按成功返回。
+
+async def _lock_soft_deleted_file(
+    db: AsyncSession, file_id: str
+) -> Optional[FileModel]:
+    """在同一事务里锁定已软删的 ``files`` 行，返回最新对象。
+
+    ``FOR UPDATE`` 在 PostgreSQL 上会阻塞针对本行的 ``FOR KEY SHARE``（新增
+    ``ArtifactVersionFile`` 外键时自动获取），因此从复查到硬删提交之间不会再
+    插入新的外键引用。SQLite 不支持行级锁，会忽略该子句；下面的复查仍然生效。
     """
-    file_id = str(file.id)
-    file.deleted_at = utcnow()
-    await db.commit()
+    result = await db.execute(
+        select(FileModel)
+        .where(
+            FileModel.id == file_id,
+            FileModel.deleted_at.is_not(None),
+        )
+        .with_for_update()
+    )
+    return result.scalar_one_or_none()
+
+
+async def _purge_soft_deleted_file(db: AsyncSession, file_id: str) -> str:
+    """在行锁内复查引用，再清对象并硬删单个已软删文件。
+
+    返回 ``deleted`` / ``missing`` / ``storage_failed`` / ``row_failed``；
+    引用在初检之后才出现时抛 :class:`ConflictException`，由调用方按场景处理。
+    无论哪条失败路径，之前已提交的 ``deleted_at`` 都会保留，生命周期任务可重试。
+    """
+    file_record = await _lock_soft_deleted_file(db, file_id)
+    if file_record is None:
+        await db.rollback()
+        return "missing"
+
+    sources = await _referenced_sources(db, [file_record])
+    labels = sources.get(str(file_record.id)) or []
+    if labels:
+        await db.rollback()
+        raise _reference_conflict(file_id, labels, phase="before_object_delete")
 
     try:
-        await delete_stored_content(file)
+        await delete_stored_content(file_record)
     except Exception as exc:  # noqa: BLE001 - 对象清理失败不阻塞用户删除
+        await db.rollback()
         logger.error(
             "删除文件对象失败，保留软删记录待生命周期任务重试: file_id=%s 错误=%s",
             file_id,
             exc,
         )
-        return
+        return "storage_failed"
 
-    await _delete_statistics_row(db, file)
-    await db.delete(file)
+    # ``TaskInput/TaskOutput.file_ids`` 是 JSON 数组、没有外键，行锁挡不住应用层
+    # 追加；对象删除期间也可能插入新引用，因此硬删前必须在同一事务里再复查一次。
+    sources = await _referenced_sources(db, [file_record])
+    labels = sources.get(str(file_record.id)) or []
+    if labels:
+        await db.rollback()
+        raise _reference_conflict(file_id, labels, phase="before_row_delete")
+
+    try:
+        await _delete_statistics_row(db, file_record)
+        await db.delete(file_record)
+        await db.commit()
+    except IntegrityError as exc:
+        # 复查之后仍可能被外键引用抢先插入；此时绝不能把 500 或悬空引用抛给用户。
+        # 回滚只丢掉本事务的硬删尝试，先前提交的软删状态原样保留。
+        await db.rollback()
+        logger.warning(
+            "硬删文件遇到外键约束，保留软删记录: file_id=%s 错误=%s", file_id, exc
+        )
+        raise ConflictException(
+            "文件在删除过程中被引用，已保留软删状态",
+            detail={"file_id": file_id, "reason": "foreign_key_reference"},
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - 行删除失败时对象已清，保留软删待重试
+        await db.rollback()
+        logger.error(
+            "删除文件行失败，保留软删记录: file_id=%s 错误=%s", file_id, exc
+        )
+        return "row_failed"
+
+    return "deleted"
+
+
+async def _purge_file_record(db: AsyncSession, file: FileModel) -> None:
+    """按「先软删落库、再清对象、最后硬删行」的顺序删除单个文件。
+
+    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库（这一步失败
+    必须向上传播）。随后的硬删阶段复用 :func:`_purge_soft_deleted_file`：在行锁
+    内复查引用，并只在确认无人引用时清对象、删行。对象清理或行删除失败只记
+    日志并保留软删行，接口仍按成功返回。
+    """
+    file_id = str(file.id)
+    file.deleted_at = utcnow()
     await db.commit()
+
+    await _purge_soft_deleted_file(db, file_id)
 
 
 @router.delete("/{file_id}", response_model=dict)
@@ -771,44 +855,39 @@ async def batch_delete_files(
             continue
         deletable.append(file)
 
-    # 先把整批软删标记一次性落库，再逐条清对象；对象清理失败的保留软删状态。
+    # 先把整批软删标记一次性落库，再逐条在行锁内复查引用并清对象。
+    # 初检之后才出现的引用会让该条记入 failed_ids，但软删状态保留，绝不悬空。
     for file in deletable:
         file.deleted_at = utcnow()
     if deletable:
         await db.commit()
 
-    purged_ids: List[str] = []
-    for file in deletable:
-        try:
-            await delete_stored_content(file)
-        except Exception as exc:  # noqa: BLE001 - 单条对象清理失败不拖垮整批
-            failed_ids.append(str(file.id))
-            logger.error("批量删除文件对象失败: file_id=%s 错误=%s", file.id, exc)
-            continue
-        purged_ids.append(str(file.id))
-
-    # 硬删逐条独立提交：某一条失败（统计行、外键等）只进 failed_ids，不能把
+    # 逐条独立提交：某一条失败（引用、统计行、外键等）只进 failed_ids，不能把
     # 其它已经清掉对象的行一起回滚，否则整批只剩软删、对象却已丢失。
+    deletable_ids = [str(file.id) for file in deletable]
     deleted_count = 0
-    for file_id in purged_ids:
+    for file_id in deletable_ids:
         try:
-            result = await db.execute(
-                select(FileModel).where(FileModel.id == file_id)
+            outcome = await _purge_soft_deleted_file(db, file_id)
+        except ConflictException as exc:
+            failed_ids.append(file_id)
+            logger.warning(
+                "批量删除时文件被并发引用，保留软删: file_id=%s 错误=%s",
+                file_id,
+                exc,
             )
-            file = result.scalar_one_or_none()
-            if file is None:
-                # 并发请求已删掉该行：对象已清、行已不在，按成功计。
-                deleted_count += 1
-                continue
-            await _delete_statistics_row(db, file)
-            await db.delete(file)
-            await db.commit()
+            continue
         except Exception as exc:  # noqa: BLE001 - 单条失败隔离，不整批回滚
             await db.rollback()
             failed_ids.append(file_id)
             logger.error("批量删除文件行失败: file_id=%s 错误=%s", file_id, exc)
             continue
-        deleted_count += 1
+
+        if outcome in {"deleted", "missing"}:
+            # ``missing``：并发请求已删掉该行，对象已清或本就不在，按成功计。
+            deleted_count += 1
+        else:
+            failed_ids.append(file_id)
 
     return success_response(
         data={

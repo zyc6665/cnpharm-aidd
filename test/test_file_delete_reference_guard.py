@@ -451,6 +451,145 @@ async def test_batch_delete_isolates_row_failure(
     assert not broken_blob.exists()
 
 
+def _install_reference_after_initial_check(
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: AsyncSession,
+    file_id: str,
+) -> None:
+    """在首次引用检查返回后、硬删之前插入一条任务引用，复现 TOCTOU 窗口。"""
+    from app.api.v1 import files as files_module
+
+    original = files_module._referenced_sources
+    calls = 0
+
+    async def racing_reference_check(
+        db: AsyncSession, files: list[FileModel]
+    ) -> dict[str, list[str]]:
+        nonlocal calls
+        result = await original(db, files)
+        if calls == 0:
+            calls += 1
+            db.add(TaskInput(task_id="race-task", params={}, file_ids=[file_id]))
+            await db.commit()
+        return result
+
+    monkeypatch.setattr(
+        files_module, "_referenced_sources", racing_reference_check
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_rechecks_reference_inserted_after_initial_guard(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """初检通过后、硬删前插入引用 → 409，软删行保留，绝不悬挂。"""
+    record, blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="race-single"
+    )
+    record_id = str(record.id)
+    _install_reference_after_initial_check(
+        monkeypatch, db_session, record_id
+    )
+
+    response = await api_client.delete(
+        f"/api/v1/files/{record_id}",
+        headers={"Authorization": "Bearer owner-token"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["detected_at"] == "before_object_delete"
+    assert blob.exists(), "发现新引用时必须先保住对象字节"
+    retained = await db_session.get(FileModel, record_id)
+    assert retained is not None and retained.deleted_at is not None
+    # 引用与文件行都还在：没有留下悬挂引用。
+    race_input = await db_session.scalar(
+        select(TaskInput).where(TaskInput.task_id == "race-task")
+    )
+    assert race_input is not None
+    assert record_id in race_input.file_ids
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_rechecks_reference_inserted_after_initial_guard(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """批删同样在硬删前复查：被并发引用者进 failed_ids，另一条正常删除。"""
+    racing, racing_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="race-batch"
+    )
+    healthy, healthy_blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="race-batch-ok"
+    )
+    racing_id = str(racing.id)
+    healthy_id = str(healthy.id)
+    _install_reference_after_initial_check(
+        monkeypatch, db_session, racing_id
+    )
+
+    response = await api_client.post(
+        "/api/v1/files/batch-delete",
+        headers={"Authorization": "Bearer owner-token"},
+        json=[racing_id, healthy_id],
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["deleted_count"] == 1
+    assert payload["failed_ids"] == [racing_id]
+    assert racing_blob.exists(), "发现新引用时必须先保住对象字节"
+    retained = await db_session.get(FileModel, racing_id)
+    assert retained is not None and retained.deleted_at is not None
+    assert await db_session.get(FileModel, healthy_id) is None
+    assert not healthy_blob.exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_converts_hard_delete_integrity_error_to_409(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """硬删阶段的外键错误必须是 409 + 保留软删，不能向用户抛 500。"""
+    from app.api.v1 import files as files_module
+    from sqlalchemy.exc import IntegrityError
+
+    record, blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="fk-race"
+    )
+    record_id = str(record.id)
+
+    async def raise_integrity_error(db: AsyncSession, file: FileModel) -> None:
+        raise IntegrityError("DELETE FROM files", {}, Exception("simulated fk"))
+
+    monkeypatch.setattr(
+        files_module, "_delete_statistics_row", raise_integrity_error
+    )
+
+    response = await api_client.delete(
+        f"/api/v1/files/{record_id}",
+        headers={"Authorization": "Bearer owner-token"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["reason"] == "foreign_key_reference"
+    assert not blob.exists()
+    retained = await db_session.get(FileModel, record_id)
+    assert retained is not None and retained.deleted_at is not None
+
+
 @pytest.mark.asyncio
 async def test_batch_delete_rejects_more_than_limit(
     api_client: httpx.AsyncClient,
