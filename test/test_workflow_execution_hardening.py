@@ -339,6 +339,36 @@ def test_timeout_counts_loop_iterations_from_body_budget() -> None:
     assert timeout_seconds >= int(2 * 72 * 60 * 60 * 1.2)
     assert timeout_seconds != 43_200
 
+    # P1-1 返修：默认场景（DEFAULT_LOOP_ITERATIONS=10）之外，5 轮 72h MD 的
+    # 合法 loop 也不能被上限截断——5×259,200×1.2 = 1,555,200s（18 天），
+    # 旧的 2×TASK_TIMEOUT_MAX_SECONDS（14 天）上限会把它压到 1,209,600s。
+    loop_5 = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "max_iterations": 5,
+                "body": [{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+            }
+        ],
+        "edges": [],
+    }
+    assert workflow_run_timeout_seconds(loop_5) == 1_555_200
+
+    # 默认场景本身（未写 max_iterations = DEFAULT_LOOP_ITERATIONS = 10 轮）
+    # 是 30 天，必须完整保留：10×72h×1.2 = 3,110,400s。
+    loop_default = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "body": [{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+            }
+        ],
+        "edges": [],
+    }
+    assert workflow_run_timeout_seconds(loop_default) == 3_110_400
+
 
 def test_timeout_counts_map_node_explicitly() -> None:
     """P1-1：map 节点按自己的工具显式计入预算，不依赖 kind='tool' 的偶然判定。
@@ -360,6 +390,95 @@ def test_timeout_counts_map_node_explicitly() -> None:
 
     # 单件 4320min × 1.2 = 311,040s；不能因为是 map 节点就退回 12h。
     assert workflow_run_timeout_seconds(definition) == 311_040
+
+
+def test_timeout_counts_map_batches_from_runtime_item_count() -> None:
+    """P1-1：map 总预算 = ceil(N / max_parallelism) × 单件预算，与并发口径一致。
+
+    100 件、并发 4 → 25 批 × 72h × 1.2 = 7,776,000s（90 天）。旧的「单件
+    86.4h」口径会让巡检在第一批附近就把 run 判死。
+    """
+    definition = {
+        "nodes": [
+            {
+                "id": "dock",
+                "kind": "map",
+                "tool_slug": "gromacs-md",
+                "over": "workflow_input:ligands",
+                "max_parallelism": 4,
+            }
+        ],
+        "edges": [],
+    }
+
+    assert (
+        workflow_run_timeout_seconds(definition, map_item_counts={"dock": 100})
+        == 7_776_000
+    )
+    # 空集合不占预算：关键路径为 0，只剩 12h 下限。
+    assert (
+        workflow_run_timeout_seconds(definition, map_item_counts={"dock": 0})
+        == 43_200
+    )
+    # N 未知（node: 上游尚未产出）时先按 1 批估算，不能按 0 或 100 猜。
+    assert workflow_run_timeout_seconds(definition) == 311_040
+
+
+def test_map_item_counts_for_run_reads_progress_and_inputs() -> None:
+    """map 件数 N 来自 run 已持久化的状态：map_total/map_items 优先，其次入参长度。"""
+    from app.services.workflow_reconciliation import _map_item_counts_for_run
+
+    run = SimpleNamespace(
+        definition={
+            "nodes": [
+                {"id": "started", "kind": "map", "over": "workflow_input:ligands"},
+                {"id": "pending", "kind": "map", "over": "workflow_input:structures"},
+                {"id": "upstream", "kind": "map", "over": "node:prep:ligands"},
+                {"id": "plain", "kind": "tool", "tool_slug": "gromacs-md"},
+            ],
+            "edges": [],
+        },
+        node_states={"started": {"map_items": [1, 2, 3]}},
+        input_files={"structures": {"a": 1, "b": 2}},
+    )
+
+    # started 已跑过一批（map_items 落库）；pending 还没开始但入参可从
+    # input_files 直接数；upstream 的上游尚未产出 → 不返回（按 1 批估算）。
+    assert _map_item_counts_for_run(run) == {"started": 3, "pending": 2}
+
+
+@pytest.mark.asyncio
+async def test_tool_timeout_index_validates_size_before_querying_db() -> None:
+    """P2-1：图规模超限时必须在查库前返回，不能持锁做巨型 IN 查询。"""
+    from app.services.workflow_reconciliation import _tool_timeout_minutes_index
+
+    class TrackingDB:
+        def __init__(self) -> None:
+            self.queried = False
+
+        async def execute(self, *args, **kwargs):
+            self.queried = True
+            raise AssertionError("oversized definition must not hit the database")
+
+    oversized_body = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "max_iterations": 5,
+                "body": [
+                    {"id": f"child{i}", "kind": "tool", "tool_slug": f"slug-{i}"}
+                    for i in range(512)
+                ],
+            }
+        ],
+        "edges": [],
+    }
+
+    db = TrackingDB()
+    assert await _tool_timeout_minutes_index(db, oversized_body) == {}
+    # 修复前会先收集 513 个 slug 再查库；这里显式守住「先校验后查询」。
+    assert db.queried is False
 
 
 def test_timeout_counts_both_condition_branches_in_critical_path() -> None:
@@ -426,8 +545,26 @@ def test_timeout_caps_pathological_graph_size_and_derived_value() -> None:
     }
     assert workflow_run_timeout_seconds(too_many_edges) == 43_200
 
-    # 5 个 MD 串行：5×4320min×1.2 = 1,555,200s，超过 2×TASK_TIMEOUT_MAX_SECONDS
-    # （1,209,600s），必须截断而不是推出 18 天预算。
+    # 展开 loop body 后计数：1 个 loop + 512 个 body 子节点 = 513 > 512，
+    # 只数顶层节点会被这种图绕过（P2-1）。
+    oversized_body = {
+        "nodes": [
+            {
+                "id": "loop",
+                "kind": "loop",
+                "max_iterations": 5,
+                "body": [
+                    {"id": f"child{i}", "kind": "tool", "tool_slug": "gromacs-md"}
+                    for i in range(512)
+                ],
+            }
+        ],
+        "edges": [],
+    }
+    assert workflow_run_timeout_seconds(oversized_body) == 43_200
+
+    # 5 个 MD 串行：5×4320min×1.2 = 1,555,200s，是合法长任务，不能被
+    # 旧的 2×TASK_TIMEOUT_MAX_SECONDS（14 天）上限截断。
     serial_md = {
         "nodes": [
             {"id": name, "kind": "tool", "tool_slug": "gromacs-md"}
@@ -440,9 +577,10 @@ def test_timeout_caps_pathological_graph_size_and_derived_value() -> None:
             {"source": "d", "target": "e"},
         ],
     }
-    assert workflow_run_timeout_seconds(serial_md) == 1_209_600
+    assert workflow_run_timeout_seconds(serial_md) == 1_555_200
 
-    # loop 100 轮同理：不能被 max_iterations 放大到数月。
+    # loop 100 轮 × 72h × 1.2 = 31,104,000s（360 天），仍在 validation 允许
+    # 的单个合法 loop 节点范围内，不能被截断。
     loop_100 = {
         "nodes": [
             {
@@ -454,7 +592,21 @@ def test_timeout_caps_pathological_graph_size_and_derived_value() -> None:
         ],
         "edges": [],
     }
-    assert workflow_run_timeout_seconds(loop_100) == 1_209_600
+    assert workflow_run_timeout_seconds(loop_100) == 31_104_000
+
+    # 上限本身仍然存在：512 个 7 天节点串行 = 512×604,800×1.2 ≈ 3.7 亿秒，
+    # 必须封顶到 TASK_TIMEOUT_MAX_SECONDS × MAX_LOOP_ITERATIONS × 1.2 × 2
+    # = 145,152,000s，避免持锁期间推出「数百年」预算。
+    serial_512 = {
+        "nodes": [
+            {"id": f"n{i}", "kind": "tool", "tool_slug": "gromacs-md"}
+            for i in range(512)
+        ],
+        "edges": [
+            {"source": f"n{i}", "target": f"n{i + 1}"} for i in range(511)
+        ],
+    }
+    assert workflow_run_timeout_seconds(serial_512) == 145_152_000
 
 
 def test_timeout_prefers_real_tool_timeout_for_custom_slug() -> None:
@@ -545,8 +697,22 @@ async def _create_child_task_for_run(
     )
     db_session.add(tool)
     await db_session.flush()
-    version = ToolVersion(tool_id=tool.id, version="1.0.0", config={"type": "k8s_job"})
+    # 与 platform_tool_seeding 的 gromacs-md 口径一致（4320min）。缺了
+    # resource_profile 会退回 Tool.timeout_sec 的默认 600s（10min），把
+    # loop/map 预算整体压回 12h，让超时用例失去意义。
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={
+            "type": "k8s_job",
+            "resource_profile": {"timeout_minutes": 4320},
+        },
+    )
     db_session.add(version)
+    await db_session.flush()
+    # 超时推导读的是 current_version.config；不设置会退回 Tool.timeout_sec
+    # 的默认 600s（10min），同样把预算压回 12h。
+    tool.current_version_id = version.id
     await db_session.flush()
     task = Task(
         user_id=owner.id,
@@ -812,6 +978,127 @@ async def test_timed_out_run_marks_queued_child_task_timeout(
 
 
 @pytest.mark.asyncio
+async def test_timed_out_child_cancels_remote_k8s_job(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2：k8s_job 子任务超时必须经执行网关取消远端 Job。
+
+    SIGTERM / direct runner 只作用于 worker 进程，GPU 作业在集群的 Job 里；
+    不调执行网关，Pod 会继续烧卡直到自己结束。这里断言取消走的是
+    ``get_execution_service().cancel("k8s_job", external_id)``。
+    """
+    from app.execution.service import ExecutionService
+
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "running"}},
+        execution_order=["md"],
+        nodes=[{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(hours=100),
+    )
+    task = await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        created_at=utcnow() - timedelta(hours=100),
+        celery_task_id="celery-k8s-1",
+    )
+    task.extra_data = {**(task.extra_data or {}), "external_id": "job-42"}
+    await db_session.commit()
+
+    calls: list[tuple] = []
+
+    class Adapter:
+        async def cancel(self, execution_id):
+            calls.append(("cancel", execution_id))
+
+    monkeypatch.setattr(
+        "app.execution.runtime.get_execution_service",
+        lambda: ExecutionService({"k8s_job": Adapter()}),
+    )
+    # 不触碰 broker / 真实 direct runner：本用例只关心远端取消。
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "use_direct_task_execution",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "direct_task_runner",
+        SimpleNamespace(cancel_task=lambda task_id: True),
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 1
+    assert run.status == "failure"
+    assert calls == [("cancel", "job-42")]
+
+
+@pytest.mark.asyncio
+async def test_timed_out_child_records_remote_cancel_pending_on_failure(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2：远端取消失败不能阻断父 run 收口，但必须在子任务上留痕。"""
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "running"}},
+        execution_order=["md"],
+        nodes=[{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
+        created_at=utcnow() - timedelta(hours=100),
+    )
+    task = await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        created_at=utcnow() - timedelta(hours=100),
+        celery_task_id="celery-k8s-2",
+    )
+    task_id = str(task.id)
+
+    async def failing_remote_cancel(db, *, task):
+        raise RuntimeError("execution gateway down")
+
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "_cancel_remote_tool_if_needed",
+        failing_remote_cancel,
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "use_direct_task_execution",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        workflow_reconciliation_module,
+        "direct_task_runner",
+        SimpleNamespace(cancel_task=lambda task_id: True),
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+    await db_session.commit()
+
+    assert processed == 1
+    assert run.status == "failure"
+    db_session.expire_all()
+    row = (await db_session.execute(select(Task).where(Task.id == task_id))).scalar_one()
+    assert row.status == TaskStatus.TIMEOUT.value
+    extra = row.extra_data or {}
+    assert extra["remote_cancel_pending"] is True
+    assert "execution gateway down" in extra["remote_cancel_error"]
+
+
+@pytest.mark.asyncio
 async def test_reconcile_continues_when_child_activity_query_raises(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -864,10 +1151,103 @@ async def test_reconcile_continues_when_child_activity_query_raises(
 
 
 @pytest.mark.asyncio
-async def test_reconcile_expires_run_that_keeps_refreshing_anchor(
+async def test_reconcile_keeps_multi_batch_map_run_alive(
     db_session: AsyncSession,
 ) -> None:
-    """P3-1：锚点被新子任务不断前移时，总墙钟上限仍要收口。"""
+    """P1-1：map 的墙钟硬上限按「批次数 × 单件预算」算，不能按单件 × 2 误杀。
+
+    100 件 / 并发 4 = 25 批 × 72h × 1.2 ≈ 90 天总预算；修复前 effective_timeout
+    只有单件的 86.4h，硬上限 172.8h（7.2 天），这个 200h 的 run 会被判死。
+    活动锚点由 1 小时前的子任务维持，按「距上次活动」不会超时。
+    """
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "running", "map_total": 100}},
+        execution_order=["md"],
+        nodes=[
+            {
+                "id": "md",
+                "kind": "map",
+                "tool_slug": "gromacs-md",
+                "over": "workflow_input:ligands",
+                "max_parallelism": 4,
+            }
+        ],
+        created_at=utcnow() - timedelta(hours=200),
+    )
+    await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        status=TaskStatus.SUCCESS.value,
+        created_at=utcnow() - timedelta(hours=1),
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 1
+    assert run.status == "waiting_task"
+    assert run.error_message is None
+
+
+@pytest.mark.asyncio
+async def test_reconcile_keeps_five_round_loop_run_alive(
+    db_session: AsyncSession,
+) -> None:
+    """P1-1：loop 预算按迭代次数计入后，5×72h 的 loop 不能被 14 天上限误杀。
+
+    5 轮 × 72h × 1.2 = 1,555,200s（18 天）总预算，硬上限 36 天；修复前推导值
+    被 2×TASK_TIMEOUT_MAX_SECONDS（14 天）截断，硬上限 28 天，这个 30 天的
+    run 会被判死。
+    """
+    owner, run = await _create_run(
+        db_session,
+        node_states={"md": {"status": "running"}},
+        execution_order=["md"],
+        nodes=[
+            {
+                "id": "md",
+                "kind": "loop",
+                "max_iterations": 5,
+                "body": [
+                    {"id": "md-body", "kind": "tool", "tool_slug": "gromacs-md"}
+                ],
+            }
+        ],
+        created_at=utcnow() - timedelta(days=30),
+    )
+    await _create_child_task_for_run(
+        db_session,
+        owner,
+        run,
+        status=TaskStatus.SUCCESS.value,
+        created_at=utcnow() - timedelta(hours=1),
+    )
+
+    processed = await reconcile_waiting_workflow_runs(
+        db_session,
+        batch_size=10,
+        schedule_task_fn=_noop_schedule,
+    )
+
+    assert processed == 1
+    assert run.status == "waiting_task"
+    assert run.error_message is None
+
+
+@pytest.mark.asyncio
+async def test_reconcile_expires_single_node_run_past_hard_cap(
+    db_session: AsyncSession,
+) -> None:
+    """P3-1：总墙钟硬上限本身仍要生效，不能因为放宽 loop/map 就失效。
+
+    单 MD 预算 86.4h，硬上限 172.8h；锚点被 1 小时前的子任务维持，但 run
+    已活 200h，超过硬上限必须收口。
+    """
     owner, run = await _create_run(
         db_session,
         node_states={"md": {"status": "waiting_task"}},
@@ -875,8 +1255,6 @@ async def test_reconcile_expires_run_that_keeps_refreshing_anchor(
         nodes=[{"id": "md", "kind": "tool", "tool_slug": "gromacs-md"}],
         created_at=utcnow() - timedelta(hours=200),
     )
-    # 1 小时前创建的子任务把活动锚点前移：按「距上次活动」判据不会超时
-    # （MD 预算 86.4h），但 run 已经活了 200h，超过硬上限 172.8h。
     await _create_child_task_for_run(
         db_session,
         owner,
