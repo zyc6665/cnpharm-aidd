@@ -549,9 +549,11 @@ class TaskStateMachine:
 
         - 已是 RUNNING 且 attempt 相同（或双方都没有 attempt，兼容旧任务）
           → 视为续接，不改状态直接返回，让执行主体继续跑；
-        - 已是 RUNNING 但 attempt 不同 → 这条消息属于过期 attempt，调用方
-          本应在 ``_is_current_attempt`` 处丢弃；万一漏到这里就抛错，不能
-          悄悄把新 attempt 拉回 RUNNING。
+        - 已是 RUNNING 但 attempt 不同（包括「任务有 attempt、消息没有」）
+          → 这条消息属于过期 attempt，调用方本应在 ``_is_current_attempt``
+          处丢弃；万一漏到这里就抛错，不能悄悄续接。``attempt_id is None``
+          绝不能无条件放行：那等于「不带 attempt 的迟到消息可以续接任何
+          RUNNING 任务」，并会在结尾无条件提交、覆盖新 attempt 的产物。
 
         注意：这里只做前置判断，不把 ``RUNNING -> RUNNING`` 加进
         ``TRANSITIONS``——那会让任何调用方都能绕过 attempt 校验原地重启。
@@ -569,10 +571,13 @@ class TaskStateMachine:
         )
         if current_status == TaskStatus.RUNNING:
             current_attempt = get_execution_attempt_id(task)
+            # 只有「双方都带 attempt 且相同」或「双方都没有 attempt（旧任务）」才算
+            # 同一尝试。绝不短路 ``attempt_id is None``：任务已有 attempt 时，不带
+            # attempt 的消息是过期消息，必须在这里失败（fail closed），否则它会
+            # 原地续接被新 attempt 接管的 RUNNING 任务。
             attempt_matches = (
-                attempt_id is None
-                or current_attempt is None
-                or attempt_id == current_attempt
+                attempt_id == current_attempt
+                or (attempt_id is None and current_attempt is None)
             )
             if not attempt_matches:
                 raise TaskStateError(

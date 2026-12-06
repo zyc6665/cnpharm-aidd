@@ -5,7 +5,6 @@ import logging
 import mimetypes
 import os
 import shutil
-import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -15,7 +14,7 @@ from app.files.storage_path import get_file_path
 from app.files.writer import store_file_bytes
 from app.config import settings
 from app.models.files import File as FileModel, FileSourceType
-from app.tasks.attempts import get_execution_attempt_id
+from app.tasks.attempts import attempt_output_file_id
 from app.tasks.executors.errors import TaskExecutionError
 
 if TYPE_CHECKING:
@@ -75,10 +74,12 @@ class BaseExecutor(ABC):
         the id from ``(task, attempt, relative_path, occurrence)`` makes the
         rewrite land on the same storage object; the retry overwrites it in
         place instead of leaving an orphan copy behind.
+
+        The derivation lives in :func:`app.tasks.attempts.attempt_output_file_id`
+        so post-processing writers (molecule scoring, legacy standardization)
+        reuse exactly the same rule.
         """
-        attempt_id = get_execution_attempt_id(self.task) or "no-attempt"
-        seed = f"{self.task.id}:{attempt_id}:{relative_path}:{occurrence}"
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+        return attempt_output_file_id(self.task, relative_path, occurrence)
 
     async def _collect_output_files(
         self,
@@ -130,7 +131,9 @@ class BaseExecutor(ABC):
         occurrences: dict[str, int] = {}
 
         try:
-            for source_path in source_paths:
+            # 先排序再遍历：同 relative_path 出现多次时，occurrence 的编号
+            # 必须与目录列举顺序无关，否则重投可能把同一个产物映射到另一个 id。
+            for source_path in sorted(source_paths):
                 if not os.path.isfile(source_path):
                     continue
 

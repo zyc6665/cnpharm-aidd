@@ -416,13 +416,15 @@ def _record_attempt_expired(record: Any, task: Any) -> bool:
     两边任一 side 没有 attempt 时返回 False：旧数据不能仅凭缺失就判死，
     正常长任务必须继续留着。
     """
+    from app.tasks.attempts import EXECUTION_ATTEMPT_KEY
+
     snapshot = getattr(record, "request_snapshot", None)
     record_attempt = (
         snapshot.get("attempt_id") if isinstance(snapshot, Mapping) else None
     )
     extra_data = getattr(task, "extra_data", None)
     task_attempt = (
-        extra_data.get("execution_attempt_id")
+        extra_data.get(EXECUTION_ATTEMPT_KEY)
         if isinstance(extra_data, Mapping)
         else None
     )
