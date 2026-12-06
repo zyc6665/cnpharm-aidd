@@ -451,12 +451,17 @@ async def test_batch_delete_isolates_row_failure(
     assert not broken_blob.exists()
 
 
-def _install_reference_after_initial_check(
+def _install_reference_after_check(
     monkeypatch: pytest.MonkeyPatch,
     db_session: AsyncSession,
     file_id: str,
+    *,
+    after_call: int = 0,
 ) -> None:
-    """在首次引用检查返回后、硬删之前插入一条任务引用，复现 TOCTOU 窗口。"""
+    """在第 ``after_call`` 次引用检查返回后插入一条任务引用，复现 TOCTOU 窗口。
+
+    单删路径的检查顺序是：路由初检（0）→ 软删前复查（1）→ 删对象前复查（2）。
+    """
     from app.api.v1 import files as files_module
 
     original = files_module._referenced_sources
@@ -467,10 +472,16 @@ def _install_reference_after_initial_check(
     ) -> dict[str, list[str]]:
         nonlocal calls
         result = await original(db, files)
-        if calls == 0:
-            calls += 1
-            db.add(TaskInput(task_id="race-task", params={}, file_ids=[file_id]))
+        if calls == after_call:
+            db.add(
+                TaskInput(
+                    task_id=f"race-task-{after_call}",
+                    params={},
+                    file_ids=[file_id],
+                )
+            )
             await db.commit()
+        calls += 1
         return result
 
     monkeypatch.setattr(
@@ -479,7 +490,7 @@ def _install_reference_after_initial_check(
 
 
 @pytest.mark.asyncio
-async def test_delete_rechecks_reference_inserted_after_initial_guard(
+async def test_delete_rechecks_reference_before_soft_delete(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     project: Project,
@@ -487,13 +498,59 @@ async def test_delete_rechecks_reference_inserted_after_initial_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """初检通过后、硬删前插入引用 → 409，软删行保留，绝不悬挂。"""
+    """初检通过后、软删提交前插入引用 → 409 且零状态变更（文件仍可见）。"""
     record, blob = await _seed_file(
         db_session, tmp_path, project, owner, name="race-single"
     )
     record_id = str(record.id)
-    _install_reference_after_initial_check(
-        monkeypatch, db_session, record_id
+    _install_reference_after_check(
+        monkeypatch, db_session, record_id, after_call=0
+    )
+
+    response = await api_client.delete(
+        f"/api/v1/files/{record_id}",
+        headers={"Authorization": "Bearer owner-token"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["detected_at"] == "before_soft_delete"
+    assert blob.exists(), "发现新引用时必须先保住对象字节"
+    retained = await db_session.get(FileModel, record_id)
+    assert retained is not None and retained.deleted_at is None, (
+        "409 时软删必须尚未落库，否则文件已从列表/下载消失"
+    )
+    # 文件仍然可见、可下载：409 不能带来任何副作用。
+    # rollback 会 expire 会话内的 ORM 对象（真实请求此时已结束），先恢复再走下载。
+    await db_session.refresh(owner)
+    await _download_once(api_client, record_id)
+    # 引用与文件行都还在：没有留下悬挂引用。
+    race_input = await db_session.scalar(
+        select(TaskInput).where(TaskInput.task_id == "race-task-0")
+    )
+    assert race_input is not None
+    assert record_id in race_input.file_ids
+
+
+@pytest.mark.asyncio
+async def test_delete_rechecks_reference_before_object_delete(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    owner: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """软删提交后、删对象前插入引用 → 409，且对象字节必须仍在。
+
+    顺序若改回「删对象 → 复查」，此用例会因 ``blob.exists()`` 失败：复查命中时
+    字节已不可恢复，409 文案与事实相反。
+    """
+    record, blob = await _seed_file(
+        db_session, tmp_path, project, owner, name="race-before-object"
+    )
+    record_id = str(record.id)
+    _install_reference_after_check(
+        monkeypatch, db_session, record_id, after_call=1
     )
 
     response = await api_client.delete(
@@ -503,12 +560,11 @@ async def test_delete_rechecks_reference_inserted_after_initial_guard(
 
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["detected_at"] == "before_object_delete"
-    assert blob.exists(), "发现新引用时必须先保住对象字节"
+    assert blob.exists(), "复查必须在删对象之前，否则字节已丢、只剩软删空壳"
     retained = await db_session.get(FileModel, record_id)
     assert retained is not None and retained.deleted_at is not None
-    # 引用与文件行都还在：没有留下悬挂引用。
     race_input = await db_session.scalar(
-        select(TaskInput).where(TaskInput.task_id == "race-task")
+        select(TaskInput).where(TaskInput.task_id == "race-task-1")
     )
     assert race_input is not None
     assert record_id in race_input.file_ids
@@ -532,7 +588,7 @@ async def test_batch_delete_rechecks_reference_inserted_after_initial_guard(
     )
     racing_id = str(racing.id)
     healthy_id = str(healthy.id)
-    _install_reference_after_initial_check(
+    _install_reference_after_check(
         monkeypatch, db_session, racing_id
     )
 

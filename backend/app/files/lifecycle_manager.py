@@ -660,6 +660,13 @@ class FileLifecycleManager:
         """
         cutoff = utcnow() - timedelta(days=older_than_days)
 
+        # TODO(Q-01c): 本方法当前没有调用方（死代码），且只删数据库行：不删对象
+        # 字节、不删 FileStatistics、也不复查引用。直接启用会留下孤儿 blob，并让
+        # TaskInput/TaskOutput/TaskInputSnapshot 指向已不存在的文件行。
+        # 启用前必须接入与 ``api/v1/files.py::_purge_soft_deleted_file`` 相同的守卫：
+        # 1) 对每个 files 行 ``SELECT ... FOR UPDATE``；
+        # 2) 在同一事务内用 ``collect_file_reference_sources`` 复查，命中则跳过；
+        # 3) 复查通过后再 delete_stored_content、删 statistics 行、删 files 行。
         result = await self.db.execute(
             select(File).where(
                 File.deleted_at != None,

@@ -664,28 +664,35 @@ def _reference_conflict(file_id: str, labels: List[str], *, phase: str) -> Confl
     )
 
 
+async def _lock_file_row(
+    db: AsyncSession, file_id: str, *, soft_deleted_only: bool = False
+) -> Optional[FileModel]:
+    """在同一事务里锁定 ``files`` 行，返回最新对象。
+
+    ``FOR UPDATE`` 在 PostgreSQL 上会阻塞针对本行的 ``FOR KEY SHARE``（新增
+    ``ArtifactVersionFile`` 外键时自动获取），因此从复查到删除提交之间不会再
+    插入新的外键引用。SQLite 不支持行级锁，会忽略该子句；调用方的复查仍然生效。
+    """
+    statement = select(FileModel).where(FileModel.id == file_id)
+    if soft_deleted_only:
+        statement = statement.where(FileModel.deleted_at.is_not(None))
+    result = await db.execute(statement.with_for_update())
+    return result.scalar_one_or_none()
+
+
 async def _lock_soft_deleted_file(
     db: AsyncSession, file_id: str
 ) -> Optional[FileModel]:
-    """在同一事务里锁定已软删的 ``files`` 行，返回最新对象。
-
-    ``FOR UPDATE`` 在 PostgreSQL 上会阻塞针对本行的 ``FOR KEY SHARE``（新增
-    ``ArtifactVersionFile`` 外键时自动获取），因此从复查到硬删提交之间不会再
-    插入新的外键引用。SQLite 不支持行级锁，会忽略该子句；下面的复查仍然生效。
-    """
-    result = await db.execute(
-        select(FileModel)
-        .where(
-            FileModel.id == file_id,
-            FileModel.deleted_at.is_not(None),
-        )
-        .with_for_update()
-    )
-    return result.scalar_one_or_none()
+    """锁定已软删的 ``files`` 行（硬删阶段的入口）。"""
+    return await _lock_file_row(db, file_id, soft_deleted_only=True)
 
 
 async def _purge_soft_deleted_file(db: AsyncSession, file_id: str) -> str:
     """在行锁内复查引用，再清对象并硬删单个已软删文件。
+
+    顺序固定为 **加锁 → 复查 → 删对象 → 删行**：复查命中时对象字节尚未动过，
+    返回 409 与「文件仍被引用」的事实一致；一旦开始删对象就不可恢复，因此不会
+    在删对象之后再复查并抛错。行锁一直持有到硬删提交，阻塞新增外键引用。
 
     返回 ``deleted`` / ``missing`` / ``storage_failed`` / ``row_failed``；
     引用在初检之后才出现时抛 :class:`ConflictException`，由调用方按场景处理。
@@ -713,14 +720,6 @@ async def _purge_soft_deleted_file(db: AsyncSession, file_id: str) -> str:
         )
         return "storage_failed"
 
-    # ``TaskInput/TaskOutput.file_ids`` 是 JSON 数组、没有外键，行锁挡不住应用层
-    # 追加；对象删除期间也可能插入新引用，因此硬删前必须在同一事务里再复查一次。
-    sources = await _referenced_sources(db, [file_record])
-    labels = sources.get(str(file_record.id)) or []
-    if labels:
-        await db.rollback()
-        raise _reference_conflict(file_id, labels, phase="before_row_delete")
-
     try:
         await _delete_statistics_row(db, file_record)
         await db.delete(file_record)
@@ -747,15 +746,30 @@ async def _purge_soft_deleted_file(db: AsyncSession, file_id: str) -> str:
 
 
 async def _purge_file_record(db: AsyncSession, file: FileModel) -> None:
-    """按「先软删落库、再清对象、最后硬删行」的顺序删除单个文件。
+    """按「加锁复查 → 软删落库 → 清对象 → 硬删行」的顺序删除单个文件。
 
-    对象字节一旦删掉就不可恢复，所以先把 ``deleted_at`` 提交落库（这一步失败
-    必须向上传播）。随后的硬删阶段复用 :func:`_purge_soft_deleted_file`：在行锁
-    内复查引用，并只在确认无人引用时清对象、删行。对象清理或行删除失败只记
-    日志并保留软删行，接口仍按成功返回。
+    复查必须在软删提交之前：列表/下载都过滤 ``deleted_at IS NULL``，若先提交
+    软删再返回 409，用户会看到「无法删除」但文件已不可见。这里在行锁内复查，
+    命中时直接 rollback，``deleted_at`` 保持 NULL，零状态变更。
+
+    复查通过后才提交软删（对象字节一旦删掉就不可恢复，软删必须先落库）。
+    随后的硬删阶段复用 :func:`_purge_soft_deleted_file`：重新加锁、复查，
+    并只在确认无人引用时清对象、删行。对象清理或行删除失败只记日志并保留
+    软删行，接口仍按成功返回。
     """
     file_id = str(file.id)
-    file.deleted_at = utcnow()
+    locked = await _lock_file_row(db, file_id)
+    if locked is None:
+        await db.rollback()
+        raise NotFoundException("文件不存在")
+
+    sources = await _referenced_sources(db, [locked])
+    labels = sources.get(file_id) or []
+    if labels:
+        await db.rollback()
+        raise _reference_conflict(file_id, labels, phase="before_soft_delete")
+
+    locked.deleted_at = utcnow()
     await db.commit()
 
     await _purge_soft_deleted_file(db, file_id)
