@@ -811,3 +811,54 @@ async def test_two_engines_share_collection_health_single_alert(virtual_clock):
     recoveries = [event for event in events if event["event"] == "recovery"]
     assert len(recoveries) == 1
     assert recoveries[0]["current_value"] == 7
+
+
+@pytest.mark.asyncio
+async def test_all_channel_failure_does_not_record_and_rolls_back_cooldown(
+    virtual_clock, _fresh_alert_state_cache,
+):
+    """渠道全部失败：引擎不记账，AlertManager 回滚冷却，下一轮可重试。
+
+    第二次复审 P2：``send_alert`` 以前逐渠道吞异常后仍 return alert，引擎
+    便以为投递成功、开始记账；冷却键又是在真正投递之前占的，导致失败后的
+    重试被自己占的冷却窗口挡住。
+    """
+    from app.cache.memory import MemoryCacheBackend
+    from app.monitoring import alert_manager as alert_manager_module
+
+    manager = alert_manager_module.AlertManager()
+    log_channel = alert_manager_module.AlertChannel.LOG
+    working_handler = manager._handlers[log_channel]
+
+    async def failing_handler(alert):
+        raise RuntimeError("log sink down")
+
+    manager._handlers[log_channel] = failing_handler
+
+    engine = _alert_engine(
+        virtual_clock,
+        alert_manager=manager,
+        cache=MemoryCacheBackend(),
+    )
+    assert await engine.check_rule("test-rule") is None  # 进入 firing
+    virtual_clock["advance"](300)
+
+    assert await engine.check_rule("test-rule") is None
+    state = engine.states["test-rule"]
+    assert state.alerted_in_episode is False
+    assert state.trigger_count == 0
+    assert state.last_triggered is None
+    assert manager._alert_history == []
+    # 冷却占位已回滚，不会把下一轮重试挡在窗口外。
+    assert await _fresh_alert_state_cache.get(
+        "alert:cooldown:rule:test-rule"
+    ) is None
+
+    # 渠道恢复后同一轮立即重试成功，并且只记一次。
+    manager._handlers[log_channel] = working_handler
+    event = await engine.check_rule("test-rule")
+    assert event is not None
+    assert event["event"] == "firing"
+    assert state.trigger_count == 1
+    assert state.alerted_in_episode is True
+    assert len(manager._alert_history) == 1
