@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.exceptions import NotFoundException, ValidationException
@@ -219,6 +219,24 @@ async def list_prediction_results(
         conditions.append(PredictionResult.metric_code == metric_code.strip().upper())
     if verdict:
         conditions.append(PredictionResult.verdict == verdict.upper())
+
+    # 与候选物 / 筛查同一可见性口径：同项目里别人登记的 PRIVATE 引用遮住其
+    # 分子，对应的预测结果也不允许经列表带出（任务级指标 candidate_id 为空，
+    # 不涉及分子结构，保留）。隐藏条件放进 SQL，分页 total 才与 items 一致。
+    hidden_compounds = await domain_compounds.hidden_compounds_for_user(
+        db, project_id=project_id, user=user
+    )
+    if hidden_compounds:
+        hidden_candidate_ids = select(Candidate.id).where(
+            Candidate.project_id == project_id,
+            Candidate.compound_id.in_(hidden_compounds),
+        )
+        conditions.append(
+            or_(
+                PredictionResult.candidate_id.is_(None),
+                PredictionResult.candidate_id.notin_(hidden_candidate_ids),
+            )
+        )
 
     total = await db.scalar(
         select(func.count(PredictionResult.result_id)).where(*conditions)

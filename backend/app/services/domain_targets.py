@@ -32,6 +32,7 @@ from app.common.time import isoformat_utc
 from app.files.file_records import is_file_usable, user_can_access_file
 from app.models.artifacts import ArtifactVersionFile
 from app.models.files import File as FileModel
+from app.models.prediction_results import PredictionResult
 from app.models.targets import Pocket, PocketResidue, Protein, ProteinStructure, Target
 from app.models.tasks import Task, TaskStatus
 from app.models.tools import Tool, ToolStatus
@@ -466,6 +467,10 @@ async def delete_target_cascade(db: AsyncSession, *, target_id: str) -> dict[str
         )
     )
     await db.execute(sa_delete(Protein).where(Protein.target_id == target_id))
+    # 预测结果按 target_id 引用靶点，删除靶点前先清理，避免外键阻断 / 悬空指标。
+    await db.execute(
+        sa_delete(PredictionResult).where(PredictionResult.target_id == target_id)
+    )
     await db.execute(sa_delete(Target).where(Target.id == target_id))
     await db.commit()
     return removed

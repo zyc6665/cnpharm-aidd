@@ -634,6 +634,12 @@ async def list_candidate_set_items(
                 select(Compound).where(Compound.id.in_(compound_ids))
             )
             compounds = {item.id: item for item in compound_result.scalars().all()}
+            # 与候选物列表同一口径：同项目里别人的 PRIVATE 引用对非管理员隐藏
+            # 分子结构，候选集项本身保留，只摘掉 compound 数据。
+            hidden = await domain_compounds.hidden_compounds_for_user(
+                db, project_id=str(candidate_set.project_id), user=current_user
+            )
+            compounds = {cid: record for cid, record in compounds.items() if cid not in hidden}
 
     payload = []
     for item in items:
@@ -717,6 +723,11 @@ async def export_candidate_set(
             select(Compound).where(Compound.id.in_(compound_ids))
         )
         compounds = {item.id: item for item in compound_result.scalars().all()}
+        # 导出同样受 PRIVATE 可见性约束：别人的私有分子不得经 CSV 带出。
+        hidden = await domain_compounds.hidden_compounds_for_user(
+            db, project_id=str(candidate_set.project_id), user=current_user
+        )
+        compounds = {cid: record for cid, record in compounds.items() if cid not in hidden}
 
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")

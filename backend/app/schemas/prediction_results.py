@@ -11,13 +11,25 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.prediction_results import MAX_BATCH_METRICS
 
 MetricGroup = Literal["AFFINITY", "ADMET", "PHYSICOCHEMICAL"]
 Verdict = Literal["GOOD", "MODERATE", "POOR", "UNKNOWN"]
 SortDirection = Literal["asc", "desc"]
+
+# ``metric_value`` 落库为 ``Numeric(18, 6)``，整数部分最多 12 位，
+# 因此绝对值必须严格小于 1e12；NaN / Inf 一律拒绝（JSON 也不该出现）。
+METRIC_VALUE_BOUND = 1e12
+
+
+def _blank_to_none(value):
+    """把空串 / 纯空白串归一成 ``None``（可选 ID 字段统一口径）。"""
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return value
 
 
 class PredictionMetricCreate(BaseModel):
@@ -31,16 +43,38 @@ class PredictionMetricCreate(BaseModel):
     metric_group: MetricGroup
     metric_code: str = Field(min_length=1, max_length=64)
     metric_name: str | None = Field(default=None, max_length=128)
-    metric_value: float | None = None
+    metric_value: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        gt=-METRIC_VALUE_BOUND,
+        lt=METRIC_VALUE_BOUND,
+    )
     value_text: str | None = Field(default=None, max_length=500)
     unit: str | None = Field(default=None, max_length=32)
     verdict: Verdict | None = None
-    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence: float | None = Field(
+        default=None, ge=0.0, le=1.0, allow_inf_nan=False
+    )
     model_id: str | None = Field(default=None, max_length=40)
     model_name: str | None = Field(default=None, max_length=128)
     model_version: str | None = Field(default=None, max_length=64)
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("metric_code", mode="before")
+    @classmethod
+    def normalize_metric_code(cls, value):
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError("metric_code must not be blank")
+            return stripped
+        return value
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def normalize_model_id(cls, value):
+        return _blank_to_none(value)
 
     @model_validator(mode="after")
     def require_value(self):
@@ -63,13 +97,28 @@ class PredictionResultBatchCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    @field_validator("candidate_id", "target_id", mode="before")
+    @classmethod
+    def normalize_optional_ids(cls, value):
+        return _blank_to_none(value)
+
+    @model_validator(mode="after")
+    def reject_duplicate_metrics(self):
+        seen: set[str] = set()
+        for metric in self.metrics:
+            code = metric.metric_code.strip().upper()
+            if code in seen:
+                raise ValueError(f"duplicate metric_code in batch: {code}")
+            seen.add(code)
+        return self
+
 
 class MetricRangeFilter(BaseModel):
     """单个指标的数值区间 / 结论过滤。"""
 
     metric_code: str = Field(min_length=1, max_length=64)
-    min: float | None = None
-    max: float | None = None
+    min: float | None = Field(default=None, allow_inf_nan=False)
+    max: float | None = Field(default=None, allow_inf_nan=False)
     verdicts: list[Verdict] | None = Field(default=None, max_length=4)
 
     model_config = ConfigDict(extra="forbid")
@@ -103,8 +152,8 @@ class PredictionScreenRequest(BaseModel):
 
     task_id: str | None = Field(default=None, max_length=40)
     metric_group: MetricGroup | None = None
-    bbb_min: float | None = None
-    bbb_max: float | None = None
+    bbb_min: float | None = Field(default=None, allow_inf_nan=False)
+    bbb_max: float | None = Field(default=None, allow_inf_nan=False)
     bbb_verdicts: list[Verdict] | None = Field(default=None, max_length=4)
     metric_filters: list[MetricRangeFilter] = Field(
         default_factory=list, max_length=32

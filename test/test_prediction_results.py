@@ -798,6 +798,27 @@ async def test_audit_log_project_id_persisted_and_filtered(
     )
     assert no_project["project_id"] is None
 
+    # 项目自身的事件没有单独传 project_id 时，用 resource_id 兜底；
+    # 上下文里显式给了 project_id（changes / extra）则以显式值为准。
+    inferred = event_to_row(
+        AuditEvent(
+            action=AuditAction.UPDATE,
+            resource_type=ResourceType.PROJECT,
+            resource_id=project.id,
+            resource_name="EGFR",
+        )
+    )
+    assert inferred["project_id"] == project.id
+    explicit = event_to_row(
+        AuditEvent(
+            action=AuditAction.UPDATE,
+            resource_type=ResourceType.PROJECT,
+            resource_id=project.id,
+            changes={"project_id": other_project.id},
+        )
+    )
+    assert explicit["project_id"] == other_project.id
+
     db_session.add(AuditLog(**row))
     db_session.add(
         AuditLog(
@@ -867,6 +888,277 @@ async def test_delete_project_cleans_prediction_results(
     assert len(tasks) == 1
     await db_session.refresh(tasks[0])
     assert tasks[0].project_id is None
+
+
+@pytest.mark.asyncio
+async def test_delete_task_cleans_prediction_results(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    task: Task,
+    candidates: list[Candidate],
+) -> None:
+    """删任务前先清掉按 ``task_id`` 引用的预测结果（FK 无 ON DELETE CASCADE）。"""
+    response = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        candidate_id=candidates[0].id,
+        metrics=[
+            _metric("ADMET", "BBB", 0.8, verdict="GOOD"),
+            _metric("PHYSICOCHEMICAL", "LOGP", 1.2),
+        ],
+    )
+    assert response.status_code == 200, response.text
+
+    deleted = await api_client.delete(
+        f"/api/v1/tasks/{task.id}", headers=_headers(ADMIN)
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    remaining = (
+        await db_session.execute(
+            select(PredictionResult).where(PredictionResult.task_id == task.id)
+        )
+    ).scalars().all()
+    assert remaining == []
+    tasks = (await db_session.execute(select(Task).where(Task.id == task.id))).scalars().all()
+    assert tasks == []
+
+
+@pytest.mark.asyncio
+async def test_delete_target_cleans_prediction_results(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    task: Task,
+    target: Target,
+    candidates: list[Candidate],
+) -> None:
+    """删靶点前先清掉按 ``target_id`` 引用的预测结果。"""
+    response = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        candidate_id=candidates[0].id,
+        target_id=target.id,
+        metrics=[_metric("AFFINITY", "BINDING_AFFINITY", -8.5, unit="kcal/mol")],
+    )
+    assert response.status_code == 200, response.text
+
+    deleted = await api_client.delete(
+        f"/api/v1/targets/{target.id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    remaining = (
+        await db_session.execute(
+            select(PredictionResult).where(PredictionResult.target_id == target.id)
+        )
+    ).scalars().all()
+    assert remaining == []
+    targets = (
+        await db_session.execute(select(Target).where(Target.id == target.id))
+    ).scalars().all()
+    assert targets == []
+
+
+@pytest.mark.asyncio
+async def test_list_hides_foreign_private_compound_metrics(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+    project: Project,
+    task: Task,
+    candidates: list[Candidate],
+) -> None:
+    """列表与筛查同口径：别人的 PRIVATE 分子对应指标不出现，任务级指标保留。"""
+    secret = candidates[0]
+    db_session.add(
+        CompoundProjectRef(
+            project_id=project.id,
+            compound_id=secret.compound_id,
+            owner_user_id=users[OWNER].id,
+            visibility="PRIVATE",
+        )
+    )
+    await db_session.commit()
+
+    secret_post = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        candidate_id=secret.id,
+        metrics=[_metric("ADMET", "BBB", 0.95, verdict="GOOD")],
+    )
+    assert secret_post.status_code == 200, secret_post.text
+    public_post = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        candidate_id=candidates[1].id,
+        metrics=[_metric("ADMET", "BBB", 0.60, verdict="MODERATE")],
+    )
+    assert public_post.status_code == 200, public_post.text
+    # 任务级指标（无 candidate_id）不涉及分子结构，非管理员也应看到。
+    task_post = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[_metric("ADMET", "RUN_TIME", 12.5, unit="min")],
+    )
+    assert task_post.status_code == 200, task_post.text
+
+    async def _list(user: str) -> list[dict]:
+        response = await api_client.get(
+            f"/api/v1/projects/{project.id}/prediction-results",
+            headers=_headers(user),
+            params={"page_size": 50},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    viewer_data = await _list(VIEWER)
+    viewer_candidates = {
+        item["candidate_id"] for item in viewer_data["items"] if item["candidate_id"]
+    }
+    assert viewer_data["total"] == 2
+    assert secret.id not in viewer_candidates
+    assert candidates[1].id in viewer_candidates
+    assert any(item["candidate_id"] is None for item in viewer_data["items"])
+
+    owner_data = await _list(OWNER)
+    assert owner_data["total"] == 3
+    assert secret.id in {item["candidate_id"] for item in owner_data["items"]}
+
+    admin_data = await _list(ADMIN)
+    assert admin_data["total"] == 3
+
+
+# ---------------------------------------------------------------------------
+# 入参校验：非有限值 / 越界 / 空 ID / 重复指标
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_batch_rejects_non_finite_and_out_of_range_metric(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    task: Task,
+) -> None:
+    """NaN / Inf / 超出 ``DECIMAL(18, 6)`` 的指标值必须 422，不能落库。"""
+    # httpx 的 json= 会拒绝 NaN，用原始 body 直接送到 Starlette 的 json.loads。
+    nan_body = (
+        '{"task_id": "%s", "metrics": [{"metric_group": "ADMET", '
+        '"metric_code": "BBB", "metric_value": NaN}]}' % task.id
+    )
+    nan_response = await api_client.post(
+        f"/api/v1/projects/{project.id}/prediction-results:batch",
+        headers={**_headers(OWNER), "Content-Type": "application/json"},
+        content=nan_body,
+    )
+    assert nan_response.status_code == 422, nan_response.text
+
+    inf_response = await api_client.post(
+        f"/api/v1/projects/{project.id}/prediction-results:batch",
+        headers={**_headers(OWNER), "Content-Type": "application/json"},
+        content=nan_body.replace("NaN", "Infinity"),
+    )
+    assert inf_response.status_code == 422, inf_response.text
+
+    too_large = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[_metric("ADMET", "BBB", 1e12)],
+    )
+    assert too_large.status_code == 422, too_large.text
+
+    too_small = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[_metric("ADMET", "BBB", -1e12)],
+    )
+    assert too_small.status_code == 422, too_small.text
+
+    bad_confidence = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[
+            {
+                "metric_group": "ADMET",
+                "metric_code": "BBB",
+                "metric_value": 0.5,
+                "confidence": 1.5,
+            }
+        ],
+    )
+    assert bad_confidence.status_code == 422, bad_confidence.text
+
+    # 筛查过滤区间同样拒绝非有限值
+    screen_response = await api_client.post(
+        f"/api/v1/projects/{project.id}/prediction-results:screen",
+        headers={**_headers(OWNER), "Content-Type": "application/json"},
+        content='{"bbb_min": Infinity}',
+    )
+    assert screen_response.status_code == 422, screen_response.text
+
+    stored = (
+        await db_session.execute(
+            select(PredictionResult).where(PredictionResult.task_id == task.id)
+        )
+    ).scalars().all()
+    assert stored == []
+
+
+@pytest.mark.asyncio
+async def test_batch_normalizes_blank_ids_and_rejects_duplicate_metrics(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    task: Task,
+) -> None:
+    normalized = await api_client.post(
+        f"/api/v1/projects/{project.id}/prediction-results:batch",
+        headers=_headers(OWNER),
+        json={
+            "task_id": task.id,
+            "candidate_id": "",
+            "target_id": "   ",
+            "metrics": [
+                {
+                    "metric_group": "ADMET",
+                    "metric_code": "BBB",
+                    "metric_value": 0.7,
+                    "model_id": "",
+                }
+            ],
+        },
+    )
+    assert normalized.status_code == 200, normalized.text
+    rows = (
+        await db_session.execute(
+            select(PredictionResult).where(PredictionResult.task_id == task.id)
+        )
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].candidate_id is None
+    assert rows[0].target_id is None
+    assert rows[0].model_id is None
+
+    duplicate = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[
+            _metric("ADMET", "logp", 1.0),
+            _metric("PHYSICOCHEMICAL", "LOGP", 2.0),
+        ],
+    )
+    assert duplicate.status_code == 422, duplicate.text
 
 
 # ---------------------------------------------------------------------------
