@@ -411,6 +411,69 @@ async def test_collect_reclaims_soft_deleted_files_without_starving_batch(
 
 
 @pytest.mark.asyncio
+async def test_collect_batch_skips_import_reference_before_limit(
+    gc_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """回归：已知引用必须在 ``LIMIT`` 前排除，不能饿死后面的可回收文件。
+
+    最老的过期 tool_output 仍被 ``ImportBatch.file_id`` 引用；若候选查询先取
+    ``batch_size=1`` 再在 Python 里跳过它，每轮都会重复选中同一条，较新的
+    无引用文件永远轮不到。候选查询必须在 LIMIT 前按引用来源过滤。
+    """
+    from app.services import artifact_gc
+
+    user, project = await _seed_project(gc_db)
+    old = utcnow() - timedelta(days=40)
+    retained = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="import-linked-oldest.bin",
+        created_at=old - timedelta(days=2),
+    )
+    eligible = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="newer-eligible.bin",
+        created_at=old - timedelta(days=1),
+    )
+    gc_db.add_all([retained, eligible])
+    await gc_db.flush()
+    gc_db.add(
+        ImportBatch(
+            project_id=project.id,
+            file_id=retained.id,
+            batch_no="gc-starvation-batch",
+            business_type="ACTIVITY",
+            status="SUCCEEDED",
+        )
+    )
+    await gc_db.commit()
+
+    deleted: list[str] = []
+
+    async def fake_delete(record, storage_backend=None):
+        deleted.append(record.filename)
+
+    monkeypatch.setattr(artifact_gc, "delete_stored_content", fake_delete)
+
+    first_removed = await artifact_gc.collect_orphan_files(
+        gc_db, retention_days=30, batch_size=1
+    )
+    assert first_removed == 1
+    assert deleted == ["newer-eligible.bin"]
+    assert await gc_db.scalar(select(File).where(File.id == retained.id)) is not None
+    assert await gc_db.scalar(select(File).where(File.id == eligible.id)) is None
+
+    # 保留的旧文件仍被引用，后续轮次也不能被删；可回收文件已清空。
+    second_removed = await artifact_gc.collect_orphan_files(
+        gc_db, retention_days=30, batch_size=1
+    )
+    assert second_removed == 0
+    assert deleted == ["newer-eligible.bin"]
+
+
+@pytest.mark.asyncio
 async def test_project_delete_removes_artifact_objects_before_rows(
     gc_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

@@ -23,7 +23,7 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import Text, cast, or_, select
+from sqlalchemy import Text, cast, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import get_cache
@@ -110,9 +110,34 @@ async def collect_orphan_files(
         .where(
             File.source_type == FileSourceType.TOOL_OUTPUT.value,
             File.created_at < cutoff,
+            # 这些引用条件必须在 LIMIT 之前排除：否则最老的、仍被引用的
+            # 过期文件会每轮占满 batch_size 名额，后面的可回收文件永远
+            # 轮不到（batch_size=1 时饥饿最明显）。此处与
+            # ``_referenced_file_ids`` 的引用来源保持一致；锁内还会再复核
+            # 一次，覆盖候选查询之后新插入的引用。
             ~select(ArtifactVersionFile.id)
             .where(ArtifactVersionFile.file_id == File.id)
+            .correlate(File)
             .exists(),
+            ~select(TaskInputSnapshot.id)
+            .where(TaskInputSnapshot.file_id == File.id)
+            .correlate(File)
+            .exists(),
+            ~select(ImportBatch.import_batch_id)
+            .where(ImportBatch.file_id == File.id)
+            .correlate(File)
+            .exists(),
+            *[
+                ~select(model.id)
+                .where(
+                    cast(model.file_ids, Text).like(
+                        literal('%"') + File.id + literal('"%')
+                    )
+                )
+                .correlate(File)
+                .exists()
+                for model in (TaskInput, TaskOutput)
+            ],
         )
         .order_by(File.created_at.asc(), File.id.asc())
         .limit(max(int(batch_size), 0))
