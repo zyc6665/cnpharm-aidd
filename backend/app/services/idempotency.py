@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.time import utcnow
@@ -139,12 +140,14 @@ async def _try_insert(db: AsyncSession, values: dict) -> bool:
     """尝试插入一行 ``IN_PROGRESS``，返回是否真的插进去了。"""
     statement = _insert_statement(db, values)
     if statement is None:
-        # 未知方言（理论上不会出现）：退化成普通 insert，冲突交给 IntegrityError。
-        db.add(IdempotencyKey(**values))
+        # 未知方言（含 DM8）：退化成普通 insert。SAVEPOINT 内只捕获唯一约束
+        # 冲突（视为没抢到），其他数据库错误必须继续上抛；绝不能整会话 rollback，
+        # 那会把调用方已加载的对象全部标记过期。
         try:
-            await db.flush()
-        except Exception:  # noqa: BLE001 - 冲突即视为没抢到
-            await db.rollback()
+            async with db.begin_nested():
+                db.add(IdempotencyKey(**values))
+                await db.flush()
+        except IntegrityError:
             return False
         return True
     result = await db.execute(statement)

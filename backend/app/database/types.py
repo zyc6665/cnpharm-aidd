@@ -2,20 +2,22 @@
 """跨方言列类型（PostgreSQL / SQLite / 达梦 8）。
 
 项目默认运行在 PostgreSQL（asyncpg）与 SQLite（aiosqlite）；私有化交付环境还要
-支持达梦 8（DM8）。DM8 官方方言 ``sqlalchemy_dm`` 没有 PostgreSQL 的
+支持达梦 8（DM8）。DM8 官方方言 ``dmSQLAlchemy`` 没有 PostgreSQL 的
 ``JSONB`` / ``ARRAY`` / ``UUID`` 专有类型，因此模型层统一通过本模块的
 ``TypeDecorator`` 收敛：
 
 * **PostgreSQL**：保持原有专有类型与 DDL（``JSONB`` / ``ARRAY`` / ``UUID``），
   现有库结构和索引不发生漂移；
-* **DM8**：落到 ``Text``（DM8 下编译为 ``CLOB``），由 Python 侧完成 JSON
+* **DM8**：落到 ``Text``（DM8 下编译为 CLOB），由 Python 侧完成 JSON
   序列化/反序列化；
 * **SQLite**：JSON 落到通用 ``sa.JSON``，数组/UUID 落到 ``Text``/``String(36)``。
 
 除显式使用 ``Portable*`` 的列之外，历史模型里大量使用通用 ``sa.JSON``。DM8 方言
 并不认识通用 ``JSON`` 类型，因此本模块额外注册了 DM 方言的编译钩子，把
-``JSON``/``JSONB`` 统一编译成 ``CLOB``——这不影响 PostgreSQL/SQLite，也不改变
-任何模型声明。
+``JSON``/``JSONB`` 统一编译成 ``CLOB``。同时 :func:`install_dm8_json_processors`
+会在引擎创建时把 DM 方言对 ``JSON`` 的类型映射替换为本模块的 DM-aware 实现，
+避免官方驱动默认处理器把 ``list`` 原样传入、或把 JSON 文本原样读出——这不影响
+PostgreSQL/SQLite，也不改变任何模型声明。
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Any, Optional
 from sqlalchemy import JSON, String, Text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql import elements
 from sqlalchemy.types import TypeDecorator
 
 
@@ -71,9 +74,15 @@ class PortableJSON(TypeDecorator):
 
     def process_bind_param(self, value: Any, dialect) -> Any:
         if _is_dm8_dialect(dialect):
-            if value is None and not getattr(self.impl, "none_as_null", False):
+            # ``JSON.NULL`` 是「显式 SQL NULL」哨兵，不能被序列化成字符串
+            # （更不允许落成数字）；与通用 JSON 的语义保持一致。
+            if value is JSON.NULL or isinstance(value, elements.Null):
+                return None
+            if value is None:
                 # 与通用 JSON 默认行为保持一致：Python None 序列化为 JSON null
                 # 文本，而不是 SQL NULL（显式 none_as_null=True 时除外）。
+                if getattr(self.impl, "none_as_null", False):
+                    return None
                 return "null"
             return _json_dumps(value)
         return value
@@ -149,16 +158,68 @@ class PortableUUID(TypeDecorator):
         return str(value)
 
 
+class _Dm8JSON(JSON):
+    """DM8 上通用 ``sa.JSON`` 列的方言实现：显式 UTF-8 JSON 文本编解码。
+
+    不依赖 ``dmSQLAlchemy`` 版本的默认 JSON 处理器（不同版本对 list/dict
+    的绑定与结果处理不一致），同时保留 ``JSON`` 的比较器（``col["k"]`` 等）。
+    """
+
+    cache_ok = True
+
+    def bind_processor(self, dialect):  # noqa: ARG002
+        none_as_null = self.none_as_null
+
+        def process(value: Any) -> Optional[str]:
+            if value is JSON.NULL or isinstance(value, elements.Null):
+                return None
+            if value is None:
+                return None if none_as_null else "null"
+            return _json_dumps(value)
+
+        return process
+
+    def result_processor(self, dialect, coltype):  # noqa: ARG002
+        def process(value: Any) -> Any:
+            if value is None:
+                return None
+            if isinstance(value, (bytes, bytearray)):
+                value = value.decode("utf-8")
+            if isinstance(value, str):
+                return json.loads(value)
+            return value
+
+        return process
+
+
+def install_dm8_json_processors(dialect: Any) -> None:
+    """把 DM8 方言的通用 ``sa.JSON`` 映射到 :class:`_Dm8JSON`。
+
+    只在 DM8 方言上生效；必须在使用任何 JSON 列之前调用（引擎创建时）。
+    """
+    if not _is_dm8_dialect(dialect):
+        return
+    colspecs = dict(getattr(dialect, "colspecs", {}) or {})
+    colspecs[JSON] = _Dm8JSON
+    colspecs[postgresql.JSONB] = _Dm8JSON
+    dialect.colspecs = colspecs
+
+
 # ---------------------------------------------------------------------------
 # DM8 通用类型编译钩子
 # ---------------------------------------------------------------------------
 # 历史模型声明的是 ``sa.JSON``（PG 上为 ``json`` 而非 ``jsonb``）。如果不做处理，
 # DM8 方言会尝试编译 ``JSON`` 关键字，而达梦没有这个类型名。这里把 JSON/JSONB
-# 在 DM 方言下统一编译为 CLOB；Python 侧的序列化由 SQLAlchemy 通用 JSON 处理器
-# 完成，读写语义与 PG/SQLite 一致。
+# 在 DM 方言下统一编译为 CLOB；Python 侧的序列化由上述处理器完成。
 @compiles(JSON, "dm")
 @compiles(JSON, "dameng")
 def _compile_json_as_clob_on_dm(element, compiler, **kwargs) -> str:  # noqa: ARG001
+    return "CLOB"
+
+
+@compiles(_Dm8JSON, "dm")
+@compiles(_Dm8JSON, "dameng")
+def _compile_dm8_json_as_clob_on_dm(element, compiler, **kwargs) -> str:  # noqa: ARG001
     return "CLOB"
 
 
@@ -172,4 +233,5 @@ __all__ = [
     "PortableJSON",
     "PortableStringArray",
     "PortableUUID",
+    "install_dm8_json_processors",
 ]

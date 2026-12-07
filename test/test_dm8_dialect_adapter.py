@@ -11,7 +11,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,16 +29,19 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    event,
     func,
     inspect,
     select,
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateTable
+from sqlalchemy.sql import elements as sa_elements
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -55,11 +61,14 @@ from app.database.dm8_async import (  # noqa: E402
     Dm8AsyncConnectionAdapter,
     Dm8AsyncEngineAdapter,
     Dm8AsyncSessionAdapter,
+    Dm8BufferedResult,
 )
+from app.database.json_paths import json_string_path  # noqa: E402
 from app.database.types import (  # noqa: E402
     PortableJSON,
     PortableStringArray,
     PortableUUID,
+    install_dm8_json_processors,
 )
 import app.models  # noqa: F401,E402  # 注册全部 59 张 ORM 表
 from app.models.compounds import Candidate  # noqa: E402
@@ -76,7 +85,7 @@ def _production_settings(**overrides: Any) -> Settings:
     kwargs: dict[str, Any] = {
         "ENVIRONMENT": "production",
         "DEBUG": False,
-        "CORS_ORIGINS": ["https://aidd.example.com"],
+        "CORS_ORIGINS": ["https://aidd.invalid"],
         "JWT_SECRET_KEY": "j" * 40,
         "SETTINGS_ENCRYPTION_KEY": "e" * 40,
         "DATABASE_URL": "postgresql+asyncpg://scitool:secret@postgres:5432/scitool",
@@ -91,7 +100,7 @@ def _production_settings(**overrides: Any) -> Settings:
         "CELERY_RESULT_BACKEND": "redis://:redis-password@redis:6379/2",
         "TASK_EXECUTION_BACKEND": "celery",
         "COOKIE_SECURE": True,
-        "ALLOWED_HOSTS": ["aidd.example.com"],
+        "ALLOWED_HOSTS": ["aidd.local"],
     }
     kwargs.update(overrides)
     return Settings(**kwargs)
@@ -131,10 +140,26 @@ def test_is_dm8_url_rejects_non_dm_urls(url: str) -> None:
     assert is_dm8_url(url) is False
 
 
-def test_is_postgresql_url_recognizes_sync_and_async_drivers() -> None:
+def test_is_postgresql_url_accepts_only_supported_postgresql_schemes() -> None:
     assert is_postgresql_url("postgresql://u:password@h/db") is True
     assert is_postgresql_url("postgresql+asyncpg://u:password@h/db") is True
+    assert (
+        is_postgresql_url("PostgreSQL+AsyncPG://u:password@h/db") is True
+    )
+    assert is_postgresql_url("postgresql+psycopg2://u:password@h/db") is False
+    assert is_postgresql_url("postgresql+psycopg://u:password@h/db") is False
+    assert is_postgresql_url("postgresql+pg8000://u:password@h/db") is False
     assert is_postgresql_url("sqlite:///./x.db") is False
+
+
+@pytest.mark.parametrize("driver", ["psycopg2", "psycopg", "pg8000"])
+def test_resolve_database_url_rejects_non_asyncpg_postgresql_driver(
+    driver: str,
+) -> None:
+    with pytest.raises(ValueError, match="asyncpg"):
+        resolve_database_url(
+            f"postgresql+{driver}://u:{{password}}@h:5432/db"
+        )
 
 
 @pytest.mark.parametrize(
@@ -162,6 +187,10 @@ def test_is_postgresql_url_recognizes_sync_and_async_drivers() -> None:
         ),
         (
             "postgresql+asyncpg://u:password@h:5432/db",
+            "postgresql+asyncpg://u:password@h:5432/db",
+        ),
+        (
+            "PostgreSQL+AsyncPG://u:password@h:5432/db",
             "postgresql+asyncpg://u:password@h:5432/db",
         ),
         ("sqlite+aiosqlite:///:memory:", "sqlite+aiosqlite:///:memory:"),
@@ -203,6 +232,7 @@ def test_production_settings_accept_dm8_url(database_url: str) -> None:
         "sqlite+aiosqlite:///./storage/scitool.db",
         "sqlite:///:memory:",
         "mysql://scitool:secret@mysql:3306/scitool",
+        "postgresql+psycopg2://scitool:secret@postgres:5432/scitool",
     ],
 )
 def test_production_settings_reject_unsupported_database_url(
@@ -280,6 +310,91 @@ def test_portable_json_bind_and_result_on_dm8() -> None:
     }
 
 
+def test_portable_json_respects_none_as_null_and_json_null_on_dm8() -> None:
+    """``JSON.NULL`` 是 SQL NULL 哨兵；``none_as_null`` 决定 Python None 的落库形态。"""
+    dialect = _MockDm8Dialect()
+
+    default = PortableJSON()
+    assert default.process_bind_param(None, dialect) == "null"
+    assert default.process_bind_param(JSON.NULL, dialect) is None
+    assert default.process_bind_param(sa_elements.Null(), dialect) is None
+
+    none_as_null = PortableJSON(none_as_null=True)
+    assert none_as_null.process_bind_param(None, dialect) is None
+    assert none_as_null.process_bind_param(JSON.NULL, dialect) is None
+
+
+def test_generic_json_columns_get_dm8_aware_processors() -> None:
+    """历史 ``sa.JSON`` 列在 DM8 上必须能序列化 list，并把 JSON 文本读回对象。"""
+    dialect = _MockDm8Dialect()
+    install_dm8_json_processors(dialect)
+
+    adapted = dialect.type_descriptor(JSON())
+    assert adapted.__class__.__name__ == "_Dm8JSON"
+
+    bind = adapted.bind_processor(dialect)
+    assert bind is not None
+    assert bind({"键": [1, 2]}) == '{"键": [1, 2]}'
+    assert bind(JSON.NULL) is None
+    assert bind(sa_elements.Null()) is None
+    assert bind(None) == "null"
+
+    none_as_null = dialect.type_descriptor(JSON(none_as_null=True))
+    assert none_as_null.bind_processor(dialect)(None) is None
+
+    result = adapted.result_processor(dialect, None)
+    assert result is not None
+    assert result('{"a": [1, 2]}') == {"a": [1, 2]}
+    assert result(b'{"b": true}') == {"b": True}
+    assert result(None) is None
+    # 比较器保留：``col["k"]`` 仍能编译为 JSON 运算。
+    table = Table("json_cmp", MetaData(), Column("payload", JSON))
+    assert table.c.payload["k"].as_string() is not None
+
+
+def test_json_path_helper_compiles_to_single_level_json_value_on_dm8() -> None:
+    table = Table("json_paths", MetaData(), Column("payload", JSON))
+    stmt = select(table.c.payload).where(
+        json_string_path(table.c.payload, "domain", "candidate_id") == "c-1"
+    )
+
+    dm_sql = str(stmt.compile(dialect=_MockDm8Dialect()))
+    assert dm_sql.count("JSON_VALUE") == 1
+    assert "JSON_VALUE(json_paths.payload, '$.domain.candidate_id')" in dm_sql
+
+    pg_sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "payload ->" in pg_sql and "->>" in pg_sql
+
+    sqlite_sql = str(
+        stmt.compile(
+            dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "json_extract(json_paths.payload, '$.domain.candidate_id')" in sqlite_sql
+
+
+def test_json_path_helper_filters_rows_on_sqlite() -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    table = Table("json_path_rows", MetaData(), Column("payload", JSON))
+    with engine.begin() as conn:
+        table.create(conn)
+        conn.execute(
+            table.insert(),
+            [
+                {"payload": {"domain": {"candidate_id": "c-1"}}},
+                {"payload": {"domain": {"candidate_id": "c-2"}}},
+                {"payload": {}},
+            ],
+        )
+        matched = conn.execute(
+            select(func.count())
+            .select_from(table)
+            .where(json_string_path(table.c.payload, "domain", "candidate_id") == "c-1")
+        ).scalar_one()
+    assert matched == 1
+    engine.dispose()
+
+
 def test_portable_string_array_bind_and_result_on_dm8() -> None:
     portable = PortableStringArray()
     dialect = _MockDm8Dialect()
@@ -354,6 +469,32 @@ class _Widget(_AdapterTestBase):
     payload: Mapped[dict] = mapped_column(PortableJSON(), nullable=False, default=dict)
 
 
+class _UniqueWidget(_AdapterTestBase):
+    __tablename__ = "dm8_adapter_unique_widgets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+
+
+def _sqlite_thread_id() -> int:
+    return threading.get_ident()
+
+
+def _sqlite_sleep_ms(milliseconds: int) -> int:
+    time.sleep(float(milliseconds) / 1000.0)
+    return 42
+
+
+def _configure_strict_sqlite(engine) -> None:
+    """给连接注册线程信息与可阻塞函数，供线程亲和/取消测试使用。"""
+
+    @event.listens_for(engine, "connect")
+    def _on_connect(dbapi_connection, _connection_record):  # noqa: ANN001
+        dbapi_connection.create_function("dm8_thread_id", 0, _sqlite_thread_id)
+        dbapi_connection.create_function("dm8_sleep_ms", 1, _sqlite_sleep_ms)
+
+
+
 @pytest_asyncio.fixture
 async def dm8_engine() -> AsyncEngine:
     sync_engine = create_engine(
@@ -373,6 +514,39 @@ async def dm8_engine() -> AsyncEngine:
 async def dm8_session_factory(dm8_engine: AsyncEngine):
     return async_sessionmaker(
         dm8_engine,
+        class_=Dm8AsyncSessionAdapter,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
+
+@pytest_asyncio.fixture
+async def strict_dm8_engine(tmp_path: Path) -> AsyncEngine:
+    """``check_same_thread=True`` 的严格 SQLite 引擎。
+
+    任何跨线程使用同一连接都会被 sqlite3 直接抛 ``ProgrammingError``，因此它
+    能真实验证 DM8 适配层的 owner-thread 约束；``NullPool`` 保证每条连接只在
+    创建它的线程里使用和关闭。
+    """
+    db_path = tmp_path / "dm8_strict.db"
+    sync_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": True},
+        poolclass=NullPool,
+    )
+    _configure_strict_sqlite(sync_engine)
+    _AdapterTestBase.metadata.create_all(sync_engine)
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        yield adapter
+    finally:
+        await adapter.dispose()
+
+
+@pytest_asyncio.fixture
+async def strict_dm8_session_factory(strict_dm8_engine: AsyncEngine):
+    return async_sessionmaker(
+        strict_dm8_engine,
         class_=Dm8AsyncSessionAdapter,
         expire_on_commit=False,
         autoflush=False,
@@ -538,3 +712,211 @@ async def test_init_db_creates_all_orm_tables_with_dm8_adapter(
     metadata_tables = set(Base.metadata.tables)
     assert len(metadata_tables) >= 58
     assert metadata_tables <= created_tables, sorted(metadata_tables - created_tables)
+
+
+# ---------------------------------------------------------------------------
+# 4. 严格线程亲和 / 取消 / 缓冲结果 / SAVEPOINT / 连接池 / Alembic 回归
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_strict_sqlite_enforces_per_session_owner_threads(
+    strict_dm8_session_factory,
+) -> None:
+    """``check_same_thread=True`` 下会话仍可用，且每个会话固定在自己的线程。"""
+    async with strict_dm8_session_factory() as first, strict_dm8_session_factory() as second:
+        event_loop_thread = threading.get_ident()
+        first_thread = await first.scalar(text("SELECT dm8_thread_id()"))
+        second_thread = await second.scalar(text("SELECT dm8_thread_id()"))
+
+        assert first_thread != event_loop_thread
+        assert second_thread != event_loop_thread
+        assert first_thread != second_thread
+        # 同一会话的后续调用必须回到同一个 owner 线程。
+        assert await first.scalar(text("SELECT dm8_thread_id()")) == first_thread
+        assert await second.scalar(text("SELECT dm8_thread_id()")) == second_thread
+
+
+@pytest.mark.asyncio
+async def test_io_cancellation_waits_for_owner_thread_before_propagating(
+    strict_dm8_session_factory,
+) -> None:
+    """取消不能把同步驱动调用丢在后台；等待它真正结束后会话仍可用。"""
+    async with strict_dm8_session_factory() as session:
+        started_at = time.monotonic()
+        task = asyncio.create_task(session.scalar(text("SELECT dm8_sleep_ms(200)")))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        elapsed = time.monotonic() - started_at
+        assert elapsed >= 0.15, "取消应在底层同步调用结束后才传播"
+
+        # worker 锁已释放，同一会话可以继续使用（严格线程检查仍通过）。
+        assert await session.scalar(text("SELECT 7")) == 7
+        await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_buffered_results_are_consumable_on_event_loop_thread(
+    strict_dm8_session_factory,
+) -> None:
+    """``execute`` / ``scalars`` 返回纯内存结果，会话关闭后仍可消费。"""
+    async with strict_dm8_session_factory() as session:
+        session.add_all(
+            [
+                _Widget(name="alpha", payload={"n": 1}),
+                _Widget(name="beta", payload={"n": 2}),
+            ]
+        )
+        await session.commit()
+        result = await session.execute(
+            select(_Widget.id, _Widget.name).order_by(_Widget.id)
+        )
+        scalar_result = await session.scalars(
+            select(_Widget.name).order_by(_Widget.id)
+        )
+
+    # 会话已关闭：仍能读取全部内容，证明没有把 live cursor 带回事件循环线程。
+    assert isinstance(result, Dm8BufferedResult)
+    rows = result.fetchall()
+    assert [row.name for row in rows] == ["alpha", "beta"]
+    assert scalar_result.all() == ["alpha", "beta"]
+
+    async with strict_dm8_session_factory() as session:
+        assert (
+            await session.execute(
+                select(_Widget.name).order_by(_Widget.id)
+            )
+        ).first().name == "alpha"
+        assert (
+            await session.execute(
+                select(_Widget.name).order_by(_Widget.id)
+            )
+        ).fetchone().name == "alpha"
+        assert (
+            await session.execute(
+                select(_Widget.name).where(_Widget.name == "beta")
+            )
+        ).one().name == "beta"
+        assert (
+            await session.execute(
+                select(_Widget.name).where(_Widget.name == "missing")
+            )
+        ).one_or_none() is None
+        assert await session.scalar(select(func.count()).select_from(_Widget)) == 2
+        assert (
+            await session.execute(select(_Widget).where(_Widget.name == "alpha"))
+        ).scalar_one().id == rows[0].id
+        assert (
+            await session.execute(select(_Widget).where(_Widget.name == "missing"))
+        ).scalar_one_or_none() is None
+        mappings = (
+            await session.execute(
+                select(_Widget.name, _Widget.payload).order_by(_Widget.id)
+            )
+        ).mappings().all()
+        assert mappings[0]["name"] == "alpha"
+        dml = await session.execute(
+            _Widget.__table__.update()
+            .where(_Widget.name == "alpha")
+            .values(name="alpha-updated")
+        )
+        assert dml.rowcount == 1
+        assert dml.returns_rows is False
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_failed_commit_rolls_back_and_session_stays_usable(
+    strict_dm8_session_factory,
+) -> None:
+    """提交失败必须干净回滚：不留悬挂事务，也不污染后续查询。"""
+    async with strict_dm8_session_factory() as session:
+        session.add(_UniqueWidget(name="duplicate"))
+        await session.commit()
+
+        session.add(_UniqueWidget(name="duplicate"))
+        with pytest.raises(IntegrityError):
+            await session.commit()
+
+        assert session.in_transaction() is False
+        assert (
+            await session.scalar(select(func.count()).select_from(_UniqueWidget))
+        ) == 1
+        # 回滚后仍可继续写：证明会话状态健康。
+        session.add(_UniqueWidget(name="unique"))
+        await session.commit()
+        assert (
+            await session.scalar(select(func.count()).select_from(_UniqueWidget))
+        ) == 2
+
+
+@pytest.mark.asyncio
+async def test_begin_nested_savepoint_commit_and_rollback(
+    strict_dm8_session_factory,
+) -> None:
+    """``begin_nested()`` 必须生成真正的 SAVEPOINT（DM8 同样依赖该能力）。"""
+    async with strict_dm8_session_factory() as session:
+        session.add(_Widget(name="outer", payload={}))
+        await session.flush()
+
+        with pytest.raises(RuntimeError, match="rollback savepoint"):
+            async with session.begin_nested():
+                session.add(_Widget(name="inner-rolled-back", payload={}))
+                await session.flush()
+                raise RuntimeError("rollback savepoint")
+
+        async with session.begin_nested():
+            session.add(_Widget(name="inner-committed", payload={}))
+            await session.flush()
+
+        await session.commit()
+        names = (
+            await session.scalars(select(_Widget.name).order_by(_Widget.name))
+        ).all()
+
+    assert names == ["inner-committed", "outer"]
+
+
+@pytest.mark.parametrize("pool_mode", ["auto", "pooled", "null"])
+def test_dm8_engine_kwargs_always_forces_null_pool(
+    monkeypatch: pytest.MonkeyPatch, pool_mode: str
+) -> None:
+    """DM8 无论 DB_POOL_MODE 怎么配，都必须用 NullPool（线程亲和）。"""
+    monkeypatch.setattr(session_module.settings, "DB_POOL_MODE", pool_mode)
+    monkeypatch.setattr(session_module, "celery_runtime", lambda: None)
+
+    kwargs = session_module._dm8_engine_kwargs()
+    assert kwargs["poolclass"] is NullPool
+    assert kwargs["pool_pre_ping"] is False
+
+
+def test_alembic_env_uses_sync_engine_branch_for_dm8(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """DM8 的 Alembic 迁移必须走同步 ``create_engine`` 分支，而非 asyncio。"""
+    from alembic import command
+    from alembic.config import Config
+
+    import app.config as config_module
+
+    db_path = tmp_path / "alembic_dm8_sync.db"
+    monkeypatch.setattr(
+        config_module.settings, "DATABASE_URL", f"sqlite:///{db_path.as_posix()}"
+    )
+    # env.py 用 is_dm8_url 选择分支；SQLite 引擎可验证同步分支本身可执行。
+    monkeypatch.setattr(config_module, "is_dm8_url", lambda _url: True)
+
+    cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    # ``stamp`` 只写 alembic_version，不执行任何迁移 DDL；足以证明 env.py 选中
+    # 了同步引擎分支（若走 async_engine_from_config，sqlite:// 会直接报错）。
+    command.stamp(cfg, "head")
+
+    assert db_path.exists()
+    probe = create_engine(f"sqlite:///{db_path.as_posix()}")
+    try:
+        assert "alembic_version" in inspect(probe).get_table_names()
+    finally:
+        probe.dispose()

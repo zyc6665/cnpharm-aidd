@@ -7,7 +7,10 @@
 # 版本以现场 DM8 客户端介质与 Python 3.11 匹配为准；下面的下限仅用于说明
 # 依赖关系，交付时应改为与客户环境完全一致的锁定版本。
 #
+# ``dmSQLAlchemy`` 是达梦官方 SQLAlchemy 方言发行名（其模块入口仍是
+# ``dm.dmPython``）；``sqlalchemy_dm`` 是第三方同名包的旧称，两者不要混装。
+#
 # 离线安装（将 wheel / 源码包与达梦客户端安装介质一并拷入内网后执行）：
 #   pip install --no-index --find-links=<离线依赖目录> -r requirements-dm8.txt
 dmPython>=2.5
-sqlalchemy_dm>=2.0
+dmSQLAlchemy==2.0.17

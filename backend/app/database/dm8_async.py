@@ -1,11 +1,10 @@
 # backend/app/database/dm8_async.py
 """达梦 8（DM8）同步驱动的异步会话兼容层。
 
-达梦官方 Python 驱动 ``dmPython`` / ``sqlalchemy_dm`` 只提供同步 DB-API 2.0
+达梦官方 Python 驱动 ``dmPython`` / ``dmSQLAlchemy`` 只提供同步 DB-API 2.0
 （``sqlalchemy.orm.Session`` / ``sqlalchemy.engine.Engine``），而本项目 API、
 Celery 任务与维护脚本全部按 SQLAlchemy 2.0 ``AsyncSession`` 编写
-（``await db.execute(...)`` 等）。本模块用 ``asyncio.to_thread`` 把同步会话/引擎
-的阻塞调用卸载到线程池，并提供与 ``AsyncSession`` 相同常用接口的代理：
+（``await db.execute(...)`` 等）。本模块把同步会话/引擎包装成异步兼容代理：
 
 * :class:`Dm8AsyncEngineAdapter` —— ``AsyncEngine`` 兼容代理，支持
   ``async with engine.begin()/connect()``、``await engine.dispose()``；
@@ -14,7 +13,22 @@ Celery 任务与维护脚本全部按 SQLAlchemy 2.0 ``AsyncSession`` 编写
   同步代理（直接继承 ``AsyncSession``）覆盖 ``add/add_all/delete/expire_all/
   expunge/in_transaction/info/sync_session`` 等常用属性。
 
-注意：本模块不导入 ``dmPython`` / ``sqlalchemy_dm``。只有实际配置了
+线程模型（dmPython 声明 ``threadsafety=1``，连接不能跨线程使用）
+--------------------------------------------------------------
+每个会话/连接持有一个 ``max_workers=1`` 的专用执行器。**创建、使用、关闭**该
+会话/连接的所有同步调用都固定提交到这一个线程；``asyncio.Lock`` 保证同一时刻
+只有一个调用在途。取消（``CancelledError``）不会把清理逻辑丢在后台：``run`` 会
+等待底层同步调用真正结束后再传播取消，``rollback`` / ``close`` 还额外用
+``asyncio.shield`` 包住，避免取消竞态把连接留在未知状态。
+
+结果集（不能把游标带回事件循环线程）
+------------------------------------
+``execute`` / ``scalars`` 在工作线程上立即把结果完整物化（``Result.freeze()``），
+事件循环线程拿到的是纯内存缓冲结果，支持 ``fetchall()/fetchone()/first()/one()/
+one_or_none()/scalar()/scalar_one()/scalar_one_or_none()/scalars()/mappings()/
+rowcount`` 等常用接口，不会触碰仍存活的 DB-API 游标。
+
+注意：本模块不导入 ``dmPython`` / ``dmSQLAlchemy``。只有实际配置了
 ``dm+dmPython://`` URL 时，SQLAlchemy 才会在 ``create_engine`` 时加载驱动；
 默认 PostgreSQL / SQLite 环境与 CI 不受影响。
 """
@@ -22,58 +36,230 @@ Celery 任务与维护脚本全部按 SQLAlchemy 2.0 ``AsyncSession`` 编写
 from __future__ import annotations
 
 import asyncio
+import functools
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Optional, TypeVar
 
 from sqlalchemy import Engine
 from sqlalchemy.engine import Connection
+from sqlalchemy.engine.result import IteratorResult, Result, SimpleResultMetaData
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
+
+from app.database.types import install_dm8_json_processors
 
 
+logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+
+
+class _Dm8Worker:
+    """单个 DM8 会话/连接专用的单线程串行执行器（线程亲和 + 取消安全）。"""
+
+    def __init__(self, name: str) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+        self._lock: Optional[asyncio.Lock] = None
+        self._shutdown = False
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def _assert_open(self) -> None:
+        if self._shutdown:
+            raise RuntimeError("DM8 owner worker has already been shut down")
+
+    async def run(self, fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        """在 owner 线程上执行 ``fn``；调用方取消时等底层调用结束再传播取消。"""
+        self._assert_open()
+        async with self._get_lock():
+            loop = asyncio.get_running_loop()
+            future = loop.run_in_executor(
+                self._executor, functools.partial(fn, *args, **kwargs)
+            )
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                # 同步驱动调用一旦开始停不下来；必须等它结束，否则后续
+                # rollback/close 可能与仍在执行的 SQL 竞争同一连接。
+                try:
+                    await asyncio.shield(future)
+                except BaseException:  # noqa: BLE001 - 保留原始 CancelledError
+                    pass
+                raise
+
+    async def run_cleanup(
+        self, fn: Callable[..., _T], *args: Any, **kwargs: Any
+    ) -> _T:
+        """执行不能被打断的清理（rollback/close）；取消时也等清理完成。"""
+        self._assert_open()
+        task = asyncio.ensure_future(self._run_locked(fn, *args, **kwargs))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(task)
+            except BaseException:  # noqa: BLE001 - 保留原始 CancelledError
+                pass
+            raise
+
+    async def _run_locked(
+        self, fn: Callable[..., _T], *args: Any, **kwargs: Any
+    ) -> _T:
+        async with self._get_lock():
+            loop = asyncio.get_running_loop()
+            future = loop.run_in_executor(
+                self._executor, functools.partial(fn, *args, **kwargs)
+            )
+            return await asyncio.shield(future)
+
+    async def shutdown(self) -> None:
+        if self._shutdown:
+            return
+        self._shutdown = True
+        # shutdown(wait=True) 会等待排队中的任务结束；放在默认线程池里避免
+        # 阻塞事件循环。
+        await asyncio.to_thread(self._executor.shutdown, True)
+
+
+class Dm8BufferedResult:
+    """已完整物化的 ``Result`` 代理。
+
+    底层是 ``IteratorResult``（纯内存行集合），因此可以在事件循环线程安全地
+    消费；``rowcount`` 等元信息由执行时捕获。
+    """
+
+    def __init__(
+        self,
+        buffered_result: Result,
+        *,
+        rowcount: int = -1,
+        returns_rows: bool = True,
+        lastrowid: Any = None,
+        inserted_primary_key: Any = None,
+    ) -> None:
+        self._result = buffered_result
+        self._rowcount = rowcount
+        self._returns_rows = returns_rows
+        self.lastrowid = lastrowid
+        self.inserted_primary_key = inserted_primary_key
+
+    @property
+    def rowcount(self) -> int:
+        return self._rowcount
+
+    @property
+    def returns_rows(self) -> bool:
+        return self._returns_rows
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["_result"], name)
+
+    def __iter__(self):
+        return iter(self._result)
+
+
+def _buffer_result(result: Result) -> Dm8BufferedResult:
+    """把 SQLAlchemy ``Result`` 完整读进内存；必须在 owner 线程内调用。"""
+    try:
+        rowcount = int(result.rowcount)
+    except Exception:  # noqa: BLE001 - 部分结果没有 rowcount
+        rowcount = -1
+    # ``lastrowid`` / ``inserted_primary_key`` 只在特定语句上可用；DDL、SELECT
+    # 等结果访问这些属性会抛 InvalidRequestError，不能让它阻断结果物化。
+    try:
+        lastrowid = result.lastrowid
+    except Exception:  # noqa: BLE001
+        lastrowid = None
+    try:
+        inserted_primary_key = result.inserted_primary_key
+    except Exception:  # noqa: BLE001
+        inserted_primary_key = None
+
+    if getattr(result, "returns_rows", True):
+        try:
+            buffered = result.freeze()()
+        except NotImplementedError:
+            # 少数自定义 Result 不支持 freeze；退化为手工 fetchall 后构造。
+            buffered = IteratorResult(
+                result._metadata, iter(result.fetchall())  # type: ignore[attr-defined]
+            )
+        return Dm8BufferedResult(
+            buffered,
+            rowcount=rowcount,
+            returns_rows=True,
+            lastrowid=lastrowid,
+            inserted_primary_key=inserted_primary_key,
+        )
+
+    empty = IteratorResult(SimpleResultMetaData([]), iter(()))
+    return Dm8BufferedResult(
+        empty,
+        rowcount=rowcount,
+        returns_rows=False,
+        lastrowid=lastrowid,
+        inserted_primary_key=inserted_primary_key,
+    )
 
 
 class Dm8AsyncConnectionAdapter:
     """同步 ``Connection`` 的异步代理（供 ``engine.begin()`` / ``connect()`` 使用）。"""
 
-    def __init__(self, sync_connection: Connection) -> None:
+    def __init__(
+        self, sync_connection: Connection, *, worker: Optional[_Dm8Worker] = None
+    ) -> None:
         self._sync_connection = sync_connection
+        self._worker = worker or _Dm8Worker("dm8-connection")
+        self._closed = False
 
     @property
     def sync_connection(self) -> Connection:
         return self._sync_connection
 
     async def execute(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
-            self._sync_connection.execute, statement, *args, **kwargs
-        )
+        def _run() -> Dm8BufferedResult:
+            return _buffer_result(
+                self._sync_connection.execute(statement, *args, **kwargs)
+            )
+
+        return await self._worker.run(_run)
 
     async def scalar(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
+        return await self._worker.run(
             self._sync_connection.scalar, statement, *args, **kwargs
         )
 
     async def scalars(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
-            self._sync_connection.scalars, statement, *args, **kwargs
-        )
+        def _run():
+            result = self._sync_connection.execute(statement, *args, **kwargs)
+            return _buffer_result(result).scalars()
+
+        return await self._worker.run(_run)
 
     async def commit(self) -> None:
-        await asyncio.to_thread(self._sync_connection.commit)
+        await self._worker.run(self._sync_connection.commit)
 
     async def rollback(self) -> None:
-        await asyncio.to_thread(self._sync_connection.rollback)
+        await self._worker.run_cleanup(self._sync_connection.rollback)
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._sync_connection.close)
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._worker.run_cleanup(self._sync_connection.close)
+        finally:
+            await self._worker.shutdown()
 
     async def run_sync(
         self, fn: Callable[..., _T], *args: Any, **kwargs: Any
     ) -> _T:
         # 同步 Connection 没有 run_sync；等价语义就是在同步上下文里执行
         # ``fn(connection, *args, **kwargs)``。
-        return await asyncio.to_thread(
+        return await self._worker.run(
             lambda: fn(self._sync_connection, *args, **kwargs)
         )
 
@@ -85,12 +271,13 @@ class Dm8AsyncConnectionAdapter:
 class Dm8AsyncSessionTransaction:
     """同步 ``SessionTransaction`` 的异步上下文代理（``async with session.begin()``）。"""
 
-    def __init__(self, sync_session: Session) -> None:
-        self._sync_session = sync_session
+    def __init__(self, session_adapter: "Dm8AsyncSessionAdapter", *, nested: bool = False) -> None:
+        self._session_adapter = session_adapter
+        self._nested = nested
         self._transaction: Any = None
 
     async def __aenter__(self) -> "Dm8AsyncSessionTransaction":
-        self._transaction = await asyncio.to_thread(self._sync_session.begin)
+        self._transaction = await self._session_adapter._begin_native(self._nested)
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
@@ -99,64 +286,99 @@ class Dm8AsyncSessionTransaction:
         if transaction is None:
             return False
         if exc_type is not None:
-            await asyncio.to_thread(transaction.rollback)
+            await self._session_adapter._worker.run_cleanup(transaction.rollback)
         else:
-            await asyncio.to_thread(transaction.commit)
+            await self._session_adapter._commit_transaction(transaction)
         return False
 
     async def commit(self) -> None:
         transaction = self._transaction
         self._transaction = None
         if transaction is not None:
-            await asyncio.to_thread(transaction.commit)
+            await self._session_adapter._commit_transaction(transaction)
 
     async def rollback(self) -> None:
         transaction = self._transaction
         self._transaction = None
         if transaction is not None:
-            await asyncio.to_thread(transaction.rollback)
+            await self._session_adapter._worker.run_cleanup(transaction.rollback)
 
 
 class Dm8AsyncSessionAdapter(AsyncSession):
-    """用 ``asyncio.to_thread`` 代理同步 ``Session`` 的 ``AsyncSession`` 兼容类。
+    """用专用 owner 线程代理同步 ``Session`` 的 ``AsyncSession`` 兼容类。
 
     继承 ``AsyncSession`` 是为了让现有代码里的 ``isinstance(db, AsyncSession)``
-    分支保持正确；异步 IO 方法全部重写为线程池调用，不经过 greenlet。
+    分支保持正确；异步 IO 方法全部重写为固定线程调用，不经过 greenlet。
     """
 
-    async def execute(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
-            self.sync_session.execute, statement, *args, **kwargs
+    def __init__(self, bind: Any = None, **kwargs: Any) -> None:
+        super().__init__(bind=bind, **kwargs)
+        self._worker = _Dm8Worker("dm8-session")
+        self._adapter_closed = False
+
+    async def _begin_native(self, nested: bool) -> Any:
+        begin = (
+            self.sync_session.begin_nested if nested else self.sync_session.begin
         )
+        return await self._worker.run(begin)
+
+    async def _commit_transaction(self, transaction: Any) -> None:
+        try:
+            await self._worker.run(transaction.commit)
+        except BaseException:
+            try:
+                await self._worker.run_cleanup(transaction.rollback)
+            except Exception:  # noqa: BLE001 - 保留原始提交异常
+                logger.exception("DM8 transaction rollback after failed commit also failed")
+            raise
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any):
+        def _run() -> Dm8BufferedResult:
+            return _buffer_result(self.sync_session.execute(statement, *args, **kwargs))
+
+        return await self._worker.run(_run)
 
     async def scalar(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
+        return await self._worker.run(
             self.sync_session.scalar, statement, *args, **kwargs
         )
 
     async def scalars(self, statement: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
-            self.sync_session.scalars, statement, *args, **kwargs
-        )
+        def _run():
+            result = self.sync_session.execute(statement, *args, **kwargs)
+            return _buffer_result(result).scalars()
+
+        return await self._worker.run(_run)
 
     async def get(self, entity: Any, ident: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
+        return await self._worker.run(
             self.sync_session.get, entity, ident, *args, **kwargs
         )
 
     async def merge(self, instance: Any, *args: Any, **kwargs: Any):
-        return await asyncio.to_thread(
+        return await self._worker.run(
             self.sync_session.merge, instance, *args, **kwargs
         )
 
+    async def delete(self, instance: Any) -> None:
+        """``AsyncSession.delete`` 本身是 async；切换到 owner 线程执行。"""
+        await self._worker.run(self.sync_session.delete, instance)
+
     async def flush(self, objects: Any = None) -> None:
-        await asyncio.to_thread(self.sync_session.flush, objects)
+        await self._worker.run(self.sync_session.flush, objects)
 
     async def commit(self) -> None:
-        await asyncio.to_thread(self.sync_session.commit)
+        try:
+            await self._worker.run(self.sync_session.commit)
+        except BaseException:
+            try:
+                await self._worker.run_cleanup(self.sync_session.rollback)
+            except Exception:  # noqa: BLE001 - 保留原始提交异常
+                logger.exception("DM8 session rollback after failed commit also failed")
+            raise
 
     async def rollback(self) -> None:
-        await asyncio.to_thread(self.sync_session.rollback)
+        await self._worker.run_cleanup(self.sync_session.rollback)
 
     async def refresh(
         self,
@@ -164,7 +386,7 @@ class Dm8AsyncSessionAdapter(AsyncSession):
         attribute_names: Optional[list[str]] = None,
         with_for_update: Any = None,
     ) -> None:
-        await asyncio.to_thread(
+        await self._worker.run(
             self.sync_session.refresh,
             instance,
             attribute_names=attribute_names,
@@ -172,12 +394,21 @@ class Dm8AsyncSessionAdapter(AsyncSession):
         )
 
     async def close(self) -> None:
-        await asyncio.to_thread(self.sync_session.close)
+        if self._adapter_closed:
+            return
+        self._adapter_closed = True
+        try:
+            await self._worker.run_cleanup(self.sync_session.close)
+        finally:
+            await self._worker.shutdown()
+
+    async def invalidate(self) -> None:
+        await self._worker.run(self.sync_session.invalidate)
 
     async def run_sync(
         self, fn: Callable[..., _T], *args: Any, **kwargs: Any
     ) -> _T:
-        return await asyncio.to_thread(fn, self.sync_session, *args, **kwargs)
+        return await self._worker.run(fn, self.sync_session, *args, **kwargs)
 
     def get_bind(
         self,
@@ -201,7 +432,11 @@ class Dm8AsyncSessionAdapter(AsyncSession):
 
     def begin(self) -> Dm8AsyncSessionTransaction:
         """返回可 ``async with`` 的事务上下文。"""
-        return Dm8AsyncSessionTransaction(self.sync_session)
+        return Dm8AsyncSessionTransaction(self)
+
+    def begin_nested(self) -> Dm8AsyncSessionTransaction:
+        """返回可 ``async with`` 的 SAVEPOINT 上下文。"""
+        return Dm8AsyncSessionTransaction(self, nested=True)
 
 
 class Dm8AsyncEngineAdapter(AsyncEngine):
@@ -213,6 +448,9 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
                 "Dm8AsyncEngineAdapter requires a synchronous SQLAlchemy Engine; "
                 f"got async dialect {sync_engine.dialect.driver!r}"
             )
+        # 让历史 ``sa.JSON`` 列在 DM8 上走我们自己的 JSON 编解码，
+        # 不依赖 dmSQLAlchemy 版本的默认处理行为。
+        install_dm8_json_processors(sync_engine.dialect)
         self.sync_engine = self._assign_proxied(sync_engine)
         #: 同一连接配置的同步 sessionmaker；供 CLI/维护脚本或测试直接复用。
         self._sync_sessionmaker = sessionmaker(bind=sync_engine)
@@ -228,8 +466,13 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[Dm8AsyncConnectionAdapter]:
-        sync_connection = await asyncio.to_thread(self.sync_engine.connect)
-        adapter = Dm8AsyncConnectionAdapter(sync_connection)
+        worker = _Dm8Worker("dm8-connection")
+        try:
+            sync_connection = await worker.run(self.sync_engine.connect)
+        except BaseException:
+            await worker.shutdown()
+            raise
+        adapter = Dm8AsyncConnectionAdapter(sync_connection, worker=worker)
         try:
             yield adapter
         finally:
@@ -237,15 +480,25 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[Dm8AsyncConnectionAdapter]:
-        sync_connection = await asyncio.to_thread(self.sync_engine.connect)
-        adapter = Dm8AsyncConnectionAdapter(sync_connection)
-        transaction = await asyncio.to_thread(sync_connection.begin)
+        worker = _Dm8Worker("dm8-connection")
+        try:
+            sync_connection = await worker.run(self.sync_engine.connect)
+            transaction = await worker.run(sync_connection.begin)
+        except BaseException:
+            await worker.shutdown()
+            raise
+        adapter = Dm8AsyncConnectionAdapter(sync_connection, worker=worker)
         try:
             yield adapter
-            await asyncio.to_thread(transaction.commit)
         except BaseException:
-            await asyncio.to_thread(transaction.rollback)
+            await worker.run_cleanup(transaction.rollback)
             raise
+        else:
+            try:
+                await worker.run(transaction.commit)
+            except BaseException:
+                await worker.run_cleanup(transaction.rollback)
+                raise
         finally:
             await adapter.close()
 
@@ -258,4 +511,5 @@ __all__ = [
     "Dm8AsyncEngineAdapter",
     "Dm8AsyncSessionAdapter",
     "Dm8AsyncSessionTransaction",
+    "Dm8BufferedResult",
 ]

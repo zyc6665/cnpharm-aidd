@@ -123,15 +123,22 @@ async def _insert_lineage_ignore_conflict(
         )
     )
     if existing is None:
-        db.add(
-            ArtifactLineage(
-                project_id=project_id,
-                input_version_id=input_version_id,
-                output_version_id=output_version_id,
-                created_by=created_by,
-                relation_type="derived_from",
-            )
-        )
+        # 未知方言（含 DM8）走先查后插，中间存在并发窗口：插入放进 SAVEPOINT，
+        # 撞唯一约束说明另一个事务已经写入同一条边，忽略即可；其他异常上抛。
+        try:
+            async with db.begin_nested():
+                db.add(
+                    ArtifactLineage(
+                        project_id=project_id,
+                        input_version_id=input_version_id,
+                        output_version_id=output_version_id,
+                        created_by=created_by,
+                        relation_type="derived_from",
+                    )
+                )
+                await db.flush()
+        except IntegrityError:
+            pass
 
 
 async def _write_source_lineage(
