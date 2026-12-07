@@ -148,43 +148,62 @@ def test_validate_accepts_tool_package_v2_config_image_and_dict_profile():
     assert config["tool_config"]["image"] == image
 
 
-def test_validate_accepts_tool_package_v2_manifest_digest_and_variant_resources():
+def test_validate_rejects_tool_package_v2_manifest_only_image_and_variant_resources():
     digest = "sha256:" + "c" * 64
     image = f"registry.example/aidd/compute-gromacs@{digest}"
-    config = validate_tool_import_config(
-        {
-            "name": "GROMACS MD",
-            "slug": "gromacs-md",
-            "version": "1.0.0",
-            "tool_config": {
-                "type": "k8s_job",
-                "variant": "cpu",
-                "input_schema": {"type": "object", "properties": {}},
-                "output_schema": {"type": "object", "properties": {}},
-                "tool_package_manifest": {
-                    "api_version": "aidd.sciminer/tool-package",
-                    "kind": "ToolPackage",
-                    "runtime": {
-                        "artifacts": {
-                            "primary": {
-                                "kind": "container",
-                                "image": image,
-                                "image_digest": digest,
+    with pytest.raises(ToolImportConfigError, match="immutable sha256 digest"):
+        validate_tool_import_config(
+            {
+                "name": "GROMACS MD",
+                "slug": "gromacs-md",
+                "version": "1.0.0",
+                "tool_config": {
+                    "type": "k8s_job",
+                    "variant": "cpu",
+                    "input_schema": {"type": "object", "properties": {}},
+                    "output_schema": {"type": "object", "properties": {}},
+                    "tool_package_manifest": {
+                        "api_version": "aidd.sciminer/tool-package",
+                        "kind": "ToolPackage",
+                        "runtime": {
+                            "artifacts": {
+                                "primary": {
+                                    "kind": "container",
+                                    "image": image,
+                                    "image_digest": digest,
+                                }
                             }
-                        }
+                        },
+                        "variants": [
+                            {
+                                "name": "cpu",
+                                "resources": {"cpu": 4, "memory_mb": 8192},
+                            }
+                        ],
                     },
-                    "variants": [
-                        {
-                            "name": "cpu",
-                            "resources": {"cpu": 4, "memory_mb": 8192},
-                        }
-                    ],
                 },
-            },
-        }
-    )
+            }
+        )
 
-    assert config["tool_config"]["variant"] == "cpu"
+
+def test_validate_rejects_tool_package_v2_dict_resource_profile_with_unknown_keys():
+    digest = "sha256:" + "c" * 64
+    image = f"registry.example/aidd/compute-gromacs@{digest}"
+    with pytest.raises(ToolImportConfigError, match="unsupported keys.*memory_mb"):
+        validate_tool_import_config(
+            {
+                "name": "GROMACS MD",
+                "slug": "gromacs-md",
+                "version": "1.0.0",
+                "tool_config": {
+                    "type": "k8s_job",
+                    "image": image,
+                    "resource_profile": {"cpu": 4, "memory_mb": 8192},
+                    "input_schema": {"type": "object", "properties": {}},
+                    "output_schema": {"type": "object", "properties": {}},
+                },
+            }
+        )
 
 
 def test_validate_rejects_tool_package_v2_config_without_immutable_digest():

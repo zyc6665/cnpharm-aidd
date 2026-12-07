@@ -11,6 +11,7 @@ from app.artifact_standards.registry import (
 from app.services.tool_runtime_reference import (
     has_immutable_k8s_job_image,
     resolve_k8s_job_resource_profile,
+    unknown_k8s_job_resource_profile_keys,
 )
 
 
@@ -59,6 +60,13 @@ def collect_tool_contract_config_validation_errors(
             except ValueError:
                 errors.append(
                     f"k8s_job.resource_profile is not registered: {profile_id}"
+                )
+        elif resources is not None:
+            unknown_keys = unknown_k8s_job_resource_profile_keys(resources)
+            if unknown_keys:
+                errors.append(
+                    "k8s_job.resource_profile contains unsupported keys: "
+                    + ", ".join(unknown_keys)
                 )
         for platform_field in (
             "cluster_alias",

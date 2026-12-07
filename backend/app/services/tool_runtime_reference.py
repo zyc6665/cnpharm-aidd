@@ -1,48 +1,55 @@
-"""Resolve immutable runtime references from legacy and Tool Package configs."""
+"""Resolve runtime-executable image and resource profile references for k8s_job."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-from app.tool_packages.config_resolver import tool_package_manifest_data
-
 
 _IMMUTABLE_IMAGE_RE = re.compile(r"@sha256:[a-fA-F0-9]{64}$")
-_IMAGE_DIGEST_RE = re.compile(r"sha256:[a-fA-F0-9]{64}$")
+
+ALLOWED_RESOURCE_PROFILE_KEYS = frozenset(
+    {
+        "cpu",
+        "memory_gb",
+        "gpu_required",
+        "gpu_memory_gb",
+        "tier",
+        "timeout_minutes",
+        "parallelism",
+        "id",
+        "name",
+    }
+)
 
 
 def has_immutable_k8s_job_image(config: Any) -> bool:
-    """Return whether a k8s_job config pins a valid sha256 image reference."""
+    """Return whether a k8s_job config pins an executable immutable sha256 image.
+
+    Only inspects ``config["runtime"]["image"]`` and ``config["image"]``, which
+    are the exact fields merged by ``KubernetesJobExecutor`` at runtime.
+    Manifest-only primary artifact references are intentionally not accepted
+    until materialized onto ``config["image"]``.
+    """
     if not isinstance(config, dict):
         return False
 
     runtime = config.get("runtime")
     if isinstance(runtime, dict) and _is_immutable_image(runtime.get("image")):
         return True
-    if _is_immutable_image(config.get("image")):
-        return True
-
-    primary = _manifest_primary_artifact(config)
-    if not isinstance(primary, dict):
-        return False
-
-    image = primary.get("image")
-    if _is_immutable_image(image):
-        return True
-    image_digest = primary.get("image_digest")
-    return (
-        isinstance(image, str)
-        and bool(image.strip())
-        and isinstance(image_digest, str)
-        and bool(_IMAGE_DIGEST_RE.fullmatch(image_digest.strip()))
-    )
+    return _is_immutable_image(config.get("image"))
 
 
 def resolve_k8s_job_resource_profile(
     config: Any,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Return the configured profile id/dict or a manifest variant resources dict."""
+    """Return the configured ``resource_profile`` string id or dict.
+
+    Only inspects ``config["resource_profile"]``, which is the exact field
+    consumed by ``build_resource_request()`` at dispatch time. Manifest
+    ``variants[].resources`` are intentionally not accepted as a fallback
+    because scheduling ignores them.
+    """
     if not isinstance(config, dict):
         return None, None
 
@@ -51,39 +58,15 @@ def resolve_k8s_job_resource_profile(
         return profile.strip(), None
     if isinstance(profile, dict) and profile:
         return None, profile
-
-    manifest = tool_package_manifest_data(config)
-    if not isinstance(manifest, dict):
-        return None, None
-
-    variants = [
-        variant
-        for variant in manifest.get("variants") or []
-        if isinstance(variant, dict)
-    ]
-    selected_variant = config.get("variant")
-    if isinstance(selected_variant, str) and selected_variant.strip():
-        variants.sort(key=lambda item: item.get("name") != selected_variant)
-    for variant in variants:
-        resources = variant.get("resources")
-        if isinstance(resources, dict) and resources:
-            return None, resources
     return None, None
+
+
+def unknown_k8s_job_resource_profile_keys(profile: dict[str, Any]) -> list[str]:
+    """Return sorted keys in a dict resource_profile not recognized at runtime."""
+    return sorted(
+        str(key) for key in profile.keys() if key not in ALLOWED_RESOURCE_PROFILE_KEYS
+    )
 
 
 def _is_immutable_image(value: Any) -> bool:
     return isinstance(value, str) and bool(_IMMUTABLE_IMAGE_RE.search(value.strip()))
-
-
-def _manifest_primary_artifact(config: dict[str, Any]) -> dict[str, Any] | None:
-    manifest = tool_package_manifest_data(config)
-    if not isinstance(manifest, dict):
-        return None
-    runtime = manifest.get("runtime")
-    if not isinstance(runtime, dict):
-        return None
-    artifacts = runtime.get("artifacts")
-    if not isinstance(artifacts, dict):
-        return None
-    primary = artifacts.get("primary")
-    return primary if isinstance(primary, dict) else None

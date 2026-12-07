@@ -11,6 +11,7 @@ from typing import Any, Dict
 from app.services.tool_runtime_reference import (
     has_immutable_k8s_job_image,
     resolve_k8s_job_resource_profile,
+    unknown_k8s_job_resource_profile_keys,
 )
 
 try:
@@ -168,6 +169,13 @@ def _validate_k8s_job_tool_config(tool_config: Dict[str, Any]) -> None:
             resolve_registered_resource_profile(resource_profile)
         except ValueError as exc:
             raise ToolImportConfigError(str(exc)) from exc
+    elif resources is not None:
+        unknown_keys = unknown_k8s_job_resource_profile_keys(resources)
+        if unknown_keys:
+            raise ToolImportConfigError(
+                "tool_config.resource_profile contains unsupported keys for k8s_job: "
+                + ", ".join(unknown_keys)
+            )
 
     for platform_field in (
         "cluster_alias",

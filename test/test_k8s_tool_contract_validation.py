@@ -108,7 +108,7 @@ def test_tool_package_v2_config_accepts_config_image_and_dict_profile():
     assert errors == []
 
 
-def test_tool_package_v2_config_accepts_manifest_digest_and_variant_resources():
+def test_tool_package_v2_config_rejects_manifest_only_image_and_variant_resources():
     from app.services.tool_contract_validation import collect_tool_contract_config_validation_errors
 
     errors = collect_tool_contract_config_validation_errors(
@@ -126,7 +126,28 @@ def test_tool_package_v2_config_accepts_manifest_digest_and_variant_resources():
         },
     )
 
-    assert errors == []
+    assert "k8s_job.runtime.image must use an immutable sha256 digest" in errors
+    assert "k8s_job.resource_profile is required" in errors
+
+
+def test_tool_package_v2_config_rejects_unsupported_dict_resource_profile_keys():
+    from app.services.tool_contract_validation import collect_tool_contract_config_validation_errors
+
+    errors = collect_tool_contract_config_validation_errors(
+        tool_slug="boltz2-affinity-prediction",
+        config={
+            "type": "k8s_job",
+            "image": _IMAGE_REFERENCE,
+            "resource_profile": {
+                "tier": "gpu",
+                "cpu": 8,
+                "memory_mb": 32768,
+            },
+            "tool_package_manifest": _tool_package_v2_manifest(),
+        },
+    )
+
+    assert "k8s_job.resource_profile contains unsupported keys: memory_mb" in errors
 
 
 def test_tool_package_v2_config_rejects_missing_immutable_image():
