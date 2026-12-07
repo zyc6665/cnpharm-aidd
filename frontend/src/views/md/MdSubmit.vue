@@ -201,44 +201,115 @@
 
           <a-divider orientation="left">{{ t('md.submit.paramsTitle') }}</a-divider>
 
+          <div v-if="hasNstepsParam" class="md-submit__duration-bar">
+            <span class="md-submit__duration-label">{{ t('md.submit.durationPresetLabel') }}</span>
+            <a-radio-group
+              :value="activeDurationPreset"
+              size="small"
+              button-style="solid"
+              :disabled="submitting"
+              data-testid="md-duration-presets"
+              @change="(e: { target?: { value?: DurationPresetKey } }) => e?.target?.value && applyDurationPreset(e.target.value)"
+            >
+              <a-radio-button
+                value="quick"
+                data-testid="md-duration-preset-quick"
+                @click="applyDurationPreset('quick')"
+              >
+                {{ t('md.submit.durationPresetQuick') }}
+              </a-radio-button>
+              <a-radio-button
+                value="short"
+                data-testid="md-duration-preset-short"
+                @click="applyDurationPreset('short')"
+              >
+                {{ t('md.submit.durationPresetShort') }}
+              </a-radio-button>
+              <a-radio-button
+                value="standard"
+                data-testid="md-duration-preset-standard"
+                @click="applyDurationPreset('standard')"
+              >
+                {{ t('md.submit.durationPresetStandard') }}
+              </a-radio-button>
+              <a-radio-button
+                value="custom"
+                data-testid="md-duration-preset-custom"
+              >
+                {{ t('md.submit.durationPresetCustom') }}
+              </a-radio-button>
+            </a-radio-group>
+            <a-tag color="blue" class="md-submit__duration-badge" data-testid="md-duration-badge">
+              {{ t('md.submit.currentDuration', { duration: formattedDuration }) }}
+            </a-tag>
+          </div>
+
           <ModelParameterForm
-            v-if="parameterSchema"
+            v-if="coreParameterSchema"
             v-model="formParams"
-            :schema="parameterSchema"
+            :schema="coreParameterSchema"
             :disabled="submitting"
           />
 
-          <div class="md-submit__ion-options">
-            <a-form-item class="md-submit__ion-item">
-              <div class="md-submit__ion-row">
-                <a-switch
-                  v-model:checked="form.keepStructuralIons"
-                  :disabled="submitting"
-                  data-testid="md-keep-structural-ions-switch"
-                />
-                <span class="md-submit__ion-label">{{ t('md.submit.keepStructuralIonsLabel') }}</span>
-              </div>
-              <p class="md-submit__hint md-submit__ion-help">{{ t('md.submit.keepStructuralIonsHelp') }}</p>
-            </a-form-item>
+          <a-collapse
+            v-model:activeKey="advancedParamsOpen"
+            class="md-submit__advanced-collapse"
+            data-testid="md-advanced-params-collapse"
+          >
+            <a-collapse-panel key="advanced">
+              <template #header>
+                <div class="md-submit__advanced-header">
+                  <span class="md-submit__advanced-title">{{ t('md.submit.advancedParamsTitle') }}</span>
+                  <span
+                    v-if="advancedSummaryText"
+                    class="md-submit__advanced-summary"
+                    data-testid="md-advanced-params-summary"
+                  >
+                    {{ advancedSummaryText }}
+                  </span>
+                </div>
+              </template>
 
-            <a-form-item v-if="form.keepStructuralIons" class="md-submit__ion-item md-submit__ion-suboption">
-              <div class="md-submit__ion-row">
-                <a-switch
-                  v-model:checked="form.protonateZnCys"
-                  :disabled="submitting"
-                  data-testid="md-protonate-zn-cys-switch"
-                />
-                <span class="md-submit__ion-label">{{ t('md.submit.protonateZnCysLabel') }}</span>
-              </div>
-              <a-alert
-                type="warning"
-                show-icon
-                class="md-submit__ion-warning"
-                :message="t('md.submit.protonateZnCysHelp')"
-                data-testid="md-protonate-zn-cys-help"
+              <ModelParameterForm
+                v-if="advancedParameterSchema"
+                v-model="formParams"
+                :schema="advancedParameterSchema"
+                :disabled="submitting"
               />
-            </a-form-item>
-          </div>
+
+              <div class="md-submit__ion-options">
+                <a-form-item class="md-submit__ion-item">
+                  <div class="md-submit__ion-row">
+                    <a-switch
+                      v-model:checked="form.keepStructuralIons"
+                      :disabled="submitting"
+                      data-testid="md-keep-structural-ions-switch"
+                    />
+                    <span class="md-submit__ion-label">{{ t('md.submit.keepStructuralIonsLabel') }}</span>
+                  </div>
+                  <p class="md-submit__hint md-submit__ion-help">{{ t('md.submit.keepStructuralIonsHelp') }}</p>
+                </a-form-item>
+
+                <a-form-item v-if="form.keepStructuralIons" class="md-submit__ion-item md-submit__ion-suboption">
+                  <div class="md-submit__ion-row">
+                    <a-switch
+                      v-model:checked="form.protonateZnCys"
+                      :disabled="submitting"
+                      data-testid="md-protonate-zn-cys-switch"
+                    />
+                    <span class="md-submit__ion-label">{{ t('md.submit.protonateZnCysLabel') }}</span>
+                  </div>
+                  <a-alert
+                    type="warning"
+                    show-icon
+                    class="md-submit__ion-warning"
+                    :message="t('md.submit.protonateZnCysHelp')"
+                    data-testid="md-protonate-zn-cys-help"
+                  />
+                </a-form-item>
+              </div>
+            </a-collapse-panel>
+          </a-collapse>
 
           <a-alert
             type="info"
@@ -293,6 +364,23 @@
   import type { ResearchProject } from '@/types/projects'
   import type { ProteinDetail, ProteinStructureDetail, TargetSummary } from '@/types/targets'
   import type { MdSubmitParams } from '@/types/md'
+  import type { SchemaProperty, ToolSchema } from '@/types/models'
+
+  const CORE_PARAM_ORDER = ['nsteps', 'temperature', 'force_field'] as const
+  const CORE_PARAM_KEYS = new Set<string>(CORE_PARAM_ORDER)
+
+  type DurationPresetKey = 'quick' | 'short' | 'standard' | 'custom'
+  interface DurationPreset {
+    key: Exclude<DurationPresetKey, 'custom'>
+    nsteps: number
+    trajectoryStride: number
+    durationPs: number
+  }
+  const DURATION_PRESETS: DurationPreset[] = [
+    { key: 'quick', nsteps: 2500, trajectoryStride: 500, durationPs: 5 },
+    { key: 'short', nsteps: 500000, trajectoryStride: 5000, durationPs: 1000 },
+    { key: 'standard', nsteps: 5000000, trajectoryStride: 50000, durationPs: 10000 }
+  ]
 
   const { t } = useI18n()
   const router = useRouter()
@@ -407,6 +495,40 @@
 
     return changed ? { ...schema, properties } : schema
   })
+  const coreParameterSchema = computed<ToolSchema | null>(() => {
+    const schema = parameterSchema.value
+    if (!schema) return null
+    const properties: Record<string, SchemaProperty> = {}
+    for (const key of CORE_PARAM_ORDER) {
+      const prop = schema.properties[key]
+      if (prop && !prop.hidden) {
+        properties[key] = prop
+      }
+    }
+    if (Object.keys(properties).length === 0) return null
+    return {
+      ...schema,
+      properties,
+      required: schema.required?.filter(key => key in properties)
+    }
+  })
+  const advancedParameterSchema = computed<ToolSchema | null>(() => {
+    const schema = parameterSchema.value
+    if (!schema) return null
+    const properties: Record<string, SchemaProperty> = {}
+    let hasVisible = false
+    for (const [key, prop] of Object.entries(schema.properties)) {
+      if (CORE_PARAM_KEYS.has(key)) continue
+      properties[key] = prop
+      if (!prop.hidden) hasVisible = true
+    }
+    if (!hasVisible) return null
+    return {
+      ...schema,
+      properties,
+      required: schema.required?.filter(key => key in properties)
+    }
+  })
   const parameterMemory = useParameterMemory({ scope: 'md', slug: selectedSlug, schema: parameterSchema })
   const formParams = computed({
     get: () => {
@@ -416,6 +538,83 @@
       return { ...params.value, force_field: typeof fallback === 'string' ? fallback : undefined }
     },
     set: (values: ParameterValues) => { params.value = values }
+  })
+  const advancedParamsOpen = ref<string[]>([])
+
+  const hasNstepsParam = computed(() => {
+    const prop = parameterSchema.value?.properties.nsteps
+    return Boolean(prop && !prop.hidden)
+  })
+
+  const effectiveDtPs = computed(() => {
+    const raw = formParams.value.dt ?? parameterSchema.value?.properties.dt?.default ?? 0.002
+    const num = Number(raw)
+    return Number.isFinite(num) && num > 0 ? num : 0.002
+  })
+
+  const durationPs = computed(() => {
+    const steps = Number(formParams.value.nsteps ?? 0)
+    if (!Number.isFinite(steps) || steps <= 0) return 0
+    return steps * effectiveDtPs.value
+  })
+
+  const formattedDuration = computed(() => {
+    const ps = durationPs.value
+    if (ps >= 1000) {
+      const ns = ps / 1000
+      return `${Number.isInteger(ns) ? ns.toFixed(1) : Number(ns.toFixed(2))} ns`
+    }
+    return `${Number.isInteger(ps) ? ps.toFixed(1) : Number(ps.toFixed(2))} ps`
+  })
+
+  const activeDurationPreset = computed<DurationPresetKey>(() => {
+    const steps = Number(formParams.value.nsteps)
+    if (!Number.isFinite(steps) || steps <= 0) return 'custom'
+    const currentPs = steps * effectiveDtPs.value
+    const matched = DURATION_PRESETS.find(
+      preset => preset.nsteps === steps && Math.abs(currentPs - preset.durationPs) < 1e-6
+    )
+    return matched ? matched.key : 'custom'
+  })
+
+  function applyDurationPreset(presetKey: DurationPresetKey): void {
+    if (submitting.value || presetKey === 'custom') return
+    const preset = DURATION_PRESETS.find(item => item.key === presetKey)
+    if (!preset) return
+    const next: ParameterValues = {
+      ...formParams.value,
+      nsteps: preset.nsteps
+    }
+    if (parameterSchema.value?.properties.trajectory_stride) {
+      next.trajectory_stride = preset.trajectoryStride
+    }
+    formParams.value = next
+  }
+
+  const advancedSummaryText = computed(() => {
+    const parts: string[] = []
+    const props = parameterSchema.value?.properties
+    const values = formParams.value
+    const dt = values.dt ?? props?.dt?.default
+    if (dt !== undefined && dt !== null && dt !== '') {
+      parts.push(`dt ${dt} ps`)
+    }
+    const waterModel = values.water_model ?? props?.water_model?.default
+    if (waterModel !== undefined && waterModel !== null && waterModel !== '') {
+      parts.push(String(waterModel))
+    }
+    const boxDistance = values.box_distance ?? props?.box_distance?.default
+    if (boxDistance !== undefined && boxDistance !== null && boxDistance !== '') {
+      parts.push(`box ${boxDistance} nm`)
+    }
+    const device = values.device ?? props?.device?.default
+    if (device !== undefined && device !== null && device !== '') {
+      parts.push(String(device))
+    }
+    if (form.keepStructuralIons) {
+      parts.push('CA/MG/ZN')
+    }
+    return parts.join(' · ')
   })
 
   const projectOptions = computed(() => projects.value.map((project) => ({ value: project.id, label: project.name })))
@@ -879,6 +1078,7 @@
     form.structureId = undefined
     form.keepStructuralIons = false
     form.protonateZnCys = false
+    advancedParamsOpen.value = []
     proteinSource.value = 'project'
     clearProteinUpload()
     ligandSource.value = 'upload'
@@ -908,7 +1108,19 @@
     const ligandArtifact = ligandSource.value === 'artifact' ? ligandArtifactId.value || null : null
     const schema = parameterSchema.value
     const values = formParams.value
-    if (validateParameters(schema, values).length > 0) return
+    const validationErrors = validateParameters(schema, values)
+    if (validationErrors.length > 0) {
+      const advancedKeys = new Set(Object.keys(advancedParameterSchema.value?.properties ?? {}))
+      const hasAdvancedError = validationErrors.some(err => {
+        const separator = err.lastIndexOf(':')
+        const key = separator >= 0 ? err.slice(0, separator) : err
+        return advancedKeys.has(key)
+      })
+      if (hasAdvancedError && !advancedParamsOpen.value.includes('advanced')) {
+        advancedParamsOpen.value = ['advanced']
+      }
+      return
+    }
     const params2 = normalizeParameters(schema, values) as unknown as MdSubmitParams
     if (form.keepStructuralIons) {
       params2.keep_structural_ions = true
@@ -1027,6 +1239,44 @@
 
   .md-submit__estimate {
     margin: @spacing-md 0;
+  }
+
+  .md-submit__duration-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-md;
+  }
+
+  .md-submit__duration-label {
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .md-submit__duration-badge {
+    margin-inline-end: 0;
+  }
+
+  .md-submit__advanced-collapse {
+    margin-top: @spacing-sm;
+  }
+
+  .md-submit__advanced-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: @spacing-sm;
+  }
+
+  .md-submit__advanced-title {
+    font-weight: 500;
+  }
+
+  .md-submit__advanced-summary {
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+    font-weight: 400;
   }
 
   .md-submit__ion-options {
