@@ -25,6 +25,7 @@ from app.models.artifacts import (
 )
 from app.models.data_resources import REF_TYPE_PROJECT, DataResourceRef
 from app.models.executions import ExecutionRecord
+from app.models.exclusions import ExclusionItem, ExclusionList
 from app.models.files import File, FileAccessLog
 from app.models.projects import Organization, Project, ProjectMember
 from app.models.quotas import ProjectQuota
@@ -466,6 +467,31 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
             )
         )
     )
+    # 排除清单（MOL-02-7）：``exclusion_item`` 只有 ``exclusion_list_id`` 外键，
+    # 没有直接指向项目的列。先按项目取出清单 ID，再显式删子行、主行——SQLite
+    # 默认不强制外键，且仓库口径是删除路径显式清理而不是依赖 ON DELETE CASCADE。
+    # 本函数运行在 delete_project 已持有的 ``Project`` 行锁内，清单创建 / 条目
+    # 追加路径同样先锁同一个 projects 行，因此不会在清理之后又插回新行。
+    exclusion_list_ids = list(
+        (
+            await db.execute(
+                select(ExclusionList.exclusion_list_id).where(
+                    ExclusionList.project_id == project_id
+                )
+            )
+        ).scalars()
+    )
+    if exclusion_list_ids:
+        await db.execute(
+            sa_delete(ExclusionItem).where(
+                ExclusionItem.exclusion_list_id.in_(exclusion_list_ids)
+            )
+        )
+        await db.execute(
+            sa_delete(ExclusionList).where(
+                ExclusionList.exclusion_list_id.in_(exclusion_list_ids)
+            )
+        )
     artifact_ids = list(
         (
             await db.execute(select(Artifact.id).where(Artifact.project_id == project_id))

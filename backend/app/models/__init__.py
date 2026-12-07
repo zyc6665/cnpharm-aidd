@@ -43,6 +43,7 @@ from app.models.versions import DataVersion
 from app.models.quotas import ProjectQuota
 from app.models.refresh_tokens import RefreshToken
 from app.models.data_resources import DataResource, DataResourceRef
+from app.models.exclusions import ExclusionItem, ExclusionList
 
 __all__ = [
     "User",
@@ -70,4 +71,5 @@ __all__ = [
     "ProjectQuota",
     "RefreshToken",
     "DataResource", "DataResourceRef",
+    "ExclusionList", "ExclusionItem",
 ]

@@ -1,0 +1,850 @@
+"""专利 / 既有分子排除清单测试（MOL-02-7 / G2）。
+
+覆盖：
+
+* 清单 CRUD、分页筛选、软删除与条目分页/删除；
+* 乐观锁 ``version`` 冲突返回 409，PATCH 对 NOT NULL 字段显式 ``null`` 返回 422；
+* 批量导入 SMILES / ``compound_id``，非法 SMILES 按行号汇总为 422；
+* Tanimoto 相似度过滤：精确命中（``>=`` 边界）、MACCS 指纹、条目级阈值覆盖；
+* 项目 RBAC 隔离（viewer 只读、outsider 404、admin 例外）；
+* 项目删除时显式清理 ``exclusion_item`` / ``exclusion_list``；
+* 达梦 8 异步会话适配器（``Dm8AsyncSessionAdapter``）上的完整往返；
+* Alembic 迁移 ``upgrade head`` -> ``downgrade 20261207_01`` -> ``upgrade head``
+  以及离线 ``--sql``。
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import Header, HTTPException
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool, StaticPool
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_ROOT = PROJECT_ROOT / "backend"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.auth.dependencies import get_current_user  # noqa: E402
+from app.common.exceptions import NotFoundException  # noqa: E402
+from app.database.base import Base  # noqa: E402
+from app.database.dm8_async import (  # noqa: E402
+    Dm8AsyncEngineAdapter,
+    Dm8AsyncSessionAdapter,
+)
+from app.database.session import get_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.compounds import Compound  # noqa: E402
+from app.models.exclusions import ExclusionItem, ExclusionList  # noqa: E402
+from app.models.projects import Organization, Project, ProjectMember  # noqa: E402
+from app.models.users import User, UserRole, UserStatus  # noqa: E402
+from app.schemas.exclusions import (  # noqa: E402
+    ExclusionItemCreate,
+    ExclusionListCreate,
+    ExclusionListUpdate,
+)
+from app.services import exclusions as exclusions_service  # noqa: E402
+
+OWNER = "owner"
+VIEWER = "viewer"
+OUTSIDER = "outsider"
+ADMIN = "admin"
+
+ALEMBIC_TIMEOUT_SECONDS = int(os.getenv("AIDD_ALEMBIC_TEST_TIMEOUT_SECONDS", "600"))
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def db_session() -> AsyncSession:
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    session_factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        yield session
+    await engine.dispose()
+
+
+async def _create_user(
+    db: AsyncSession, email: str, *, role: str = UserRole.USER.value
+) -> User:
+    user = User(
+        email=email,
+        password_hash="hashed-password",
+        display_name=email.split("@")[0],
+        role=role,
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+@pytest_asyncio.fixture
+async def users(db_session: AsyncSession) -> dict[str, User]:
+    return {
+        OWNER: await _create_user(db_session, "owner@example.com"),
+        VIEWER: await _create_user(db_session, "viewer@example.com"),
+        OUTSIDER: await _create_user(db_session, "outsider@example.com"),
+        ADMIN: await _create_user(
+            db_session, "admin@example.com", role=UserRole.ADMIN.value
+        ),
+    }
+
+
+@pytest_asyncio.fixture
+async def project(db_session: AsyncSession, users: dict[str, User]) -> Project:
+    organization = Organization(name="Design Lab", slug="design-lab")
+    db_session.add(organization)
+    await db_session.flush()
+    project = Project(
+        organization_id=organization.id,
+        created_by=users[OWNER].id,
+        name="Patent exclusion program",
+        status="active",
+    )
+    db_session.add(project)
+    await db_session.flush()
+    db_session.add(
+        ProjectMember(project_id=project.id, user_id=users[OWNER].id, role="owner")
+    )
+    db_session.add(
+        ProjectMember(project_id=project.id, user_id=users[VIEWER].id, role="viewer")
+    )
+    await db_session.commit()
+    await db_session.refresh(project)
+    return project
+
+
+@pytest_asyncio.fixture
+async def api_client(db_session: AsyncSession, users: dict[str, User]):
+    async def override_get_db():
+        yield db_session
+
+    async def override_get_current_user(
+        authorization: str | None = Header(default=None),
+    ) -> User:
+        token = (authorization or "").removeprefix("Bearer ")
+        if token in users:
+            await db_session.refresh(users[token])
+            return users[token]
+        raise HTTPException(status_code=401, detail="未提供认证凭证")
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+def _headers(user: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {user}"}
+
+
+async def _create_list(client, project_id: str, user: str = OWNER, **overrides):
+    payload = {
+        "list_name": "专利排除清单",
+        "description": "覆盖专利与既有分子",
+        "source_type": "PATENT",
+        "similarity_threshold": 0.7,
+        "fingerprint_type": "ECFP4",
+        "items": [{"smiles": "CCO"}],
+    }
+    payload.update(overrides)
+    return await client.post(
+        f"/api/v1/projects/{project_id}/exclusion-lists",
+        json=payload,
+        headers=_headers(user),
+    )
+
+
+# ---------------------------------------------------------------------------
+# CRUD / filters / soft delete
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_exclusion_list_crud_and_filters(api_client, project) -> None:
+    created = await _create_list(
+        api_client,
+        project.id,
+        items=[{"smiles": "CCO"}, {"smiles": "c1ccccc1"}],
+    )
+    assert created.status_code == 200
+    record = created.json()["data"]
+    assert record["exclusion_list_id"].startswith("exl_")
+    assert record["project_id"] == project.id
+    assert record["source_type"] == "PATENT"
+    assert record["fingerprint_type"] == "ECFP4"
+    assert record["status"] == "ACTIVE"
+    assert record["similarity_threshold"] == 0.7
+    assert record["item_count"] == 2
+    assert record["version"] == 1
+    assert record["deleted_at"] is None
+    assert record["created_at"].endswith("Z")
+    list_id = record["exclusion_list_id"]
+
+    detail = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}", headers=_headers(VIEWER)
+    )
+    assert detail.status_code == 200
+    assert detail.json()["data"]["item_count"] == 2
+
+    listed = await api_client.get(
+        f"/api/v1/projects/{project.id}/exclusion-lists",
+        headers=_headers(VIEWER),
+    )
+    assert listed.status_code == 200
+    assert listed.json()["data"]["total"] == 1
+
+    filtered = await api_client.get(
+        f"/api/v1/projects/{project.id}/exclusion-lists",
+        params={"keyword": "专利", "status": "ACTIVE", "source_type": "PATENT"},
+        headers=_headers(OWNER),
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["data"]["total"] == 1
+
+    missed = await api_client.get(
+        f"/api/v1/projects/{project.id}/exclusion-lists",
+        params={"keyword": "不存在"},
+        headers=_headers(OWNER),
+    )
+    assert missed.status_code == 200
+    assert missed.json()["data"]["total"] == 0
+
+    items = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        params={"page": 1, "page_size": 10},
+        headers=_headers(VIEWER),
+    )
+    assert items.status_code == 200
+    assert items.json()["data"]["total"] == 2
+    entry = items.json()["data"]["items"][0]
+    assert entry["exclusion_item_id"].startswith("exi_")
+    assert len(entry["inchikey"]) == 27
+    assert entry["structure_text"]
+
+    updated = await api_client.patch(
+        f"/api/v1/exclusion-lists/{list_id}",
+        json={
+            "version": 1,
+            "list_name": "专利排除清单 v2",
+            "similarity_threshold": 0.85,
+            "description": None,
+        },
+        headers=_headers(OWNER),
+    )
+    assert updated.status_code == 200
+    assert updated.json()["data"]["version"] == 2
+    assert updated.json()["data"]["list_name"] == "专利排除清单 v2"
+    assert updated.json()["data"]["similarity_threshold"] == 0.85
+    assert updated.json()["data"]["description"] is None
+
+    deleted = await api_client.delete(
+        f"/api/v1/exclusion-lists/{list_id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["data"]["version"] == 3
+
+    gone = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}", headers=_headers(OWNER)
+    )
+    assert gone.status_code == 404
+
+    listed_after = await api_client.get(
+        f"/api/v1/projects/{project.id}/exclusion-lists",
+        headers=_headers(OWNER),
+    )
+    assert listed_after.json()["data"]["total"] == 0
+
+    items_gone = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}/items", headers=_headers(OWNER)
+    )
+    assert items_gone.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_update_optimistic_lock_conflict(api_client, project) -> None:
+    created = await _create_list(api_client, project.id, items=[])
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    first = await api_client.patch(
+        f"/api/v1/exclusion-lists/{list_id}",
+        json={"version": 1, "status": "INACTIVE"},
+        headers=_headers(OWNER),
+    )
+    assert first.status_code == 200
+    assert first.json()["data"]["version"] == 2
+
+    stale = await api_client.patch(
+        f"/api/v1/exclusion-lists/{list_id}",
+        json={"version": 1, "status": "ACTIVE"},
+        headers=_headers(OWNER),
+    )
+    assert stale.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_patch_rejects_explicit_null_for_non_nullable_fields(
+    api_client, project
+) -> None:
+    created = await _create_list(api_client, project.id, items=[])
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    for payload in (
+        {"version": 1, "list_name": None},
+        {"version": 1, "similarity_threshold": None},
+        {"version": 1, "fingerprint_type": None},
+        {"version": 1, "status": None},
+        {"version": 1},
+    ):
+        response = await api_client.patch(
+            f"/api/v1/exclusion-lists/{list_id}",
+            json=payload,
+            headers=_headers(OWNER),
+        )
+        assert response.status_code == 422, payload
+
+
+# ---------------------------------------------------------------------------
+# Items: batch import, invalid SMILES, compound reference, delete
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_invalid_smiles_and_compound_reference(
+    api_client, db_session, project, users
+) -> None:
+    created = await _create_list(api_client, project.id, items=[])
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    invalid = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"smiles": "CCO"}, {"smiles": "C1CC("}]},
+        headers=_headers(OWNER),
+    )
+    assert invalid.status_code == 422
+    errors = invalid.json()["detail"]["errors"]
+    assert [error["index"] for error in errors] == [1]
+    assert errors[0]["smiles"] == "C1CC("
+
+    after_invalid = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}/items", headers=_headers(OWNER)
+    )
+    assert after_invalid.json()["data"]["total"] == 0
+
+    compound = Compound(
+        inchikey="LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+        canonical_smiles="CCO",
+        name="ethanol",
+        created_by=users[OWNER].id,
+        props={},
+    )
+    db_session.add(compound)
+    await db_session.commit()
+
+    added = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={
+            "items": [
+                {"smiles": "CCN", "similarity_threshold": 0.9, "note": "同类骨架"},
+                {"compound_id": compound.id},
+                {"structure_text": "not-a-smiles"},
+            ]
+        },
+        headers=_headers(OWNER),
+    )
+    assert added.status_code == 200
+    payload = added.json()["data"]
+    assert payload["added_count"] == 3
+    assert payload["exclusion_list_id"] == list_id
+    by_source = {item["structure_text"]: item for item in payload["items"]}
+    assert by_source["CCN"]["similarity_threshold"] == 0.9
+    assert by_source["CCN"]["note"] == "同类骨架"
+    compound_item = next(
+        item for item in payload["items"] if item["compound_id"] == compound.id
+    )
+    assert compound_item["structure_text"] == "CCO"
+    assert compound_item["inchikey"] == "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
+    raw_item = next(
+        item for item in payload["items"] if item["structure_text"] == "not-a-smiles"
+    )
+    assert raw_item["inchikey"] is None
+
+    unknown_compound = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": "cmp_missing"}]},
+        headers=_headers(OWNER),
+    )
+    assert unknown_compound.status_code == 404
+
+    detail = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}", headers=_headers(OWNER)
+    )
+    assert detail.json()["data"]["item_count"] == 3
+
+    removed = await api_client.delete(
+        f"/api/v1/exclusion-lists/{list_id}/items/{by_source['CCN']['exclusion_item_id']}",
+        headers=_headers(OWNER),
+    )
+    assert removed.status_code == 200
+    assert removed.json()["data"]["exclusion_item_id"] == by_source["CCN"]["exclusion_item_id"]
+
+    missing = await api_client.delete(
+        f"/api/v1/exclusion-lists/{list_id}/items/{by_source['CCN']['exclusion_item_id']}",
+        headers=_headers(OWNER),
+    )
+    assert missing.status_code == 404
+
+    items_after = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}/items", headers=_headers(OWNER)
+    )
+    assert items_after.json()["data"]["total"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Similarity filter
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_filter_exact_match_and_threshold_boundary(api_client, project) -> None:
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"smiles": "CCO"}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    exact = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO", "CCN"]},
+        headers=_headers(VIEWER),
+    )
+    assert exact.status_code == 200
+    data = exact.json()["data"]
+    assert data["summary"] == {"total": 2, "passed": 1, "excluded": 1}
+    assert [item["canonical_smiles"] for item in data["excluded"]] == ["CCO"]
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["excluded"][0]["threshold"] == 1.0
+    assert data["excluded"][0]["matched_item_id"].startswith("exi_")
+    assert data["excluded"][0]["matched_inchikey"]
+    assert [item["canonical_smiles"] for item in data["passed"]] == ["CCN"]
+
+    invalid = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO", "C1CC("]},
+        headers=_headers(VIEWER),
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"]["errors"][0]["index"] == 1
+
+    unknown = await api_client.post(
+        "/api/v1/exclusion-lists/exl_missing:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert unknown.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_filter_per_item_threshold_override(api_client, project) -> None:
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=0.7,
+        items=[{"smiles": "CCN", "similarity_threshold": 0.3}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCN", "CCCC", "c1ccccc1"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    # CCN 精确命中；CCCC 与 CCN 的 ECFP4 相似度 0.375：默认阈值 0.7 本应放行，
+    # 条目级阈值 0.3 使其被剔除；苯与 CCN 相似度 0，任何阈值都放行。
+    assert data["summary"] == {"total": 3, "passed": 1, "excluded": 2}
+    excluded = {item["canonical_smiles"]: item for item in data["excluded"]}
+    assert excluded["CCN"]["similarity"] == 1.0
+    assert excluded["CCCC"]["similarity"] == 0.375
+    assert excluded["CCCC"]["threshold"] == 0.3
+    assert data["passed"][0]["canonical_smiles"] == "c1ccccc1"
+
+
+@pytest.mark.asyncio
+async def test_filter_uses_maccs_fingerprint(api_client, project) -> None:
+    created = await _create_list(
+        api_client,
+        project.id,
+        fingerprint_type="MACCS",
+        similarity_threshold=0.35,
+        items=[{"smiles": "CCO"}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCN"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    excluded = response.json()["data"]["excluded"]
+    assert len(excluded) == 1
+    assert excluded[0]["similarity"] == 0.357143
+    assert excluded[0]["threshold"] == 0.35
+
+
+# ---------------------------------------------------------------------------
+# Project RBAC isolation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_exclusion_list_project_rbac_isolation(
+    api_client, project, users
+) -> None:
+    created = await _create_list(api_client, project.id, items=[])
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    # viewer 只读：详情 / 列表 / 过滤可以，写操作 403。
+    assert (
+        await api_client.get(
+            f"/api/v1/exclusion-lists/{list_id}", headers=_headers(VIEWER)
+        )
+    ).status_code == 200
+    assert (
+        await api_client.post(
+            f"/api/v1/exclusion-lists/{list_id}:filter",
+            json={"smiles_list": ["CCO"]},
+            headers=_headers(VIEWER),
+        )
+    ).status_code == 200
+    assert (await _create_list(api_client, project.id, user=VIEWER)).status_code == 403
+    assert (
+        await api_client.patch(
+            f"/api/v1/exclusion-lists/{list_id}",
+            json={"version": 1, "status": "INACTIVE"},
+            headers=_headers(VIEWER),
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            f"/api/v1/exclusion-lists/{list_id}/items",
+            json={"items": [{"smiles": "CCN"}]},
+            headers=_headers(VIEWER),
+        )
+    ).status_code == 403
+    assert (
+        await api_client.delete(
+            f"/api/v1/exclusion-lists/{list_id}", headers=_headers(VIEWER)
+        )
+    ).status_code == 403
+
+    # outsider 既非成员也非管理员：读与写统一 404，避免探测。
+    assert (
+        await api_client.get(
+            f"/api/v1/exclusion-lists/{list_id}", headers=_headers(OUTSIDER)
+        )
+    ).status_code == 404
+    assert (
+        await api_client.get(
+            f"/api/v1/projects/{project.id}/exclusion-lists",
+            headers=_headers(OUTSIDER),
+        )
+    ).status_code == 404
+    assert (
+        await _create_list(api_client, project.id, user=OUTSIDER)
+    ).status_code == 404
+    assert (
+        await api_client.patch(
+            f"/api/v1/exclusion-lists/{list_id}",
+            json={"version": 1, "status": "INACTIVE"},
+            headers=_headers(OUTSIDER),
+        )
+    ).status_code == 404
+
+    # admin 例外：可读可写（不要求项目成员身份）。
+    assert (
+        await api_client.get(
+            f"/api/v1/exclusion-lists/{list_id}", headers=_headers(ADMIN)
+        )
+    ).status_code == 200
+    admin_update = await api_client.patch(
+        f"/api/v1/exclusion-lists/{list_id}",
+        json={"version": 1, "status": "INACTIVE"},
+        headers=_headers(ADMIN),
+    )
+    assert admin_update.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Project deletion cleanup
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_project_delete_removes_exclusion_lists(
+    api_client, db_session, project
+) -> None:
+    created = await _create_list(
+        api_client, project.id, items=[{"smiles": "CCO"}, {"smiles": "CCN"}]
+    )
+    assert created.status_code == 200
+
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{project.id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200
+
+    list_count = await db_session.scalar(
+        select(func.count()).select_from(ExclusionList)
+    )
+    item_count = await db_session.scalar(
+        select(func.count()).select_from(ExclusionItem)
+    )
+    assert int(list_count or 0) == 0
+    assert int(item_count or 0) == 0
+
+
+# ---------------------------------------------------------------------------
+# DM8 async session adapter round trip
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_dm8_async_session_adapter_exclusion_round_trip(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "dm8_exclusions.db"
+    sync_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": True},
+        poolclass=NullPool,
+    )
+    Base.metadata.create_all(
+        sync_engine,
+        tables=[
+            Organization.__table__,
+            User.__table__,
+            Project.__table__,
+            ProjectMember.__table__,
+            Compound.__table__,
+            ExclusionList.__table__,
+            ExclusionItem.__table__,
+        ],
+    )
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    session_factory = async_sessionmaker(
+        adapter,
+        class_=Dm8AsyncSessionAdapter,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    owner = SimpleNamespace(id=OWNER, role=UserRole.USER.value)
+    try:
+        async with session_factory() as session:
+            organization = Organization(name="DM8 Design Lab", slug="dm8-design")
+            session.add(organization)
+            await session.flush()
+            project = Project(
+                organization_id=organization.id,
+                created_by=OWNER,
+                name="DM8 exclusion program",
+                status="active",
+            )
+            session.add(project)
+            await session.flush()
+            session.add(
+                ProjectMember(project_id=project.id, user_id=OWNER, role="owner")
+            )
+            await session.commit()
+
+            record = await exclusions_service.create_exclusion_list(
+                session,
+                project_id=project.id,
+                data=ExclusionListCreate(
+                    list_name="达梦排除清单",
+                    items=[
+                        ExclusionItemCreate(smiles="CCO"),
+                        ExclusionItemCreate(smiles="CCN", similarity_threshold=0.3),
+                    ],
+                ),
+                user=owner,
+            )
+            assert record.exclusion_list_id.startswith("exl_")
+
+            loaded, item_count = await exclusions_service.get_exclusion_list(
+                session, exclusion_list_id=record.exclusion_list_id, user=owner
+            )
+            assert item_count == 2
+
+            added = await exclusions_service.add_exclusion_items(
+                session,
+                exclusion_list_id=record.exclusion_list_id,
+                items=[ExclusionItemCreate(smiles="c1ccccc1")],
+                user=owner,
+            )
+            assert len(added) == 1
+
+            filtered = await exclusions_service.filter_smiles_by_exclusion_list(
+                session,
+                smiles_list=["CCO", "CC(C)C"],
+                exclusion_list_ids=[record.exclusion_list_id],
+                user=owner,
+            )
+            assert filtered["summary"] == {"total": 2, "passed": 1, "excluded": 1}
+            assert filtered["excluded"][0]["canonical_smiles"] == "CCO"
+            assert filtered["excluded"][0]["similarity"] == 1.0
+
+            updated = await exclusions_service.update_exclusion_list(
+                session,
+                exclusion_list_id=record.exclusion_list_id,
+                data=ExclusionListUpdate(version=1, status="INACTIVE"),
+                user=owner,
+            )
+            assert updated.version == 2
+            assert updated.status == "INACTIVE"
+
+            await exclusions_service.soft_delete_exclusion_list(
+                session,
+                exclusion_list_id=record.exclusion_list_id,
+                user=owner,
+            )
+            with pytest.raises(NotFoundException):
+                await exclusions_service.load_exclusion_list(
+                    session, record.exclusion_list_id, user=owner
+                )
+    finally:
+        await adapter.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Alembic migration
+# ---------------------------------------------------------------------------
+
+
+def _run_alembic(args: list[str], *, env: dict[str, str]):
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "../alembic.ini", *args],
+        cwd=BACKEND_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=ALEMBIC_TIMEOUT_SECONDS,
+    )
+
+
+def test_exclusion_migration_upgrade_downgrade(tmp_path: Path) -> None:
+    db_path = tmp_path / "exclusions_migration.db"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    upgrade = _run_alembic(["upgrade", "head"], env=env)
+    assert upgrade.returncode == 0, upgrade.stderr or upgrade.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            )
+        }
+
+    assert {"exclusion_list", "exclusion_item"}.issubset(tables)
+    assert version is not None and version[0] == "20261207_02"
+    assert {
+        "ix_exclusion_list_project_created",
+        "ix_exclusion_item_list_created",
+        "ix_exclusion_item_inchikey",
+    }.issubset(indexes)
+
+    downgrade = _run_alembic(["downgrade", "20261207_01"], env=env)
+    assert downgrade.returncode == 0, downgrade.stderr or downgrade.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        tables_after_downgrade = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        version_after_downgrade = conn.execute(
+            "SELECT version_num FROM alembic_version"
+        ).fetchone()
+    assert "exclusion_list" not in tables_after_downgrade
+    assert "exclusion_item" not in tables_after_downgrade
+    assert (
+        version_after_downgrade is not None
+        and version_after_downgrade[0] == "20261207_01"
+    )
+
+    upgrade_again = _run_alembic(["upgrade", "head"], env=env)
+    assert upgrade_again.returncode == 0, upgrade_again.stderr or upgrade_again.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        version_again = conn.execute(
+            "SELECT version_num FROM alembic_version"
+        ).fetchone()
+    assert version_again is not None and version_again[0] == "20261207_02"
+
+
+def test_exclusion_migration_offline_sql(tmp_path: Path) -> None:
+    """``alembic upgrade ... --sql`` 不得因 ``inspect`` 抛 NoInspectionAvailable。"""
+    env = os.environ.copy()
+    env["DATABASE_URL"] = (
+        f"sqlite+aiosqlite:///{(tmp_path / 'offline.db').as_posix()}"
+    )
+
+    offline = _run_alembic(
+        ["upgrade", "20261207_01:20261207_02", "--sql"], env=env
+    )
+    assert offline.returncode == 0, offline.stderr or offline.stdout
+    script = offline.stdout.upper()
+    assert "CREATE TABLE EXCLUSION_LIST" in script
+    assert "CREATE TABLE EXCLUSION_ITEM" in script
+    assert "IX_EXCLUSION_LIST_PROJECT_CREATED" in script
+    assert "IX_EXCLUSION_ITEM_LIST_CREATED" in script
+    assert "IX_EXCLUSION_ITEM_INCHIKEY" in script
+
+    downgrade = _run_alembic(
+        ["downgrade", "20261207_02:20261207_01", "--sql"], env=env
+    )
+    assert downgrade.returncode == 0, downgrade.stderr or downgrade.stdout
+    downgrade_script = downgrade.stdout.upper()
+    assert "DROP TABLE EXCLUSION_ITEM" in downgrade_script
+    assert "DROP TABLE EXCLUSION_LIST" in downgrade_script

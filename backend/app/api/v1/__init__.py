@@ -29,6 +29,7 @@ from app.api.v1 import (
     datasets,
     data_versions,
     data_resources,
+    exclusions,
     project_quotas,
     uploads,
 )
@@ -82,3 +83,9 @@ api_router.include_router(
 api_router.include_router(
     data_resources.router, prefix="/resources", tags=["数据资源目录"]
 )
+# 专利 / 既有分子排除清单（MOL-02-7 / G2）：项目级 `/projects/{id}/exclusion-lists`
+# + `/exclusion-lists/...` 清单、条目与相似性过滤。
+api_router.include_router(
+    exclusions.project_router, prefix="/projects", tags=["排除清单"]
+)
+api_router.include_router(exclusions.router, tags=["排除清单"])
