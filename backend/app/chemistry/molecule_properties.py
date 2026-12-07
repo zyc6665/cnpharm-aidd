@@ -165,12 +165,54 @@ def fingerprints_of_molecule(molecule: Any) -> FingerprintPayload:
     return _fingerprints_for_molecule(molecule)
 
 
+def _is_standalone_sdf_delimiter(line: str) -> bool:
+    """SDF 记录分隔符必须独占一行，属性值里的 ``$$$$`` 子串不算。"""
+    return line.strip() == "$$$$"
+
+
+def looks_like_molblock_or_sdf(structure_text: str) -> bool:
+    """判断文本是否为 MolBlock/SDF，而不是 SMILES。
+
+    必须在 ``MolFromSmiles`` 之前判断：MolBlock 的标题行可能恰好是合法 SMILES
+    （如 ``CCO``），先按 SMILES 解析会只读到标题行、忽略整个结构体，并绕过
+    多记录 SDF 的拒绝逻辑。判据是结构化文本特征而不是「SMILES 解析是否失败」。
+    """
+    text = (structure_text or "").strip()
+    if not text or "\n" not in text:
+        return False
+    lines = text.splitlines()
+    if any(_is_standalone_sdf_delimiter(line) for line in lines):
+        return True
+    if any("V2000" in line or "V3000" in line for line in lines):
+        return True
+    return any(line.strip() == "M  END" for line in lines)
+
+
+def _split_sdf_records(text: str) -> list[str]:
+    """按独占一行的 ``$$$$`` 切分 SDF 记录，保留属性值里的同名字串。"""
+    records: list[str] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        if _is_standalone_sdf_delimiter(line):
+            record = "\n".join(current).strip()
+            if record:
+                records.append(record)
+            current = []
+        else:
+            current.append(line)
+    record = "\n".join(current).strip()
+    if record:
+        records.append(record)
+    return records
+
+
 def _molecule_from_molblock(block: str) -> Any:
     """Parse exactly one V2000/V3000 MolBlock/SDF record.
 
     排除清单的 ``structure_text`` 允许保存原始结构文本，专利来源常见 SDF/MolBlock
-    而不是 SMILES。这里坚持「单分子」口径：文本里出现多条 ``$$$$`` 记录时显式
-    拒绝，而不是静默只取第一条、把后续分子丢掉。
+    而不是 SMILES。这里坚持「单分子」口径：文本里出现多条记录时显式拒绝，而不是
+    静默只取第一条、把后续分子丢掉。记录分隔符只认独占一行的 ``$$$$``，属性值里
+    的 ``$$$$`` 子串不会把单条记录误判成多条。
 
     ``removeHs=True`` 让带显式氢的 MolBlock 与同结构 SMILES 得到一致的指纹。
     """
@@ -178,7 +220,7 @@ def _molecule_from_molblock(block: str) -> Any:
     text = (block or "").strip()
     if not text:
         raise ValidationException("结构文本不能为空")
-    records = [segment for segment in text.split("$$$$") if segment.strip()]
+    records = _split_sdf_records(text)
     if not records:
         raise ValidationException("结构文本不能为空")
     if len(records) > 1:
@@ -210,14 +252,17 @@ def fingerprints_from_molblock(block: str) -> FingerprintPayload:
 
 
 def molecule_from_structure_text(structure_text: str) -> Any:
-    """Parse raw structure text: SMILES first, then a single MolBlock record."""
+    """Parse raw structure text: MolBlock/SDF first, otherwise SMILES.
+
+    结构化文本一旦识别为 MolBlock/SDF，就只走 MolBlock 解析，绝不回退到
+    ``MolFromSmiles``——否则标题行是合法 SMILES 时会解析错分子。
+    """
     text = (structure_text or "").strip()
     if not text:
         raise ValidationException("结构文本不能为空")
-    try:
-        return _molecule_from_smiles(text)
-    except ValidationException:
+    if looks_like_molblock_or_sdf(text):
         return _molecule_from_molblock(text)
+    return _molecule_from_smiles(text)
 
 
 def _pack_bits(fingerprint: Any) -> bytes:

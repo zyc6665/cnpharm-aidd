@@ -746,6 +746,123 @@ async def test_filter_rejects_multi_record_sdf_reference(api_client, project) ->
 
 
 @pytest.mark.asyncio
+async def test_filter_molblock_with_smiles_shaped_title_uses_body(
+    api_client, db_session, project
+) -> None:
+    """MolBlock 标题行是合法 SMILES 时，必须解析结构体而不是标题。"""
+    from rdkit import Chem
+
+    from app.chemistry.molecule_properties import describe_smiles
+
+    lines = Chem.MolToMolBlock(Chem.MolFromSmiles("c1ccccc1")).splitlines()
+    lines[0] = "CCO"
+    block = "\n".join(lines) + "\n"
+
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+    item = await db_session.scalar(
+        select(ExclusionItem).where(ExclusionItem.exclusion_list_id == list_id)
+    )
+    assert item is not None
+    # 导入时不能把标题行 CCO 当成整个结构；原文与空 InChIKey 都保留。
+    assert item.structure_text.startswith("CCO\n")
+    assert item.inchikey is None
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO", "c1ccccc1"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 2, "passed": 1, "excluded": 1}
+    assert data["passed"][0]["canonical_smiles"] == "CCO"
+    assert data["excluded"][0]["canonical_smiles"] == "c1ccccc1"
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["excluded"][0]["matched_inchikey"] == describe_smiles(
+        "c1ccccc1"
+    ).inchikey
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_filter_multi_record_sdf_with_smiles_shaped_titles_is_rejected(
+    api_client, db_session, project
+) -> None:
+    """多记录 SDF 的标题行是合法 SMILES 时，仍必须拒绝而不是只取标题。"""
+    from rdkit import Chem
+
+    def titled_block(smiles: str) -> str:
+        lines = Chem.MolToMolBlock(Chem.MolFromSmiles(smiles)).splitlines()
+        lines[0] = smiles
+        return "\n".join(lines) + "\n"
+
+    multi = f"{titled_block('CCO')}$$$$\n{titled_block('CCN')}$$$$\n"
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=0.0,
+        items=[{"structure_text": multi}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+    item = await db_session.scalar(
+        select(ExclusionItem).where(ExclusionItem.exclusion_list_id == list_id)
+    )
+    assert item is not None
+    assert "$$$$" in item.structure_text
+    assert item.inchikey is None
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO", "CCN"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 2, "passed": 2, "excluded": 0}
+    assert data["unusable_reference_count"] == 1
+    assert len(data["warnings"]) == 1
+    assert "无法解析" in data["warnings"][0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_filter_single_sdf_allows_inline_dollar_marker_in_property(
+    api_client, project
+) -> None:
+    """单条 SDF 的属性值里出现 ``$$$$`` 子串时，不应被误判为多记录。"""
+    from rdkit import Chem
+
+    block = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO"))
+    sdf = f"{block}> <NOTE>\ncontains $$$$ inline\n\n$$$$\n"
+
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": sdf}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
 async def test_filter_exact_inchikey_wins_and_reports_unusable_reference(
     api_client, db_session, project
 ) -> None:

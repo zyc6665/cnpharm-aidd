@@ -29,6 +29,7 @@ from app.chemistry.molecule_properties import (
     fingerprints_of,
     fingerprints_of_molecule,
     inchikey_of_molecule,
+    looks_like_molblock_or_sdf,
     molecule_from_structure_text,
     tanimoto_raw_from_bytes,
 )
@@ -313,6 +314,12 @@ async def _prepare_item(
 
     text = (payload.structure_text or "").strip()
     prepared["structure_text"] = text
+    if looks_like_molblock_or_sdf(text):
+        # 结构化文本必须先于 SMILES 判定：MolBlock 标题行可能是合法 SMILES，
+        # 先按 SMILES 解析会丢掉结构体并绕过后续的多记录 SDF 校验。这里原样
+        # 保存，InChIKey 留到过滤阶段按解析出的分子现算。
+        prepared["inchikey"] = None
+        return prepared
     try:
         descriptor = describe_smiles(text)
     except ValidationException:
