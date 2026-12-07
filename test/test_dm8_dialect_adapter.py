@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -71,7 +73,14 @@ from app.database.types import (  # noqa: E402
     install_dm8_json_processors,
 )
 import app.models  # noqa: F401,E402  # 注册全部 59 张 ORM 表
+from app.common.time import utcnow  # noqa: E402
+from app.models.artifacts import ArtifactLineage  # noqa: E402
 from app.models.compounds import Candidate  # noqa: E402
+from app.models.idempotency import IdempotencyKey  # noqa: E402
+from app.models.uploads import UploadPart, UploadSession  # noqa: E402
+from app.services import artifact_writer as artifact_writer_service  # noqa: E402
+from app.services import idempotency as idempotency_service  # noqa: E402
+from app.services import uploads as uploads_service  # noqa: E402
 
 
 class _MockDm8Dialect(sqlite.dialect):
@@ -311,17 +320,43 @@ def test_portable_json_bind_and_result_on_dm8() -> None:
 
 
 def test_portable_json_respects_none_as_null_and_json_null_on_dm8() -> None:
-    """``JSON.NULL`` 是 SQL NULL 哨兵；``none_as_null`` 决定 Python None 的落库形态。"""
+    """``JSON.NULL`` 落 JSON 文本 ``null``；``none_as_null`` 只影响 Python None。"""
     dialect = _MockDm8Dialect()
 
     default = PortableJSON()
     assert default.process_bind_param(None, dialect) == "null"
-    assert default.process_bind_param(JSON.NULL, dialect) is None
+    assert default.process_bind_param(JSON.NULL, dialect) == "null"
     assert default.process_bind_param(sa_elements.Null(), dialect) is None
 
     none_as_null = PortableJSON(none_as_null=True)
     assert none_as_null.process_bind_param(None, dialect) is None
-    assert none_as_null.process_bind_param(JSON.NULL, dialect) is None
+    assert none_as_null.process_bind_param(JSON.NULL, dialect) == "null"
+    assert none_as_null.process_bind_param(sa_elements.Null(), dialect) is None
+
+
+def test_portable_json_none_as_null_semantics_across_dialects() -> None:
+    """``none_as_null`` 在 DM / PostgreSQL / SQLite 的 bind processor 上一致。"""
+    for flag in (False, True):
+        portable = PortableJSON(none_as_null=flag)
+        expected_none = None if flag else "null"
+        for dialect in (postgresql.dialect(), sqlite.dialect()):
+            impl = portable.load_dialect_impl(dialect)
+            assert getattr(impl, "none_as_null", None) is flag
+            bind = impl.bind_processor(dialect)
+            assert bind is not None
+            assert bind(None) == expected_none
+            # JSON.NULL 永远是 JSON 文本 ``null``，与 none_as_null 无关。
+            assert bind(JSON.NULL) == "null"
+
+    dm_dialect = _MockDm8Dialect()
+    assert PortableJSON().process_bind_param(None, dm_dialect) == "null"
+    assert (
+        PortableJSON(none_as_null=True).process_bind_param(None, dm_dialect) is None
+    )
+    assert (
+        PortableJSON(none_as_null=True).process_bind_param(JSON.NULL, dm_dialect)
+        == "null"
+    )
 
 
 def test_generic_json_columns_get_dm8_aware_processors() -> None:
@@ -335,12 +370,15 @@ def test_generic_json_columns_get_dm8_aware_processors() -> None:
     bind = adapted.bind_processor(dialect)
     assert bind is not None
     assert bind({"键": [1, 2]}) == '{"键": [1, 2]}'
-    assert bind(JSON.NULL) is None
+    assert bind(JSON.NULL) == "null"
     assert bind(sa_elements.Null()) is None
     assert bind(None) == "null"
 
     none_as_null = dialect.type_descriptor(JSON(none_as_null=True))
+    # 方言适配（constructor_copy）不能丢掉 none_as_null。
+    assert none_as_null.none_as_null is True
     assert none_as_null.bind_processor(dialect)(None) is None
+    assert none_as_null.bind_processor(dialect)(JSON.NULL) == "null"
 
     result = adapted.result_processor(dialect, None)
     assert result is not None
@@ -553,6 +591,36 @@ async def strict_dm8_session_factory(strict_dm8_engine: AsyncEngine):
     )
 
 
+@pytest_asyncio.fixture
+async def service_dm8_session_factory(tmp_path: Path):
+    """服务层 fallback 测试用的严格 SQLite 会话工厂（只建相关表）。"""
+    db_path = tmp_path / "dm8_services.db"
+    sync_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": True},
+        poolclass=NullPool,
+    )
+    Base.metadata.create_all(
+        sync_engine,
+        tables=[
+            IdempotencyKey.__table__,
+            ArtifactLineage.__table__,
+            UploadSession.__table__,
+            UploadPart.__table__,
+        ],
+    )
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        yield async_sessionmaker(
+            adapter,
+            class_=Dm8AsyncSessionAdapter,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+    finally:
+        await adapter.dispose()
+
+
 @pytest.mark.asyncio
 async def test_adapters_are_async_engine_and_session_instances(
     dm8_engine: AsyncEngine, dm8_session_factory
@@ -758,6 +826,53 @@ async def test_io_cancellation_waits_for_owner_thread_before_propagating(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["connect", "begin"])
+async def test_cancelled_acquisition_closes_connection_on_owner_thread(
+    strict_dm8_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
+) -> None:
+    """取消发生在 ``engine.connect()`` 期间时，已获取的连接仍须在 owner 线程关闭。"""
+    adapter = strict_dm8_engine
+    assert isinstance(adapter, Dm8AsyncEngineAdapter)
+    acquired: list[Any] = []
+    close_threads: list[int] = []
+    event_loop_thread = threading.get_ident()
+
+    original_connect = adapter.sync_engine.connect
+    original_close = Connection.close
+
+    def slow_connect(*args: Any, **kwargs: Any) -> Any:
+        # 让取消落在「连接已经建立、结果还没交回事件循环」的窗口里。
+        time.sleep(0.2)
+        connection = original_connect(*args, **kwargs)
+        acquired.append(connection)
+        return connection
+
+    def tracking_close(self: Connection) -> None:
+        close_threads.append(threading.get_ident())
+        original_close(self)
+
+    monkeypatch.setattr(adapter.sync_engine, "connect", slow_connect)
+    monkeypatch.setattr(Connection, "close", tracking_close)
+
+    async def consume() -> None:
+        async with getattr(adapter, entrypoint)():
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(acquired) == 1
+    assert acquired[0].closed is True, "取消后必须关闭已获取的连接"
+    assert close_threads, "连接必须在 owner worker 上关闭"
+    assert all(thread != event_loop_thread for thread in close_threads)
+
+
+@pytest.mark.asyncio
 async def test_buffered_results_are_consumable_on_event_loop_thread(
     strict_dm8_session_factory,
 ) -> None:
@@ -879,6 +994,28 @@ async def test_begin_nested_savepoint_commit_and_rollback(
     assert names == ["inner-committed", "outer"]
 
 
+@pytest.mark.asyncio
+async def test_explicit_commit_inside_begin_contexts(
+    strict_dm8_session_factory,
+) -> None:
+    """``async with session.begin()`` 内显式 commit 后，退出上下文不能重复提交。"""
+    async with strict_dm8_session_factory() as session:
+        async with session.begin():
+            session.add(_Widget(name="explicit-outer", payload={}))
+            await session.commit()
+
+        # 外层上下文已结束；此时再开 SAVEPOINT 并在其中显式 commit。
+        async with session.begin_nested():
+            session.add(_Widget(name="explicit-nested", payload={}))
+            await session.commit()
+
+        names = (
+            await session.scalars(select(_Widget.name).order_by(_Widget.name))
+        ).all()
+
+    assert names == ["explicit-nested", "explicit-outer"]
+
+
 @pytest.mark.parametrize("pool_mode", ["auto", "pooled", "null"])
 def test_dm8_engine_kwargs_always_forces_null_pool(
     monkeypatch: pytest.MonkeyPatch, pool_mode: str
@@ -920,3 +1057,96 @@ def test_alembic_env_uses_sync_engine_branch_for_dm8(
         assert "alembic_version" in inspect(probe).get_table_names()
     finally:
         probe.dispose()
+
+
+def test_alembic_registers_dm_dialect_impl() -> None:
+    """Alembic 必须能为 ``dm`` 方言解析迁移实现，而不是抛 KeyError。"""
+    from alembic.ddl.impl import DefaultImpl
+    from alembic.runtime.migration import MigrationContext
+
+    from app.database.dm8_alembic import DamengAliasImpl, DamengImpl
+
+    dm_dialect = _MockDm8Dialect()
+    assert DefaultImpl.get_by_dialect(dm_dialect) is DamengImpl
+    context = MigrationContext.configure(dialect=dm_dialect)
+    assert isinstance(context.impl, DamengImpl)
+
+    dameng_dialect = _MockDm8Dialect()
+    dameng_dialect.name = "dameng"
+    assert DefaultImpl.get_by_dialect(dameng_dialect) is DamengAliasImpl
+
+
+# ---------------------------------------------------------------------------
+# 5. 非 sqlite/pg 方言 fallback 不得吞掉无关 IntegrityError
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_idempotency_fallback_reraises_unrelated_integrity_error(
+    service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(idempotency_service, "_dialect_name", lambda _db: "dm")
+    values = {
+        "scope": "u:POST:/api/v1/tasks",
+        "key": "k-unrelated",
+        "request_hash": None,  # NOT NULL 违反，与幂等键冲突无关
+        "state": "IN_PROGRESS",
+        "response_status": None,
+        "response_body": None,
+        "user_id": None,
+        "resource_type": None,
+        "resource_id": None,
+        "expires_at": utcnow() + timedelta(hours=1),
+    }
+    async with service_dm8_session_factory() as session:
+        with pytest.raises(IntegrityError):
+            await idempotency_service._try_insert(session, values)
+
+        # 真正的重复仍要返回 False（不能因为收紧异常处理而误伤）。
+        values["request_hash"] = "h" * 64
+        assert await idempotency_service._try_insert(session, values) is True
+        assert await idempotency_service._try_insert(session, values) is False
+
+
+@pytest.mark.asyncio
+async def test_artifact_lineage_fallback_reraises_unrelated_integrity_error(
+    service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(artifact_writer_service, "_dialect_name", lambda _db: "dm")
+    async with service_dm8_session_factory() as session:
+        with pytest.raises(IntegrityError):
+            await artifact_writer_service._insert_lineage_ignore_conflict(
+                session,
+                project_id=None,  # NOT NULL 违反，与 (input, output) 唯一键无关
+                input_version_id="in-unrelated",
+                output_version_id="out-unrelated",
+                created_by="user-1",
+            )
+
+
+@pytest.mark.asyncio
+async def test_uploads_fallback_reraises_when_update_matches_no_row(
+    service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(uploads_service, "_dialect_name", lambda _db: "dm")
+    async with service_dm8_session_factory() as session:
+        upload_session = UploadSession(
+            project_id="project-1",
+            created_by="user-1",
+            declared_filename="payload.bin",
+            declared_size=1,
+            object_key="uploads/payload.bin",
+            part_size=1,
+            state="CREATED",
+        )
+        session.add(upload_session)
+        await session.commit()
+
+        with pytest.raises(IntegrityError):
+            await uploads_service._persist_part_row(
+                session,
+                session=upload_session,
+                part_number=1,
+                etag=None,  # NOT NULL 违反；UPDATE 不会命中任何行
+                written=1,
+            )

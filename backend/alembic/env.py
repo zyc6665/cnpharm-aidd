@@ -21,13 +21,20 @@ load_dotenv(BACKEND_ROOT / ".env", override=False)
 
 from app.config import is_dm8_url, resolve_database_url, settings
 from app.database.base import Base
+from app.database.dm8_alembic import register_dm8_dialect_impl
 from app.database.types import install_dm8_json_processors
 from app.models import files, statistics, tasks, tools, users, verification, workflows  # noqa: F401,E402
 
 
+# 导入即注册 Alembic 的 DM8 ``DefaultImpl``；否则 ``context.configure`` 会在
+# ``DefaultImpl.get_by_dialect`` 处抛 ``KeyError: 'dm'``。
+register_dm8_dialect_impl()
+
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # 默认 ``disable_existing_loggers=True`` 会关闭 ``app.config`` 等已存在的
+    # logger，导致同一 pytest 进程里后续用例的告警断言失效。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", resolve_database_url(settings.DATABASE_URL))
 target_metadata = Base.metadata

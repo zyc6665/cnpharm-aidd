@@ -138,7 +138,16 @@ async def _insert_lineage_ignore_conflict(
                 )
                 await db.flush()
         except IntegrityError:
-            pass
+            # 只有目标边确实已经存在时才视为并发重复；NOT NULL / CHECK /
+            # 外键等无关约束必须原样上抛。
+            duplicate = await db.scalar(
+                select(ArtifactLineage.id).where(
+                    ArtifactLineage.input_version_id == input_version_id,
+                    ArtifactLineage.output_version_id == output_version_id,
+                )
+            )
+            if duplicate is None:
+                raise
 
 
 async def _write_source_lineage(

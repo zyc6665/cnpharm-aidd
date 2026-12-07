@@ -65,26 +65,37 @@ class PortableJSON(TypeDecorator):
     impl = JSON
     cache_ok = True
 
+    def __init__(self, none_as_null: bool = False) -> None:
+        # ``load_dialect_impl`` 会换成 JSONB / Text / JSON，``self.impl`` 上的
+        # ``none_as_null`` 不能作为唯一来源；单独保存一份，方言切换时不会丢。
+        super().__init__(none_as_null=none_as_null)
+        self._none_as_null = bool(none_as_null)
+
     def load_dialect_impl(self, dialect):
         if _dialect_name(dialect) == "postgresql":
-            return dialect.type_descriptor(postgresql.JSONB())
+            return dialect.type_descriptor(
+                postgresql.JSONB(none_as_null=self._none_as_null)
+            )
         if _is_dm8_dialect(dialect):
             return dialect.type_descriptor(Text())
-        return dialect.type_descriptor(JSON())
+        return dialect.type_descriptor(JSON(none_as_null=self._none_as_null))
 
     def process_bind_param(self, value: Any, dialect) -> Any:
         if _is_dm8_dialect(dialect):
-            # ``JSON.NULL`` 是「显式 SQL NULL」哨兵，不能被序列化成字符串
-            # （更不允许落成数字）；与通用 JSON 的语义保持一致。
-            if value is JSON.NULL or isinstance(value, elements.Null):
+            # 与 SQLAlchemy ``JSON`` 的语义保持一致：
+            # * ``JSON.NULL`` 表示 JSON 文本 ``null``（即使 none_as_null=True）；
+            # * ``elements.Null()`` 表示 SQL NULL；
+            # * Python ``None`` 在 none_as_null=True 时落 SQL NULL，否则落
+            #   JSON 文本 ``null``。
+            if value is JSON.NULL:
+                return "null"
+            if isinstance(value, elements.Null):
                 return None
             if value is None:
-                # 与通用 JSON 默认行为保持一致：Python None 序列化为 JSON null
-                # 文本，而不是 SQL NULL（显式 none_as_null=True 时除外）。
-                if getattr(self.impl, "none_as_null", False):
-                    return None
-                return "null"
+                return None if self._none_as_null else "null"
             return _json_dumps(value)
+        # PG / SQLite 交给各自的 JSON/JSONB 实现，``none_as_null`` 已通过
+        # ``load_dialect_impl`` 传下去。
         return value
 
     def process_result_value(self, value: Any, dialect) -> Any:
@@ -171,7 +182,11 @@ class _Dm8JSON(JSON):
         none_as_null = self.none_as_null
 
         def process(value: Any) -> Optional[str]:
-            if value is JSON.NULL or isinstance(value, elements.Null):
+            # 语义与 ``PortableJSON`` / SQLAlchemy ``JSON`` 保持一致：
+            # JSON.NULL -> JSON 文本 ``null``；elements.Null() -> SQL NULL。
+            if value is JSON.NULL:
+                return "null"
+            if isinstance(value, elements.Null):
                 return None
             if value is None:
                 return None if none_as_null else "null"

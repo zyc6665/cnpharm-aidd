@@ -148,6 +148,16 @@ async def _try_insert(db: AsyncSession, values: dict) -> bool:
                 db.add(IdempotencyKey(**values))
                 await db.flush()
         except IntegrityError:
+            # 只有「同 scope+key 的行确实存在」才说明是幂等键冲突；否则可能是
+            # NOT NULL / CHECK / 外键等无关约束，必须原样上抛，不能当成没抢到。
+            duplicate = await db.scalar(
+                select(IdempotencyKey.key).where(
+                    IdempotencyKey.scope == values["scope"],
+                    IdempotencyKey.key == values["key"],
+                )
+            )
+            if duplicate is None:
+                raise
             return False
         return True
     result = await db.execute(statement)

@@ -268,6 +268,29 @@ class Dm8AsyncConnectionAdapter:
         return getattr(self.__dict__["_sync_connection"], name)
 
 
+def _exit_native_transaction(
+    transaction: Any, exc_type: Any, exc: Any, tb: Any
+) -> None:
+    """在 owner 线程上调用原生 ``SessionTransaction.__exit__``。
+
+    原生上下文管理器会自己判断「事务仍活动就 commit / 已结束就 close」，因此
+    用户在 ``async with session.begin():`` 里显式 ``await session.commit()``
+    之后，退出上下文不会再对已关闭的事务重复 commit（旧实现会抛
+    ``ResourceClosedError``）。
+    """
+    transaction.__exit__(exc_type, exc, tb)
+
+
+def _abort_native_transaction(transaction: Any) -> None:
+    """取消/异常路径的清理：无论是否已 ``__enter__`` 都回滚并关闭。"""
+    _exit_native_transaction(
+        transaction,
+        RuntimeError,
+        RuntimeError("DM8 native transaction entry was cancelled"),
+        None,
+    )
+
+
 class Dm8AsyncSessionTransaction:
     """同步 ``SessionTransaction`` 的异步上下文代理（``async with session.begin()``）。"""
 
@@ -277,7 +300,34 @@ class Dm8AsyncSessionTransaction:
         self._transaction: Any = None
 
     async def __aenter__(self) -> "Dm8AsyncSessionTransaction":
-        self._transaction = await self._session_adapter._begin_native(self._nested)
+        adapter = self._session_adapter
+        holder: dict[str, Any] = {}
+
+        def _enter_native() -> Any:
+            transaction = (
+                adapter.sync_session.begin_nested
+                if self._nested
+                else adapter.sync_session.begin
+            )()
+            holder["transaction"] = transaction
+            return transaction.__enter__()
+
+        try:
+            self._transaction = await adapter._worker.run(_enter_native)
+        except BaseException:
+            # 取消可能发生在 begin()/__enter__ 已经创建事务之后；此时必须在
+            # owner 线程上回滚/关闭，不能只靠 GC。
+            transaction = holder.get("transaction")
+            if transaction is not None:
+                try:
+                    await adapter._worker.run_cleanup(
+                        _abort_native_transaction, transaction
+                    )
+                except Exception:  # noqa: BLE001 - 保留原始取消/入口异常
+                    logger.exception(
+                        "DM8 native transaction cleanup after failed begin also failed"
+                    )
+            raise
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
@@ -285,23 +335,28 @@ class Dm8AsyncSessionTransaction:
         self._transaction = None
         if transaction is None:
             return False
-        if exc_type is not None:
-            await self._session_adapter._worker.run_cleanup(transaction.rollback)
-        else:
-            await self._session_adapter._commit_transaction(transaction)
+        # 必须走原生 __exit__：显式 commit 过的事务已经关闭，原生实现会安全
+        # 处理；手工 commit/rollback 则会在已关闭事务上抛 ResourceClosedError。
+        await self._session_adapter._worker.run(
+            _exit_native_transaction, transaction, exc_type, exc, tb
+        )
         return False
 
     async def commit(self) -> None:
         transaction = self._transaction
         self._transaction = None
         if transaction is not None:
-            await self._session_adapter._commit_transaction(transaction)
+            await self._session_adapter._worker.run(
+                _exit_native_transaction, transaction, None, None, None
+            )
 
     async def rollback(self) -> None:
         transaction = self._transaction
         self._transaction = None
         if transaction is not None:
-            await self._session_adapter._worker.run_cleanup(transaction.rollback)
+            await self._session_adapter._worker.run_cleanup(
+                _abort_native_transaction, transaction
+            )
 
 
 class Dm8AsyncSessionAdapter(AsyncSession):
@@ -315,22 +370,6 @@ class Dm8AsyncSessionAdapter(AsyncSession):
         super().__init__(bind=bind, **kwargs)
         self._worker = _Dm8Worker("dm8-session")
         self._adapter_closed = False
-
-    async def _begin_native(self, nested: bool) -> Any:
-        begin = (
-            self.sync_session.begin_nested if nested else self.sync_session.begin
-        )
-        return await self._worker.run(begin)
-
-    async def _commit_transaction(self, transaction: Any) -> None:
-        try:
-            await self._worker.run(transaction.commit)
-        except BaseException:
-            try:
-                await self._worker.run_cleanup(transaction.rollback)
-            except Exception:  # noqa: BLE001 - 保留原始提交异常
-                logger.exception("DM8 transaction rollback after failed commit also failed")
-            raise
 
     async def execute(self, statement: Any, *args: Any, **kwargs: Any):
         def _run() -> Dm8BufferedResult:
@@ -467,11 +506,31 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[Dm8AsyncConnectionAdapter]:
         worker = _Dm8Worker("dm8-connection")
+        holder: dict[str, Any] = {}
+
+        def _acquire() -> Connection:
+            # 句柄先记进 holder 再返回：取消可能发生在 run() 把结果交回事件循环
+            # 之前，只有 holder 里的引用仍然可达，才能在 owner 线程上 close。
+            connection = self.sync_engine.connect()
+            holder["connection"] = connection
+            return connection
+
+        def _close_acquired() -> None:
+            connection = holder.pop("connection", None)
+            if connection is not None:
+                connection.close()
+
         try:
-            sync_connection = await worker.run(self.sync_engine.connect)
+            sync_connection = await worker.run(_acquire)
         except BaseException:
-            await worker.shutdown()
+            try:
+                await worker.run_cleanup(_close_acquired)
+            except Exception:  # noqa: BLE001 - 保留原始取消/获取异常
+                logger.exception("DM8 connection cleanup after failed acquisition failed")
+            finally:
+                await worker.shutdown()
             raise
+        holder.pop("connection", None)
         adapter = Dm8AsyncConnectionAdapter(sync_connection, worker=worker)
         try:
             yield adapter
@@ -481,12 +540,38 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[Dm8AsyncConnectionAdapter]:
         worker = _Dm8Worker("dm8-connection")
+        holder: dict[str, Any] = {}
+
+        def _acquire() -> tuple[Connection, Any]:
+            connection = self.sync_engine.connect()
+            holder["connection"] = connection
+            transaction = connection.begin()
+            holder["transaction"] = transaction
+            return connection, transaction
+
+        def _rollback_and_close_acquired() -> None:
+            transaction = holder.pop("transaction", None)
+            connection = holder.pop("connection", None)
+            if transaction is not None:
+                try:
+                    transaction.rollback()
+                except Exception:  # noqa: BLE001 - 仍要继续关闭连接
+                    logger.exception("DM8 transaction rollback after failed begin failed")
+            if connection is not None:
+                connection.close()
+
         try:
-            sync_connection = await worker.run(self.sync_engine.connect)
-            transaction = await worker.run(sync_connection.begin)
+            sync_connection, transaction = await worker.run(_acquire)
         except BaseException:
-            await worker.shutdown()
+            try:
+                await worker.run_cleanup(_rollback_and_close_acquired)
+            except Exception:  # noqa: BLE001 - 保留原始取消/获取异常
+                logger.exception("DM8 connection cleanup after failed begin failed")
+            finally:
+                await worker.shutdown()
             raise
+        holder.pop("transaction", None)
+        holder.pop("connection", None)
         adapter = Dm8AsyncConnectionAdapter(sync_connection, worker=worker)
         try:
             yield adapter

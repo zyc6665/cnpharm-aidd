@@ -387,7 +387,10 @@ async def _persist_part_row(
                 )
                 await db.flush()
         except IntegrityError:
-            await db.execute(
+            # 插入撞复合主键时，目标行必然已存在；UPDATE 命中 0 行说明这次
+            # IntegrityError 与并发重复无关（NOT NULL / CHECK / 外键等），
+            # 必须把原始异常抛出去而不是静默吞掉。
+            result = await db.execute(
                 update(UploadPart)
                 .where(
                     UploadPart.session_id == str(session.id),
@@ -395,6 +398,8 @@ async def _persist_part_row(
                 )
                 .values(etag=etag, size_bytes=written, reported_at=now, updated_at=now)
             )
+            if (result.rowcount or 0) <= 0:
+                raise
 
     if session.state != "UPLOADING":
         session.state = "UPLOADING"
