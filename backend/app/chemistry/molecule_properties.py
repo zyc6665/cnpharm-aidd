@@ -246,19 +246,23 @@ def _molecule_from_molblock(block: str) -> Any:
         raise ValidationException("结构文本包含多条 SDF 记录，单次只能解析一个分子")
     record = records[0].strip()
     lines = record.splitlines()
-    counts_index = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if _is_molblock_counts_line(line)
-        ),
-        None,
-    )
-    if counts_index is not None and counts_index < 3:
-        # 入库前常见的 ``.strip()`` 会吃掉无标题 MolBlock 的首个空行，使 title /
-        # program / comment / counts 四行头整体上移。按 counts 行位置补齐头部，
-        # 让 RDKit 能按标准 MolBlock 解析。
-        record = "\n" * (3 - counts_index) + record
+    # 第 4 行（索引 3）已经是合法 counts 行时，头部完整，绝不能「修复」：否则
+    # 标题行恰好长得像 counts 行（如 ``1 0 0 V2000``）的合法 MolBlock 会被再
+    # 前置空行、整体错位，解析成错误分子或直接失败。
+    if not (len(lines) > 3 and _is_molblock_counts_line(lines[3])):
+        counts_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if _is_molblock_counts_line(line)
+            ),
+            None,
+        )
+        if counts_index is not None and counts_index < 3:
+            # 入库前常见的 ``.strip()`` 会吃掉无标题 MolBlock 的首个空行，使 title /
+            # program / comment / counts 四行头整体上移。按 counts 行位置补齐头部，
+            # 让 RDKit 能按标准 MolBlock 解析。
+            record = "\n" * (3 - counts_index) + record
     molecule = Chem.MolFromMolBlock(record, sanitize=True, removeHs=True)
     if molecule is None:
         raise ValidationException("结构文本无法解析为分子")

@@ -683,6 +683,41 @@ async def test_filter_molblock_title_containing_version_marker(
 
 
 @pytest.mark.asyncio
+async def test_filter_molblock_title_itself_looks_like_counts_line(
+    api_client, project
+) -> None:
+    """标题行本身长得像 counts 行时，头部完整就不能再「修复」。
+
+    回归：旧实现取「第一个 counts 行」，标题行 ``1 0 0 V2000`` 会让它误判成
+    缺头 MolBlock，再前置三行空行后整个记录错位。
+    """
+    from rdkit import Chem
+
+    lines = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO")).splitlines()
+    lines[0] = "1 0 0 V2000"
+    block = "\n".join(lines) + "\n"
+
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["unusable_reference_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_filter_explicit_hydrogen_molblock_matches_smiles(
     api_client, project
 ) -> None:

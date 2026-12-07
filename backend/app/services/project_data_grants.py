@@ -11,7 +11,9 @@
     化合物项目空间：导入 / 创建候选物时自动 upsert 引用（唯一约束冲突走
     ``SAVEPOINT`` + :func:`is_unique_violation_error` 兜底），列表 / 更新
     （可见范围、标签、备注）/ 软删除，以及项目化合物列表的可见性条件
-    （候选物引用、项目引用、有效 COMPOUND 授权三者的并集）。
+    （候选物引用、项目引用、有效 COMPOUND 授权三者的并集）。跨项目授权要求
+    源项目仍公开暴露该分子（活动且非 ``PRIVATE`` 的引用，或没有任何引用行的
+    历史候选物数据），源引用转私有 / 软删除后授权立即失效。
 
 跨方言口径：查询只用通用 SQL；不使用 ``SELECT DISTINCT``（达梦 DM8 默认
 拒绝对 CLOB 列做 DISTINCT），可见性并集用相关 ``EXISTS`` 子查询表达。
@@ -35,8 +37,7 @@ from app.common.exceptions import (
 )
 from app.common.time import isoformat_utc, utcnow
 from app.database.errors import is_unique_violation_error
-from app.models.artifacts import Artifact
-from app.models.compounds import Candidate, CandidateSet, Compound
+from app.models.compounds import Candidate, Compound
 from app.models.project_data_grants import (
     COMPOUND_REF_VISIBILITIES,
     GRANT_STATUS_ACTIVE,
@@ -44,22 +45,16 @@ from app.models.project_data_grants import (
     GRANT_STATUS_REVOKED,
     PERMISSION_TYPE_READ,
     PERMISSION_TYPES,
-    RESOURCE_TYPE_ARTIFACT,
-    RESOURCE_TYPE_CANDIDATE,
-    RESOURCE_TYPE_CANDIDATE_SET,
     RESOURCE_TYPE_COMPOUND,
-    RESOURCE_TYPE_DATASET,
-    RESOURCE_TYPE_TARGET,
     RESOURCE_TYPES,
     VISIBILITY_PRIVATE,
+    VISIBILITY_PROJECT,
     CompoundProjectRef,
     ProjectDataGrant,
     generate_compound_project_ref_id,
     generate_grant_id,
 )
 from app.models.projects import Project, ProjectMember
-from app.models.targets import Target
-from app.models.uploads import Dataset
 from app.models.users import User, UserRole
 from app.schemas.project_data_grants import (
     CompoundProjectRefUpdate,
@@ -69,16 +64,6 @@ from app.services.project_access import load_project_membership, require_project
 
 WRITE_ROLES = ("owner", "editor")
 READ_ROLES = ("owner", "editor", "runner", "viewer")
-
-#: 资源类型 -> 带 ``project_id`` 的 ORM 模型（COMPOUND 单独处理：全局主数据无
-#: ``project_id``，归属由 ``compound_project_ref`` / ``candidates`` 表达）。
-_RESOURCE_MODELS = {
-    RESOURCE_TYPE_CANDIDATE: Candidate,
-    RESOURCE_TYPE_CANDIDATE_SET: CandidateSet,
-    RESOURCE_TYPE_TARGET: Target,
-    RESOURCE_TYPE_DATASET: Dataset,
-    RESOURCE_TYPE_ARTIFACT: Artifact,
-}
 
 GRANT_DIRECTIONS = ("outgoing", "incoming", "all")
 
@@ -182,6 +167,19 @@ def _require_known_resource_type(resource_type: str) -> None:
         raise ValidationException(f"不支持的资源类型: {resource_type}")
 
 
+def _require_creatable_resource_type(resource_type: str) -> None:
+    """创建授权当前只开放化合物。
+
+    数据库列保持 ``VARCHAR(32)`` 通用，为后续阶段的其他资源类型留位；API 先按
+    白名单收紧，避免为尚未建模的资源创建出无法兑现的授权。
+    """
+    _require_known_resource_type(resource_type)
+    if resource_type != RESOURCE_TYPE_COMPOUND:
+        raise ValidationException(
+            f"暂只支持化合物（{RESOURCE_TYPE_COMPOUND}）授权，不支持: {resource_type}"
+        )
+
+
 async def _resource_exists_in_project(
     db: AsyncSession,
     *,
@@ -189,43 +187,78 @@ async def _resource_exists_in_project(
     resource_type: str,
     resource_id: str,
 ) -> bool:
-    """资源必须存在且归属源项目。"""
-    if resource_type == RESOURCE_TYPE_COMPOUND:
-        compound = await db.get(Compound, resource_id)
-        if compound is None:
-            return False
-        # 分子在项目内的归属：活动引用或候选物引用任一即可。历史数据（本迁移
-        # 之前导入的分子）只有 candidates，没有 compound_project_ref。
-        ref_id = await db.scalar(
-            select(CompoundProjectRef.ref_id)
-            .where(
-                CompoundProjectRef.project_id == project_id,
-                CompoundProjectRef.compound_id == resource_id,
-                CompoundProjectRef.deleted_at.is_(None),
-            )
-            .limit(1)
-        )
-        if ref_id is not None:
-            return True
-        candidate_id = await db.scalar(
-            select(Candidate.id)
-            .where(
-                Candidate.project_id == project_id,
-                Candidate.compound_id == resource_id,
-            )
-            .limit(1)
-        )
-        return candidate_id is not None
+    """资源必须存在且以**可对外暴露**的方式归属源项目。
 
-    model = _RESOURCE_MODELS.get(resource_type)
-    if model is None:
+    ``COMPOUND`` 的归属由 ``compound_project_ref`` / ``candidates`` 表达。
+    口径（与 :func:`source_compound_exposure_condition` 一致）：
+
+    * 存在活动且非 ``PRIVATE`` 的项目引用 → 可授权；
+    * 只要存在引用行（即使已软删除或已改成 ``PRIVATE``），候选物分支不再兜底，
+      避免「先标记私有 / 删除引用、靠候选物继续对外授权」；
+    * 没有任何引用行时才回退到历史数据口径（仅 ``candidates`` 引用）。
+    """
+    if resource_type != RESOURCE_TYPE_COMPOUND:
         return False
-    found = await db.scalar(
-        select(model.id)
-        .where(model.id == resource_id, model.project_id == project_id)
+    compound = await db.get(Compound, resource_id)
+    if compound is None:
+        return False
+    ref_rows = list(
+        (
+            await db.execute(
+                select(CompoundProjectRef.visibility, CompoundProjectRef.deleted_at)
+                .where(
+                    CompoundProjectRef.project_id == project_id,
+                    CompoundProjectRef.compound_id == resource_id,
+                )
+            )
+        ).all()
+    )
+    if ref_rows:
+        return any(
+            deleted_at is None and visibility != VISIBILITY_PRIVATE
+            for visibility, deleted_at in ref_rows
+        )
+    candidate_id = await db.scalar(
+        select(Candidate.id)
+        .where(
+            Candidate.project_id == project_id,
+            Candidate.compound_id == resource_id,
+        )
         .limit(1)
     )
-    return found is not None
+    return candidate_id is not None
+
+
+def source_compound_exposure_condition(
+    *, source_project_id: Any, compound_id: Any
+) -> Any:
+    """源项目仍公开暴露某分子的 SQL 条件（供授权读取与可见性判断复用）。
+
+    与 :func:`_resource_exists_in_project` 同一口径：活动非 ``PRIVATE`` 引用，
+    或完全没有引用行的历史数据里存在候选物引用。引用被改成 ``PRIVATE`` / 软删除
+    后候选物不再兜底，跨项目暴露立即失效。
+    """
+    public_ref = exists(
+        select(CompoundProjectRef.ref_id).where(
+            CompoundProjectRef.project_id == source_project_id,
+            CompoundProjectRef.compound_id == compound_id,
+            CompoundProjectRef.deleted_at.is_(None),
+            CompoundProjectRef.visibility != VISIBILITY_PRIVATE,
+        )
+    )
+    any_ref = exists(
+        select(CompoundProjectRef.ref_id).where(
+            CompoundProjectRef.project_id == source_project_id,
+            CompoundProjectRef.compound_id == compound_id,
+        )
+    )
+    legacy_candidate = exists(
+        select(Candidate.id).where(
+            Candidate.project_id == source_project_id,
+            Candidate.compound_id == compound_id,
+        )
+    )
+    return or_(public_ref, and_(~any_ref, legacy_candidate))
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +322,7 @@ async def create_data_grant(
     """
     if data.target_project_id == project_id:
         raise ValidationException("不能向源项目自身授权")
-    _require_known_resource_type(data.resource_type)
+    _require_creatable_resource_type(data.resource_type)
 
     await require_project_role(
         db,
@@ -445,23 +478,33 @@ async def has_active_grant(
     resource_id: str,
     required_permissions: Collection[str] = (PERMISSION_TYPE_READ,),
 ) -> bool:
-    """目标项目对某资源是否存在有效授权（未撤销、未过期、权限匹配）。"""
+    """目标项目对某资源是否存在有效授权（未撤销、未过期、权限匹配）。
+
+    ``COMPOUND`` 额外要求源项目仍在公开暴露该分子：源引用被改成 ``PRIVATE``
+    或软删除后，已发出的授权立即失效，不需要等后台任务或人工撤销。
+    """
     permissions = tuple(required_permissions) or (PERMISSION_TYPE_READ,)
     now = utcnow()
-    grant_id = await db.scalar(
-        select(ProjectDataGrant.grant_id)
-        .where(
-            ProjectDataGrant.target_project_id == target_project_id,
-            ProjectDataGrant.resource_type == resource_type,
-            ProjectDataGrant.resource_id == resource_id,
-            ProjectDataGrant.status == GRANT_STATUS_ACTIVE,
-            ProjectDataGrant.permission_type.in_(permissions),
-            or_(
-                ProjectDataGrant.expires_at.is_(None),
-                ProjectDataGrant.expires_at > now,
-            ),
+    conditions: list[Any] = [
+        ProjectDataGrant.target_project_id == target_project_id,
+        ProjectDataGrant.resource_type == resource_type,
+        ProjectDataGrant.resource_id == resource_id,
+        ProjectDataGrant.status == GRANT_STATUS_ACTIVE,
+        ProjectDataGrant.permission_type.in_(permissions),
+        or_(
+            ProjectDataGrant.expires_at.is_(None),
+            ProjectDataGrant.expires_at > now,
+        ),
+    ]
+    if resource_type == RESOURCE_TYPE_COMPOUND:
+        conditions.append(
+            source_compound_exposure_condition(
+                source_project_id=ProjectDataGrant.source_project_id,
+                compound_id=ProjectDataGrant.resource_id,
+            )
         )
-        .limit(1)
+    grant_id = await db.scalar(
+        select(ProjectDataGrant.grant_id).where(*conditions).limit(1)
     )
     return grant_id is not None
 
@@ -479,6 +522,47 @@ def _private_ref_condition(user: Any) -> Any | None:
         CompoundProjectRef.visibility != VISIBILITY_PRIVATE,
         CompoundProjectRef.owner_user_id == _user_id(user),
     )
+
+
+def _require_ref_not_foreign_private(
+    record: CompoundProjectRef, *, user: User
+) -> None:
+    """别人的 ``PRIVATE`` 引用对外一律按不存在处理。
+
+    项目 owner 虽然有写权限，也不能通过更新 / 删除的返回体读到别人登记的
+    私有标签与备注，所以这里比 :func:`_require_ref_write_access` 更严格：
+    先按「不存在」回 404，再谈权限。
+    """
+    if is_admin(user):
+        return
+    if record.visibility == VISIBILITY_PRIVATE and str(
+        record.owner_user_id
+    ) != _user_id(user):
+        raise NotFoundException("化合物项目引用不存在")
+
+
+def _reset_ref_for_revival(
+    record: CompoundProjectRef,
+    *,
+    owner_user_id: str,
+    source_type: str | None,
+    source_id: str | None,
+    created_by: str | None,
+) -> None:
+    """复活软删除引用时彻底重置上一轮登记的私有元数据。
+
+    引用行可能由另一位用户以 ``PRIVATE`` 登记并写过标签 / 备注；复活时若保留
+    这些字段，等于把上一轮的私有信息转交给本次登记人。``source_*`` 同样重置
+    为本次登记的值（没给就是 ``None``），不继承旧来源。
+    """
+    record.deleted_at = None
+    record.owner_user_id = owner_user_id
+    record.visibility = VISIBILITY_PROJECT
+    record.tags = None
+    record.note = None
+    record.source_type = source_type
+    record.source_id = source_id
+    record.created_by = created_by or owner_user_id
 
 
 async def upsert_compound_project_ref(
@@ -513,13 +597,13 @@ async def upsert_compound_project_ref(
     if existing is not None:
         if existing.deleted_at is None:
             return existing, False
-        existing.deleted_at = None
-        existing.owner_user_id = normalized_owner
-        if source_type is not None:
-            existing.source_type = source_type
-        if source_id is not None:
-            existing.source_id = source_id
-        existing.created_by = created_by or normalized_owner
+        _reset_ref_for_revival(
+            existing,
+            owner_user_id=normalized_owner,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+        )
         await db.flush()
         return existing, True
 
@@ -554,8 +638,13 @@ async def upsert_compound_project_ref(
         if existing is None:
             raise ConflictException("化合物项目引用并发写入冲突，请重试") from exc
         if existing.deleted_at is not None:
-            existing.deleted_at = None
-            existing.owner_user_id = normalized_owner
+            _reset_ref_for_revival(
+                existing,
+                owner_user_id=normalized_owner,
+                source_type=source_type,
+                source_id=source_id,
+                created_by=created_by,
+            )
             await db.flush()
             return existing, True
         return existing, False
@@ -650,6 +739,7 @@ async def update_compound_ref(
     async with db.begin_nested():
         await _lock_projects(db, {project_id})
         record = await load_compound_ref(db, project_id=project_id, ref_id=ref_id)
+        _require_ref_not_foreign_private(record, user=user)
         _require_ref_write_access(record, user=user, membership=membership)
         updates = data.model_dump(exclude_unset=True)
         for field, value in updates.items():
@@ -671,6 +761,7 @@ async def soft_delete_compound_ref(
     async with db.begin_nested():
         await _lock_projects(db, {project_id})
         record = await load_compound_ref(db, project_id=project_id, ref_id=ref_id)
+        _require_ref_not_foreign_private(record, user=user)
         _require_ref_write_access(record, user=user, membership=membership)
         record.deleted_at = utcnow()
         await db.flush()
@@ -694,12 +785,28 @@ async def project_compound_visibility_conditions(
     )
     now = utcnow()
 
+    candidate_conditions: list[Any] = [
+        Candidate.project_id == project_id,
+        Candidate.compound_id == Compound.id,
+    ]
+    if not is_admin(user):
+        # 候选物引用不能绕过别人登记的 PRIVATE 引用：引用改成私有后，本地
+        # 项目列表对其他人（含项目 owner）立即隐藏，直到引用所有者改回。
+        foreign_private_ref = exists(
+            select(CompoundProjectRef.ref_id)
+            .where(
+                CompoundProjectRef.project_id == project_id,
+                CompoundProjectRef.compound_id == Compound.id,
+                CompoundProjectRef.deleted_at.is_(None),
+                CompoundProjectRef.visibility == VISIBILITY_PRIVATE,
+                CompoundProjectRef.owner_user_id != _user_id(user),
+            )
+            .correlate(Compound)
+        )
+        candidate_conditions.append(~foreign_private_ref)
     candidate_exists = exists(
         select(Candidate.id)
-        .where(
-            Candidate.project_id == project_id,
-            Candidate.compound_id == Compound.id,
-        )
+        .where(*candidate_conditions)
         .correlate(Compound)
     )
     ref_conditions = [
@@ -727,6 +834,10 @@ async def project_compound_visibility_conditions(
                 ProjectDataGrant.expires_at.is_(None),
                 ProjectDataGrant.expires_at > now,
             ),
+            source_compound_exposure_condition(
+                source_project_id=ProjectDataGrant.source_project_id,
+                compound_id=Compound.id,
+            ),
         )
         .correlate(Compound)
     )
@@ -742,6 +853,7 @@ __all__ = [
     "list_data_grants",
     "revoke_data_grant",
     "has_active_grant",
+    "source_compound_exposure_condition",
     "upsert_compound_project_ref",
     "list_compound_refs",
     "load_compound_ref",

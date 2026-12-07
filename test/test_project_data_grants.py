@@ -693,6 +693,326 @@ async def test_compound_refs_created_by_candidate_and_import(
 
 
 # ---------------------------------------------------------------------------
+# PRIVATE refs, source exposure and unified compound read access
+# ---------------------------------------------------------------------------
+
+
+async def _load_ref(
+    db_session: AsyncSession, project_id: str, compound_id: str
+) -> CompoundProjectRef | None:
+    return await db_session.scalar(
+        select(CompoundProjectRef).where(
+            CompoundProjectRef.project_id == project_id,
+            CompoundProjectRef.compound_id == compound_id,
+        )
+    )
+
+
+async def _add_member(
+    db_session: AsyncSession, project_id: str, user_id: str, role: str
+) -> None:
+    db_session.add(
+        ProjectMember(project_id=project_id, user_id=user_id, role=role)
+    )
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_grant_creation_and_read_follow_source_ref_exposure(
+    api_client, db_session, projects
+) -> None:
+    """源引用转 PRIVATE / 软删除后，新授权被拒、已发出的授权立即失效。"""
+    source, target = projects["source"], projects["target"]
+    compound_id = (await _create_compound(api_client, source.id)).json()["data"]["id"]
+    ref = await _load_ref(db_session, source.id, compound_id)
+    assert ref is not None
+
+    private = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PRIVATE"},
+        headers=_headers(OWNER),
+    )
+    assert private.status_code == 200
+    rejected = await _create_grant(
+        api_client, source.id, target_project_id=target.id, resource_id=compound_id
+    )
+    assert rejected.status_code == 422
+
+    # 改回项目可见后可正常授权。
+    restored = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PROJECT"},
+        headers=_headers(OWNER),
+    )
+    assert restored.status_code == 200
+    created = await _create_grant(
+        api_client, source.id, target_project_id=target.id, resource_id=compound_id
+    )
+    assert created.status_code == 200
+
+    # 已生效的授权随源引用转私有立即失效：可见性判断、目标列表、详情同步。
+    private_again = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PRIVATE"},
+        headers=_headers(OWNER),
+    )
+    assert private_again.status_code == 200
+    assert (
+        await grants_service.has_active_grant(
+            db_session,
+            target_project_id=target.id,
+            resource_type="COMPOUND",
+            resource_id=compound_id,
+        )
+    ) is False
+    target_compounds = await api_client.get(
+        f"/api/v1/projects/{target.id}/compounds", headers=_headers(OTHER)
+    )
+    assert target_compounds.json()["data"]["total"] == 0
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound_id}", headers=_headers(OTHER)
+        )
+    ).status_code == 404
+
+    # 源引用软删除：同样不能再创建授权。
+    restored_again = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PROJECT"},
+        headers=_headers(OWNER),
+    )
+    assert restored_again.status_code == 200
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        headers=_headers(OWNER),
+    )
+    assert deleted.status_code == 200
+    rejected_after_delete = await _create_grant(
+        api_client, source.id, target_project_id=target.id, resource_id=compound_id
+    )
+    assert rejected_after_delete.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_grant_rejects_non_compound_resource_type(
+    api_client, projects
+) -> None:
+    """当前阶段只开放 COMPOUND 授权，其他已知类型明确 422。"""
+    source, target = projects["source"], projects["target"]
+    compound_id = (await _create_compound(api_client, source.id)).json()["data"]["id"]
+    response = await _create_grant(
+        api_client,
+        source.id,
+        target_project_id=target.id,
+        resource_id=compound_id,
+        resource_type="TARGET",
+    )
+    assert response.status_code == 422
+    assert "COMPOUND" in response.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_cannot_bypass_foreign_private_ref(
+    api_client, db_session, projects
+) -> None:
+    """候选物引用不得绕过别人登记的 PRIVATE 引用（列表与详情同一口径）。"""
+    source = projects["source"]
+    candidate = await api_client.post(
+        f"/api/v1/projects/{source.id}/candidates",
+        json={"candidate_type": "SMALL_MOLECULE", "smiles": "CCN", "source": "MANUAL"},
+        headers=_headers(OWNER),
+    )
+    assert candidate.status_code == 200
+    compound_id = candidate.json()["data"]["compound_id"]
+    ref = await _load_ref(db_session, source.id, compound_id)
+    assert ref is not None
+
+    private = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PRIVATE"},
+        headers=_headers(OWNER),
+    )
+    assert private.status_code == 200
+
+    viewer_list = await api_client.get(
+        f"/api/v1/projects/{source.id}/compounds", headers=_headers(VIEWER)
+    )
+    assert viewer_list.json()["data"]["total"] == 0
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound_id}", headers=_headers(VIEWER)
+        )
+    ).status_code == 404
+
+    # 引用所有者本人与平台管理员不受影响。
+    owner_list = await api_client.get(
+        f"/api/v1/projects/{source.id}/compounds", headers=_headers(OWNER)
+    )
+    assert owner_list.json()["data"]["total"] == 1
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound_id}", headers=_headers(OWNER)
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound_id}", headers=_headers(ADMIN)
+        )
+    ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_ref_revival_resets_previous_private_metadata(
+    api_client, db_session, users, projects
+) -> None:
+    """复活软删除引用时不得把上一轮的私有标签 / 备注转交给新登记人。"""
+    source = projects["source"]
+    await _add_member(db_session, source.id, str(users[OTHER].id), "editor")
+
+    compound_id = (
+        await _create_compound(api_client, source.id, user=OTHER, smiles="CCCl")
+    ).json()["data"]["id"]
+    ref = await _load_ref(db_session, source.id, compound_id)
+    assert ref is not None
+    assert ref.owner_user_id == str(users[OTHER].id)
+
+    patched = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={
+            "visibility": "PRIVATE",
+            "tags": "secret",
+            "note": "上一任所有者的私有备注",
+        },
+        headers=_headers(OTHER),
+    )
+    assert patched.status_code == 200
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        headers=_headers(OTHER),
+    )
+    assert deleted.status_code == 200
+
+    recreated = await _create_compound(
+        api_client, source.id, user=OWNER, smiles="CCCl"
+    )
+    assert recreated.status_code == 200
+    revived = await _load_ref(db_session, source.id, compound_id)
+    assert revived is not None
+    assert revived.ref_id == ref.ref_id
+    assert revived.deleted_at is None
+    assert revived.owner_user_id == str(users[OWNER].id)
+    assert revived.visibility == "PROJECT"
+    assert revived.tags is None
+    assert revived.note is None
+
+
+@pytest.mark.asyncio
+async def test_project_owner_cannot_read_foreign_private_ref(
+    api_client, db_session, users, projects
+) -> None:
+    """项目 owner 也不能通过 PATCH / DELETE 的响应读到别人私有的标签与备注。"""
+    source = projects["source"]
+    await _add_member(db_session, source.id, str(users[OTHER].id), "editor")
+
+    compound_id = (
+        await _create_compound(api_client, source.id, user=OTHER, smiles="CCCl")
+    ).json()["data"]["id"]
+    ref = await _load_ref(db_session, source.id, compound_id)
+    assert ref is not None
+    patched = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PRIVATE", "tags": "secret", "note": "私有备注"},
+        headers=_headers(OTHER),
+    )
+    assert patched.status_code == 200
+
+    owner_patch = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"tags": "hijack"},
+        headers=_headers(OWNER),
+    )
+    assert owner_patch.status_code == 404
+    owner_delete = await api_client.delete(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        headers=_headers(OWNER),
+    )
+    assert owner_delete.status_code == 404
+
+    stored = await _load_ref(db_session, source.id, compound_id)
+    assert stored is not None
+    assert stored.deleted_at is None
+    assert stored.tags == "secret"
+    assert stored.note == "私有备注"
+    owner_refs = await api_client.get(
+        f"/api/v1/projects/{source.id}/compound-refs", headers=_headers(OWNER)
+    )
+    assert owner_refs.json()["data"]["total"] == 0
+
+    # 平台管理员仍可管理任意引用。
+    admin_patch = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"tags": "admin-reviewed"},
+        headers=_headers(ADMIN),
+    )
+    assert admin_patch.status_code == 200
+    assert admin_patch.json()["data"]["tags"] == "admin-reviewed"
+
+
+@pytest.mark.asyncio
+async def test_compound_detail_readable_via_ref_or_grant_only(
+    api_client, db_session, users, projects
+) -> None:
+    """详情 / 版本读取与可见性同口径：引用或授权命中即可读，撤销后 404。"""
+    source, target = projects["source"], projects["target"]
+    compound, created = await domain_compounds.upsert_compound(
+        db_session, smiles="CCN", name="ref-only", user=users[OWNER]
+    )
+    assert created is True
+    await grants_service.upsert_compound_project_ref(
+        db_session,
+        project_id=source.id,
+        compound_id=compound.id,
+        owner_user_id=str(users[OWNER].id),
+        source_type="MANUAL",
+    )
+    await db_session.commit()
+
+    # 没有任何 candidates 行，仅靠项目空间引用即可读。
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound.id}", headers=_headers(VIEWER)
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound.id}/versions", headers=_headers(VIEWER)
+        )
+    ).status_code == 200
+
+    # 目标项目成员仅靠跨项目授权即可读；撤销后立即 404。
+    created_grant = await _create_grant(
+        api_client, source.id, target_project_id=target.id, resource_id=compound.id
+    )
+    assert created_grant.status_code == 200
+    grant_id = created_grant.json()["data"]["grant_id"]
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound.id}", headers=_headers(OTHER)
+        )
+    ).status_code == 200
+    revoked = await api_client.post(
+        f"/api/v1/projects/{source.id}/data-grants/{grant_id}:revoke",
+        headers=_headers(OWNER),
+    )
+    assert revoked.status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{compound.id}", headers=_headers(OTHER)
+        )
+    ).status_code == 404
+
+
+# ---------------------------------------------------------------------------
 # Project deletion cleanup
 # ---------------------------------------------------------------------------
 
@@ -761,6 +1081,7 @@ async def test_dm8_async_session_adapter_grant_round_trip(tmp_path: Path) -> Non
             Project.__table__,
             ProjectMember.__table__,
             Compound.__table__,
+            Candidate.__table__,
             CompoundProjectRef.__table__,
             ProjectDataGrant.__table__,
         ],
