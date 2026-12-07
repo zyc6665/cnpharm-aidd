@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -19,9 +20,15 @@ MetricGroup = Literal["AFFINITY", "ADMET", "PHYSICOCHEMICAL"]
 Verdict = Literal["GOOD", "MODERATE", "POOR", "UNKNOWN"]
 SortDirection = Literal["asc", "desc"]
 
-# ``metric_value`` 落库为 ``Numeric(18, 6)``，整数部分最多 12 位，
-# 因此绝对值必须严格小于 1e12；NaN / Inf 一律拒绝（JSON 也不该出现）。
+# ``metric_value`` 落库为 ``Numeric(18, 6)``，整数部分最多 12 位。
+# 边界校验用 ``Decimal``：先转 ``float`` 会在 ``999999999999.999999`` 处
+# 舍入成 ``1e12``，把合法值误判为越界。
+METRIC_VALUE_MAX = Decimal("999999999999.999999")
+# 兼容既有引用；真正的范围校验以 ``METRIC_VALUE_MAX`` 为准。
 METRIC_VALUE_BOUND = 1e12
+
+#: ``metric_code`` 列宽；在 ``.strip().upper()`` 之后检查（大写可能变长）。
+METRIC_CODE_MAX_LENGTH = 64
 
 
 def _blank_to_none(value):
@@ -43,12 +50,7 @@ class PredictionMetricCreate(BaseModel):
     metric_group: MetricGroup
     metric_code: str = Field(min_length=1, max_length=64)
     metric_name: str | None = Field(default=None, max_length=128)
-    metric_value: float | None = Field(
-        default=None,
-        allow_inf_nan=False,
-        gt=-METRIC_VALUE_BOUND,
-        lt=METRIC_VALUE_BOUND,
-    )
+    metric_value: Decimal | None = None
     value_text: str | None = Field(default=None, max_length=500)
     unit: str | None = Field(default=None, max_length=32)
     verdict: Verdict | None = None
@@ -64,12 +66,35 @@ class PredictionMetricCreate(BaseModel):
     @field_validator("metric_code", mode="before")
     @classmethod
     def normalize_metric_code(cls, value):
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                raise ValueError("metric_code must not be blank")
-            return stripped
-        return value
+        if not isinstance(value, str):
+            raise ValueError("metric_code must be a string")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("metric_code must not be blank")
+        normalized = stripped.upper()
+        if len(normalized) > METRIC_CODE_MAX_LENGTH:
+            raise ValueError(
+                f"metric_code must be at most {METRIC_CODE_MAX_LENGTH} characters"
+            )
+        return normalized
+
+    @field_validator("metric_value", mode="before")
+    @classmethod
+    def normalize_metric_value(cls, value):
+        """按 ``DECIMAL(18, 6)`` 精度校验，全程使用 ``Decimal``。"""
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("metric_value must be a number")
+        try:
+            parsed = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("metric_value must be a number") from None
+        if not parsed.is_finite():
+            raise ValueError("metric_value must be finite")
+        if abs(parsed) > METRIC_VALUE_MAX:
+            raise ValueError(f"metric_value must be within ±{METRIC_VALUE_MAX}")
+        return parsed
 
     @field_validator("model_id", mode="before")
     @classmethod

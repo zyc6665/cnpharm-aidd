@@ -573,6 +573,25 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
         sa_delete(WorkflowDefinition).where(WorkflowDefinition.project_id == project_id)
     )
     await db.execute(sa_delete(ResearchBoard).where(ResearchBoard.project_id == project_id))
+    # 导入批次 / 活性数据（PR-2E / DATA-02-3 / DATA-03-4）必须先于文件清理：
+    # ``import_batch.file_id`` 外键指向 ``files``，``activity_record.dataset_id``
+    # 与 ``import_batch.dataset_id`` 指向 ``datasets``。三张表都没有 ON DELETE
+    # CASCADE（SQLite 默认还不强制外键），若先删文件 / 数据集，PG 上会直接
+    # ForeignKeyViolation 让整个删除事务回滚。按「错误 → 活性 → 批次」显式清理。
+    project_batch_ids = select(ImportBatch.import_batch_id).where(
+        ImportBatch.project_id == project_id
+    )
+    await db.execute(
+        sa_delete(ImportError).where(
+            ImportError.import_batch_id.in_(project_batch_ids)
+        )
+    )
+    await db.execute(
+        sa_delete(ActivityRecord).where(ActivityRecord.project_id == project_id)
+    )
+    await db.execute(
+        sa_delete(ImportBatch).where(ImportBatch.project_id == project_id)
+    )
     # 项目内的普通文件（USER_INPUT / system / SYSTEM / UPLOAD 等）不在 artifact_gc
     # 的回收范围内（它只回收 source_type='tool_output'），只把 project_id 置 NULL
     # 会让对象永久泄漏、files 行永久孤儿。因此先删存储对象再删行；删除是幂等的，
@@ -631,24 +650,6 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
     # 之后又插回新行。
     await db.execute(
         sa_delete(PredictionResult).where(PredictionResult.project_id == project_id)
-    )
-    # 导入批次 / 活性数据（PR-2E / DATA-02-3 / DATA-03-4）：activity_record 与
-    # import_error 都指向 import_batch，import_batch 又指向 projects。三张表都
-    # 没有 ON DELETE CASCADE（SQLite 默认还不强制外键），必须按「错误 → 活性 →
-    # 批次」的顺序显式清理，否则外键会阻断项目删除或留下孤儿行。
-    project_batch_ids = select(ImportBatch.import_batch_id).where(
-        ImportBatch.project_id == project_id
-    )
-    await db.execute(
-        sa_delete(ImportError).where(
-            ImportError.import_batch_id.in_(project_batch_ids)
-        )
-    )
-    await db.execute(
-        sa_delete(ActivityRecord).where(ActivityRecord.project_id == project_id)
-    )
-    await db.execute(
-        sa_delete(ImportBatch).where(ImportBatch.project_id == project_id)
     )
     await delete_project_compound_rows(db, project_id=project_id)
     await delete_project_domain_rows(db, project_id=project_id)

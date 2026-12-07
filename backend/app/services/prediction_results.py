@@ -165,7 +165,7 @@ async def record_prediction_results(
                     candidate_id=data.candidate_id,
                     target_id=data.target_id,
                     metric_group=metric.metric_group.upper(),
-                    metric_code=metric.metric_code.strip().upper(),
+                    metric_code=metric.metric_code,
                     metric_name=metric.metric_name,
                     metric_value=metric.metric_value,
                     value_text=metric.value_text,

@@ -17,6 +17,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import Header, HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
@@ -867,6 +869,287 @@ async def test_delete_dataset_nullifies_activity_and_batch(
     await db_session.refresh(records[0])
     assert records[0].dataset_id is None
     assert await db_session.get(Dataset, dataset.id) is None
+
+
+# ---------------------------------------------------------------------------
+# 导入边界：file_id 归属、数值精度、多余单元格、非字符串枚举
+# ---------------------------------------------------------------------------
+
+
+def _file(*, project_id: str | None, owner_id: str, filename: str) -> File:
+    return File(
+        project_id=project_id,
+        owner_id=owner_id,
+        filename=filename,
+        content_type="text/csv",
+        size_bytes=1,
+        sha256="a" * 64,
+        storage_backend="local",
+        storage_path=f"does-not-exist/{filename}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_import_file_must_exist_and_belong_to_project(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    other_project: Project,
+    users: dict[str, User],
+) -> None:
+    foreign_file = _file(
+        project_id=other_project.id, owner_id=users[OWNER].id, filename="foreign.csv"
+    )
+    project_file = _file(
+        project_id=project.id, owner_id=users[OWNER].id, filename="batch.csv"
+    )
+    db_session.add_all([foreign_file, project_file])
+    await db_session.commit()
+    await db_session.refresh(foreign_file)
+    await db_session.refresh(project_file)
+
+    foreign = await _import(
+        api_client, project.id, rows=[_row()], file_id=foreign_file.id
+    )
+    assert foreign.status_code == 404, foreign.text
+
+    missing = await _import(api_client, project.id, rows=[_row()], file_id="file_nope")
+    assert missing.status_code == 404, missing.text
+    assert await _count(db_session, ImportBatch) == 0
+
+    ok = await _import(api_client, project.id, rows=[_row()], file_id=project_file.id)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["data"]["batch"]["file_id"] == project_file.id
+
+
+@pytest.mark.asyncio
+async def test_metric_value_decimal_bounds(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+) -> None:
+    response = await _import(
+        api_client,
+        project.id,
+        rows=[
+            _row(metric_value="999999999999.999999"),
+            _row(metric_value="1000000000000"),
+            _row(metric_value="-1000000000000.000001"),
+            _row(metric_value="NaN"),
+            _row(metric_value="Infinity"),
+            _row(metric_value="not-a-number"),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["batch"]["status"] == "PARTIAL_SUCCESS"
+    assert data["batch"]["success_rows"] == 1
+    assert data["batch"]["failed_rows"] == 5
+    assert [error["row_no"] for error in data["errors"]] == [2, 3, 4, 5, 6]
+    assert {error["error_code"] for error in data["errors"]} == {"INVALID_FIELD"}
+
+
+@pytest.mark.asyncio
+async def test_non_string_enum_values_are_row_errors(
+    api_client: httpx.AsyncClient,
+    project: Project,
+) -> None:
+    response = await _import(
+        api_client,
+        project.id,
+        rows=[
+            _row(result_status=5),
+            _row(source_type=5),
+            _row(metric_code="ß" * 32),
+            _row(metric_value="1.5"),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["batch"]["status"] == "PARTIAL_SUCCESS"
+    assert data["batch"]["success_rows"] == 1
+    assert [error["row_no"] for error in data["errors"]] == [1, 2, 3]
+    assert {error["error_code"] for error in data["errors"]} == {"INVALID_FIELD"}
+
+    bad_batch = await _import(api_client, project.id, rows=[_row()], business_type=5)
+    assert bad_batch.status_code == 422, bad_batch.text
+    bad_source = await _import(api_client, project.id, rows=[_row()], source_type=5)
+    assert bad_source.status_code == 422, bad_source.text
+
+
+@pytest.mark.asyncio
+async def test_csv_extra_cells_become_row_errors(
+    api_client: httpx.AsyncClient,
+    project: Project,
+) -> None:
+    csv_text = (
+        "assay_name,metric_code,metric_value\n"
+        "EGFR inhibition,IC50,5.0,EXTRA\n"
+        "Cell viability,EC50,2.0\n"
+    )
+    response = await _import(api_client, project.id, csv_text=csv_text)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["batch"]["status"] == "PARTIAL_SUCCESS"
+    assert data["batch"]["success_rows"] == 1
+    assert data["batch"]["failed_rows"] == 1
+    error = data["errors"][0]
+    assert error["row_no"] == 2
+    assert error["error_code"] == "EXTRA_COLUMNS"
+    assert "多余单元格" in error["error_message"]
+
+
+def test_prediction_metric_schema_decimal_and_upper_length() -> None:
+    from app.schemas.prediction_results import (
+        METRIC_VALUE_MAX,
+        PredictionMetricCreate,
+    )
+
+    metric = PredictionMetricCreate(
+        metric_group="ADMET", metric_code="ic50", metric_value="999999999999.999999"
+    )
+    assert metric.metric_code == "IC50"
+    assert metric.metric_value == METRIC_VALUE_MAX
+
+    for value in ("1000000000000", "-1000000000000", "NaN", "Infinity", "oops"):
+        with pytest.raises(ValidationError):
+            PredictionMetricCreate(
+                metric_group="ADMET", metric_code="IC50", metric_value=value
+            )
+
+    # 64 个 ß 大写后变成 128 个字符，必须在 .upper() 之后拦截。
+    with pytest.raises(ValidationError):
+        PredictionMetricCreate(
+            metric_group="ADMET", metric_code="ß" * 64, metric_value=1.0
+        )
+
+    with pytest.raises(ValidationError):
+        PredictionMetricCreate(
+            metric_group="ADMET", metric_code=123, metric_value=1.0
+        )
+
+
+# ---------------------------------------------------------------------------
+# 删除：文件引用、PRIVATE 守卫、错误快照脱敏
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_project_with_import_batch_file_reference(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    users: dict[str, User],
+) -> None:
+    batch_file = _file(
+        project_id=project.id, owner_id=users[OWNER].id, filename="project-batch.csv"
+    )
+    db_session.add(batch_file)
+    await db_session.commit()
+    await db_session.refresh(batch_file)
+
+    imported = await _import(
+        api_client, project.id, rows=[_row()], file_id=batch_file.id
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["data"]["batch"]["file_id"] == batch_file.id
+    assert await _count(db_session, ImportBatch) == 1
+
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{project.id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    assert await _count(db_session, ImportBatch) == 0
+    assert await _count(db_session, ActivityRecord) == 0
+    assert await _count(db_session, ImportError) == 0
+    assert await db_session.get(File, batch_file.id) is None
+
+
+@pytest.mark.asyncio
+async def test_activity_delete_respects_private_visibility(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    project: Project,
+    references: dict,
+    users: dict[str, User],
+) -> None:
+    hidden_by_compound = ActivityRecord(
+        project_id=project.id,
+        compound_id=references["private_compound"].id,
+        assay_name="private compound assay",
+        metric_code="KI",
+        metric_value=1.0,
+        source_type="IMPORT",
+        created_by=users[OTHER].id,
+        created_at=utcnow(),
+    )
+    hidden_by_candidate = ActivityRecord(
+        project_id=project.id,
+        candidate_id=references["private_candidate"].id,
+        assay_name="private candidate assay",
+        metric_code="KI",
+        metric_value=2.0,
+        source_type="IMPORT",
+        created_by=users[OTHER].id,
+        created_at=utcnow(),
+    )
+    db_session.add_all([hidden_by_compound, hidden_by_candidate])
+    await db_session.commit()
+    await db_session.refresh(hidden_by_compound)
+    await db_session.refresh(hidden_by_candidate)
+
+    # 项目 owner 有写权限，但别的成员 PRIVATE 引用遮住的活性行必须像不存在。
+    for activity_id in (hidden_by_compound.activity_id, hidden_by_candidate.activity_id):
+        response = await api_client.delete(
+            f"/api/v1/projects/{project.id}/activities/{activity_id}",
+            headers=_headers(OWNER),
+        )
+        assert response.status_code == 404, response.text
+
+    await db_session.refresh(hidden_by_compound)
+    await db_session.refresh(hidden_by_candidate)
+    assert hidden_by_compound.deleted_at is None
+    assert hidden_by_candidate.deleted_at is None
+
+    # 管理员不受 PRIVATE 引用遮挡，可以删除。
+    for activity_id in (hidden_by_compound.activity_id, hidden_by_candidate.activity_id):
+        response = await api_client.delete(
+            f"/api/v1/projects/{project.id}/activities/{activity_id}",
+            headers=_headers(ADMIN),
+        )
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_import_error_raw_data_redacted(
+    api_client: httpx.AsyncClient,
+    project: Project,
+) -> None:
+    imported = await _import(
+        api_client,
+        project.id,
+        rows=[_row(metric_value="bad-value"), _row(metric_value="1.0")],
+    )
+    assert imported.status_code == 200, imported.text
+    batch_id = imported.json()["data"]["batch"]["import_batch_id"]
+    errors_url = f"/api/v1/projects/{project.id}/import-batches/{batch_id}/errors"
+
+    viewer = await api_client.get(errors_url, headers=_headers(VIEWER))
+    assert viewer.status_code == 200, viewer.text
+    viewer_items = viewer.json()["data"]["items"]
+    assert len(viewer_items) == 1
+    assert viewer_items[0]["raw_data"] is None
+
+    # identity map 不能把上一位请求的脱敏值带给操作者本人。
+    owner = await api_client.get(errors_url, headers=_headers(OWNER))
+    assert owner.status_code == 200, owner.text
+    owner_items = owner.json()["data"]["items"]
+    assert owner_items[0]["raw_data"] is not None
+
+    admin = await api_client.get(errors_url, headers=_headers(ADMIN))
+    assert admin.status_code == 200, admin.text
+    assert admin.json()["data"]["items"][0]["raw_data"] is not None
 
 
 # ---------------------------------------------------------------------------

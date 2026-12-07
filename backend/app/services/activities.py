@@ -28,6 +28,7 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.common.exceptions import NotFoundException, ValidationException
 from app.common.time import isoformat_utc, utcnow
@@ -65,6 +66,11 @@ _ROW_FIELDS = frozenset(ActivityRowCreate.model_fields)
 
 #: 单条错误里保留的原始行快照长度上限（Text 列，防止一次请求撑爆存储）。
 _RAW_DATA_LIMIT = 10_000
+
+#: CSV 行里「表头之外的多余单元格」在内部字典中的占位键：``csv.DictReader``
+#: 把多出来的值放在 ``None`` 键下，这里显式收进来，由导入循环记成逐行错误，
+#: 而不是静默丢弃。
+_EXTRA_CELLS_KEY = "__extra_cells__"
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +211,12 @@ def _parse_csv_rows(csv_text: str) -> list[tuple[int, dict[str, Any]]]:
             if value is not None:
                 all_blank = False
             values[field_name] = value
+        # ``DictReader`` 用 ``None`` 作 restkey 收集表头之外的单元格；这类行
+        # 不能静默丢掉多余值（可能是错位列 / 未转义逗号），记成逐行错误。
+        extra_cells = raw.get(None)
+        if extra_cells:
+            values[_EXTRA_CELLS_KEY] = list(extra_cells)
+            all_blank = False
         if all_blank:
             continue
         rows.append((row_no, values))
@@ -361,11 +373,14 @@ async def _require_batch_options(
         if str(dataset_project_id) != str(project_id):
             raise ValidationException("数据集不属于当前项目")
     if data.file_id:
-        file_id = await db.scalar(
-            select(FileModel.id).where(FileModel.id == data.file_id)
+        # 文件必须存在且属于当前项目：否则一个项目可以拿别的项目的文件
+        # 登记导入批次，项目删除时还会因 ``import_batch.file_id`` 外键与
+        # 文件清理顺序冲突。对外统一 404，避免泄露其它项目的文件是否存在。
+        file_project_id = await db.scalar(
+            select(FileModel.project_id).where(FileModel.id == data.file_id)
         )
-        if file_id is None:
-            raise ValidationException("文件不存在")
+        if file_project_id is None or str(file_project_id) != str(project_id):
+            raise NotFoundException("文件不存在")
 
 
 def _build_batch_no(data: ActivityImportRequest, now) -> str:
@@ -437,6 +452,17 @@ async def import_activities(
 
         validated: list[tuple[int, dict[str, Any], ActivityRowCreate]] = []
         for row_no, raw in raw_rows:
+            if raw.get(_EXTRA_CELLS_KEY):
+                errors.append(
+                    _make_import_error(
+                        batch_id=batch.import_batch_id,
+                        row_no=row_no,
+                        raw=raw,
+                        code="EXTRA_COLUMNS",
+                        message="CSV 行包含表头之外的多余单元格，请检查列错位或未转义逗号",
+                    )
+                )
+                continue
             try:
                 parsed = ActivityRowCreate.model_validate(raw)
             except ValidationError as exc:
@@ -633,6 +659,23 @@ async def list_activities(
     return list(rows), int(total or 0)
 
 
+async def _activity_hidden_from_user(
+    db: AsyncSession, record: ActivityRecord, hidden: set[str]
+) -> bool:
+    """活性行是否被同项目里别人的 ``PRIVATE`` 引用遮住。
+
+    与列表守卫同一口径：直接挂着隐藏化合物，或候选物关联到隐藏化合物。
+    """
+    if record.compound_id and record.compound_id in hidden:
+        return True
+    if record.candidate_id:
+        candidate_compound = await db.scalar(
+            select(Candidate.compound_id).where(Candidate.id == record.candidate_id)
+        )
+        return bool(candidate_compound and candidate_compound in hidden)
+    return False
+
+
 async def soft_delete_activity(
     db: AsyncSession, *, project_id: str, activity_id: str, user: User
 ) -> ActivityRecord:
@@ -647,6 +690,13 @@ async def soft_delete_activity(
         )
     )
     if record is None:
+        raise NotFoundException("活性记录不存在")
+    # 删除也是「读」的一种：别人 PRIVATE 引用遮住的分子，其活性行必须表现
+    # 得像不存在（404），否则成员可以按 ID 猜删别人的私有数据。
+    hidden = await domain_compounds.hidden_compounds_for_user(
+        db, project_id=project_id, user=user
+    )
+    if hidden and await _activity_hidden_from_user(db, record, hidden):
         raise NotFoundException("活性记录不存在")
     record.deleted_at = utcnow()
     await db.commit()
@@ -710,6 +760,13 @@ async def load_import_batch(
     return batch
 
 
+def _can_view_raw_data(batch: ImportBatch, user: User) -> bool:
+    """逐行错误快照可能含私有分子 ID / 备注：仅批次操作者与平台管理员可见。"""
+    if getattr(user, "role", None) == "admin":
+        return True
+    return batch.operator_id is not None and str(batch.operator_id) == str(user.id)
+
+
 async def list_import_errors(
     db: AsyncSession,
     *,
@@ -719,7 +776,7 @@ async def list_import_errors(
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[ImportError], int]:
-    await load_import_batch(
+    batch = await load_import_batch(
         db,
         project_id=project_id,
         import_batch_id=import_batch_id,
@@ -734,9 +791,17 @@ async def list_import_errors(
             .order_by(ImportError.row_no.asc(), ImportError.import_error_id.asc())
             .offset((page - 1) * page_size)
             .limit(page_size)
+            # 每次请求都从库里重读快照，避免上一个请求的脱敏值留在 identity map。
+            .execution_options(populate_existing=True)
         )
     ).scalars().all()
-    return list(rows), int(total or 0)
+    items = list(rows)
+    if items and not _can_view_raw_data(batch, user):
+        for item in items:
+            # ``set_committed_value`` 只改会话内的已加载值，不标记脏、不会被
+            # commit 写回库——脱敏仅作用于本次响应。
+            set_committed_value(item, "raw_data", None)
+    return items, int(total or 0)
 
 
 async def count_import_errors(db: AsyncSession, *, import_batch_id: str) -> int:
