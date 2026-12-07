@@ -186,7 +186,7 @@ class ActivityRecord(Base):
     assay_type = Column(String(64), nullable=True)
     metric_code = Column(String(32), nullable=False)
     metric_name = Column(String(64), nullable=True)
-    metric_value = Column(Numeric(18, 6), nullable=False)
+    metric_value = Column(Numeric(18, 6, asdecimal=True), nullable=False)
     unit = Column(String(32), nullable=True)
     relation_type = Column(String(8), nullable=True)
     result_status = Column(String(16), nullable=True)

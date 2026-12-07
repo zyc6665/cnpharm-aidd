@@ -135,7 +135,7 @@ class PredictionResult(Base):
     metric_group = Column(String(32), nullable=False)
     metric_code = Column(String(64), nullable=False)
     metric_name = Column(String(128), nullable=True)
-    metric_value = Column(Numeric(18, 6), nullable=True)
+    metric_value = Column(Numeric(18, 6, asdecimal=True), nullable=True)
     value_text = Column(String(500), nullable=True)
     unit = Column(String(32), nullable=True)
     verdict = Column(String(16), nullable=True)

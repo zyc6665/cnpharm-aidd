@@ -143,11 +143,17 @@ class PredictionResultBatchCreate(BaseModel):
 
 
 class MetricRangeFilter(BaseModel):
-    """单个指标的数值区间 / 结论过滤。"""
+    """单个指标的数值区间 / 结论过滤。
+
+    ``min`` / ``max`` 用 ``Decimal`` 而不是 ``float``：``Numeric(18, 6)`` 的
+    上限附近（如 ``999999999999.999998`` 与 ``...999999``）在 float64 下是
+    同一个数，会把不同阈值当成相等。Pydantic 对 Decimal 字段仍接受 JSON
+    number 与数字字符串。
+    """
 
     metric_code: str = Field(min_length=1, max_length=64)
-    min: float | None = Field(default=None, allow_inf_nan=False)
-    max: float | None = Field(default=None, allow_inf_nan=False)
+    min: Decimal | None = Field(default=None, allow_inf_nan=False)
+    max: Decimal | None = Field(default=None, allow_inf_nan=False)
     verdicts: list[Verdict] | None = Field(default=None, max_length=4)
 
     model_config = ConfigDict(extra="forbid")
@@ -181,8 +187,8 @@ class PredictionScreenRequest(BaseModel):
 
     task_id: str | None = Field(default=None, max_length=40)
     metric_group: MetricGroup | None = None
-    bbb_min: float | None = Field(default=None, allow_inf_nan=False)
-    bbb_max: float | None = Field(default=None, allow_inf_nan=False)
+    bbb_min: Decimal | None = Field(default=None, allow_inf_nan=False)
+    bbb_max: Decimal | None = Field(default=None, allow_inf_nan=False)
     bbb_verdicts: list[Verdict] | None = Field(default=None, max_length=4)
     metric_filters: list[MetricRangeFilter] = Field(
         default_factory=list, max_length=32

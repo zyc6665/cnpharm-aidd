@@ -86,6 +86,10 @@ def _as_number(value: Any) -> float | str | None:
     ``Numeric(18, 6)`` 的合法范围，也会让前端看到错值。只有在 ``float`` 可以
     无损表达该十进制值时才返回 ``float``（保持既有接口的数字类型），否则退回
     精确的十进制字符串。
+
+    注意：SQLite 的 ``Numeric`` 列实际落在 ``REAL`` 上，受 53 位硬件浮点限制，
+    只有 PG / DM8 的 ``NUMERIC(18,6)`` 才能完整保留 18 位十进制精度；本函数
+    对已经读出的 ``Decimal`` 做精确比较与格式化，不额外引入 float 中转。
     """
     if value is None:
         return None

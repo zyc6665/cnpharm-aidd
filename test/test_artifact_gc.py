@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.common.time import utcnow
 from app.database.base import Base
+from app.models.activities import ImportBatch
 from app.models.artifacts import Artifact, ArtifactVersion, ArtifactVersionFile
 from app.models.files import File
 from app.models.projects import Organization, Project
@@ -217,6 +218,54 @@ async def test_collect_keeps_tool_output_referenced_by_task(
         gc_db.add(TaskInput(task_id=task_id, params={}, file_ids=[output.id]))
     else:
         gc_db.add(TaskOutput(task_id=task_id, file_ids=[output.id]))
+    await gc_db.commit()
+
+    deleted: list[str] = []
+
+    async def fake_delete(record, storage_backend=None):
+        deleted.append(record.storage_path)
+
+    monkeypatch.setattr(artifact_gc, "delete_stored_content", fake_delete)
+
+    removed = await artifact_gc.collect_orphan_files(gc_db, retention_days=30)
+
+    assert removed == 0
+    assert deleted == []
+    assert await gc_db.scalar(select(File).where(File.id == output.id)) is not None
+
+
+@pytest.mark.asyncio
+async def test_collect_keeps_tool_output_referenced_by_import_batch(
+    gc_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """回归：``ImportBatch.file_id`` 引用的 tool_output 不能被 GC 回收。
+
+    外键只能拦住删行，而 GC 是先删对象字节再删行；一旦漏检，批次追溯链会
+    指向一个已被清空的文件。必须在删对象之前按 ``ImportBatch.file_id`` 跳过。
+    """
+    from app.services import artifact_gc
+
+    user, project = await _seed_project(gc_db)
+    old = utcnow() - timedelta(days=40)
+    output = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="import-batch-referenced.bin",
+        created_at=old,
+        source_type="tool_output",
+    )
+    gc_db.add(output)
+    await gc_db.flush()
+    gc_db.add(
+        ImportBatch(
+            project_id=project.id,
+            file_id=output.id,
+            batch_no="gc-batch-1",
+            business_type="ACTIVITY",
+            status="SUCCEEDED",
+        )
+    )
     await gc_db.commit()
 
     deleted: list[str] = []

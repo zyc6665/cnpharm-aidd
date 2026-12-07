@@ -62,6 +62,10 @@ def _as_number(value: Any) -> float | str | None:
     ``Numeric(18, 6)`` 的合法范围，也会让前端看到错值。只有在 ``float`` 可以
     无损表达该十进制值时才返回 ``float``（保持既有接口的数字类型），否则退回
     精确的十进制字符串。
+
+    注意：SQLite 的 ``Numeric`` 列实际落在 ``REAL`` 上，受 53 位硬件浮点限制，
+    只有 PG / DM8 的 ``NUMERIC(18,6)`` 才能完整保留 18 位十进制精度；本函数
+    对已经读出的 ``Decimal`` 做精确比较与格式化，不额外引入 float 中转。
     """
     if value is None:
         return None
@@ -73,6 +77,15 @@ def _as_number(value: Any) -> float | str | None:
     if Decimal(str(as_float)) == exact:
         return as_float
     return format(exact, "f")
+
+
+def _as_decimal(value: Any) -> Decimal | None:
+    """把 ORM/内存中的数值统一成 ``Decimal``，绝不经 ``float`` 中转。"""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
 
 
 def serialize_prediction_result(record: PredictionResult) -> dict[str, Any]:
@@ -285,8 +298,8 @@ async def list_prediction_results(
 def _metric_passes(
     metric: PredictionResult | None,
     *,
-    minimum: float | None,
-    maximum: float | None,
+    minimum: Decimal | None,
+    maximum: Decimal | None,
     verdicts: set[str],
 ) -> bool:
     if metric is None:
@@ -294,14 +307,36 @@ def _metric_passes(
     if verdicts and (metric.verdict or "").upper() not in verdicts:
         return False
     if minimum is not None or maximum is not None:
-        if metric.metric_value is None:
+        value = _as_decimal(metric.metric_value)
+        lower = _as_decimal(minimum)
+        upper = _as_decimal(maximum)
+        if value is None or not value.is_finite():
             return False
-        value = float(metric.metric_value)
-        if minimum is not None and value < minimum:
+        if lower is not None and value < lower:
             return False
-        if maximum is not None and value > maximum:
+        if upper is not None and value > upper:
             return False
     return True
+
+
+def _metric_sort_value(
+    metric: PredictionResult | None, *, descending: bool
+) -> tuple[int, Decimal]:
+    """排序键：有值指标按精确 ``Decimal`` 比较，缺失指标排在最后。
+
+    不能用 ``float(metric.metric_value)``：``999999999999.999997`` /
+    ``999999999999.999998`` / ``999999999999.999999`` 都会舍入成同一个
+    ``1e12``，排序退化成按候选物 ID 的伪随机顺序。SQLite 的 ``REAL`` 存储
+    只有 53 位精度，但 PG / DM8 的 ``NUMERIC(18,6)`` 与内存 ``Decimal``
+    都保留完整精度，这里直接按 ``Decimal`` 比较。
+    """
+    if metric is None or metric.metric_value is None:
+        # 缺少排序指标一律排在最后，避免把 None 当 0 参与比较。
+        return (1, Decimal(0))
+    value = _as_decimal(metric.metric_value)
+    if value is None or not value.is_finite():
+        return (1, Decimal(0))
+    return (0, -value if descending else value)
 
 
 async def screen_prediction_results(
@@ -355,7 +390,7 @@ async def screen_prediction_results(
         db, project_id=project_id, user=user
     )
 
-    filters: list[tuple[str, float | None, float | None, set[str]]] = []
+    filters: list[tuple[str, Decimal | None, Decimal | None, set[str]]] = []
     for item in data.metric_filters:
         filters.append(
             (
@@ -406,17 +441,12 @@ async def screen_prediction_results(
 
     def _sort_key(item: tuple[str, dict[str, PredictionResult]]):
         _candidate_id, metrics = item
-        keys: list[tuple[int, float]] = []
-        for code, descending in sort_keys:
-            metric = metrics.get(code)
-            if metric is None or metric.metric_value is None:
-                # 缺少排序指标一律排在最后，避免把 None 当 0 参与比较。
-                keys.append((1, 0.0))
-            else:
-                value = float(metric.metric_value)
-                keys.append((0, -value if descending else value))
+        keys: list[tuple[int, Decimal]] = [
+            _metric_sort_value(metrics.get(code), descending=descending)
+            for code, descending in sort_keys
+        ]
         # 兜底键保证结果稳定（同分时按候选物 ID）。
-        keys.append((0, 0.0))
+        keys.append((0, Decimal(0)))
         return (tuple(keys), _candidate_id)
 
     matched.sort(key=_sort_key)

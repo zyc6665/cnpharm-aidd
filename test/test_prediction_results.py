@@ -1144,6 +1144,75 @@ def test_metric_value_serialization_keeps_boundary_precision() -> None:
     assert isinstance(data["metric_value"], float)
 
 
+def test_screen_schema_preserves_decimal_filter_bounds() -> None:
+    """筛查阈值用 ``Decimal`` 承接，不能先经过 float 丢掉末位差异。"""
+    from app.schemas.prediction_results import PredictionScreenRequest
+
+    request = PredictionScreenRequest(
+        bbb_min="999999999999.999997",
+        bbb_max="999999999999.999999",
+        metric_filters=[
+            {"metric_code": "LOGP", "min": "0.1", "max": "3.0"}
+        ],
+    )
+    assert request.bbb_min == Decimal("999999999999.999997")
+    assert request.bbb_max == Decimal("999999999999.999999")
+    assert request.metric_filters[0].min == Decimal("0.1")
+    assert request.metric_filters[0].max == Decimal("3.0")
+
+
+def test_screen_filters_and_sort_compare_decimals_exactly() -> None:
+    """``_metric_passes`` / ``_metric_sort_value`` 不得把 Decimal 转成 float。
+
+    ``999999999999.999997/8/9`` 在 float64 下全部变成 ``1e12``；若用 float
+    比较，边界过滤会放行本该拒绝的值，排序也会退化成按候选物 ID 的伪顺序。
+    """
+    from app.services.prediction_results import (
+        _metric_passes,
+        _metric_sort_value,
+    )
+
+    lower = SimpleNamespace(metric_value=Decimal("999999999999.999998"), verdict=None)
+    higher = SimpleNamespace(metric_value=Decimal("999999999999.999999"), verdict=None)
+
+    assert (
+        _metric_passes(
+            lower,
+            minimum=Decimal("999999999999.999999"),
+            maximum=None,
+            verdicts=set(),
+        )
+        is False
+    )
+    assert (
+        _metric_passes(
+            lower,
+            minimum=Decimal("999999999999.999997"),
+            maximum=None,
+            verdicts=set(),
+        )
+        is True
+    )
+    assert (
+        _metric_passes(
+            higher,
+            minimum=None,
+            maximum=Decimal("999999999999.999998"),
+            verdicts=set(),
+        )
+        is False
+    )
+
+    # 升序 lower < higher；降序取负后 lower > higher。
+    assert _metric_sort_value(lower, descending=False) < _metric_sort_value(
+        higher, descending=False
+    )
+    assert _metric_sort_value(lower, descending=True) > _metric_sort_value(
+        higher, descending=True
+    )
+    assert _metric_sort_value(None, descending=False) == (1, Decimal(0))
+
+
 @pytest.mark.asyncio
 async def test_batch_normalizes_blank_ids_and_rejects_duplicate_metrics(
     api_client: httpx.AsyncClient,

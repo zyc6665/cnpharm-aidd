@@ -6,8 +6,8 @@
 
 * **只回收同时满足三个条件的 File**：``source_type == "tool_output"``（用户上传/
   系统文件一律不动）、创建时间超过 ``ARTIFACT_GC_RETENTION_DAYS``，且没有任何
-  ``artifact_version_files.file_id`` 指向它。30 天保留期给「先删版本、之后再恢复」
-  留出窗口。
+  ``artifact_version_files.file_id``、任务输入/输出/快照或 ``import_batch.file_id``
+  指向它。30 天保留期给「先删版本、之后再恢复」留出窗口。
 * **逐条事务**：一条对象删不掉（对象存储超时、权限）只记录并继续，绝不让整批
   回滚。否则一条坏对象会让其余所有可回收对象永远清不掉。
 * **先删对象再删行**：顺序反过来会出现「行没了但对象还在」，之后再也无法从库里
@@ -31,6 +31,7 @@ from app.common.time import utcnow
 from app.config import settings
 from app.database.session import async_session_factory
 from app.files.file_records import delete_stored_content
+from app.models.activities import ImportBatch
 from app.models.artifacts import ArtifactVersionFile
 from app.models.files import File, FileSourceType
 from app.models.tasks import TaskInput, TaskOutput
@@ -45,12 +46,15 @@ DEFAULT_GC_BATCH_SIZE = 200
 
 
 async def _referenced_file_ids(db: AsyncSession, file_ids: list[str]) -> set[str]:
-    """返回这批 File 中「仍被任务输入/输出/输入快照引用」的 id 集合。
+    """返回这批 File 中「仍被任务输入/输出/输入快照/导入批次引用」的 id 集合。
 
     ``TaskInput.file_ids`` / ``TaskOutput.file_ids`` 是 JSON 数组，没有外键，
     数据库层拦不住 File 被删。用 ``CAST(json AS TEXT) LIKE '%"<id>"%'`` 而不是
     ``json_each``，SQLite 与 PostgreSQL 都能跑。``TaskInputSnapshot.file_id``
     是只追加的溯源列，也没有外键，必须单独做等值查询。
+    ``ImportBatch.file_id`` 虽有外键，但外键只在删行时报错——那时对象字节已经
+    先删掉了，元数据回滚也追不回文件。因此必须在删除前与
+    ``lifecycle_manager.collect_file_reference_sources`` 同口径纳入引用检查。
 
     这里刻意做成「整批一次查」而不是「每个文件两次查」：原实现每删一个文件都要
     发 2 条前导通配全表扫，一轮 200 个文件就是 400 次全表扫；改成每张表一次
@@ -81,6 +85,13 @@ async def _referenced_file_ids(db: AsyncSession, file_ids: list[str]) -> set[str
         )
     )
     referenced.update(str(file_id) for (file_id,) in snapshot_rows.all())
+
+    # 导入批次的原始上传文件是批次追溯链的根：文件行有外键，但删对象发生在
+    # 删行之前，等外键报错时字节已经没了；必须在 GC 前按同口径跳过。
+    batch_rows = await db.execute(
+        select(ImportBatch.file_id).where(ImportBatch.file_id.in_(wanted))
+    )
+    referenced.update(str(file_id) for (file_id,) in batch_rows.all())
     return referenced
 
 
