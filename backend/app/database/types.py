@@ -1,0 +1,175 @@
+# backend/app/database/types.py
+"""跨方言列类型（PostgreSQL / SQLite / 达梦 8）。
+
+项目默认运行在 PostgreSQL（asyncpg）与 SQLite（aiosqlite）；私有化交付环境还要
+支持达梦 8（DM8）。DM8 官方方言 ``sqlalchemy_dm`` 没有 PostgreSQL 的
+``JSONB`` / ``ARRAY`` / ``UUID`` 专有类型，因此模型层统一通过本模块的
+``TypeDecorator`` 收敛：
+
+* **PostgreSQL**：保持原有专有类型与 DDL（``JSONB`` / ``ARRAY`` / ``UUID``），
+  现有库结构和索引不发生漂移；
+* **DM8**：落到 ``Text``（DM8 下编译为 ``CLOB``），由 Python 侧完成 JSON
+  序列化/反序列化；
+* **SQLite**：JSON 落到通用 ``sa.JSON``，数组/UUID 落到 ``Text``/``String(36)``。
+
+除显式使用 ``Portable*`` 的列之外，历史模型里大量使用通用 ``sa.JSON``。DM8 方言
+并不认识通用 ``JSON`` 类型，因此本模块额外注册了 DM 方言的编译钩子，把
+``JSON``/``JSONB`` 统一编译成 ``CLOB``——这不影响 PostgreSQL/SQLite，也不改变
+任何模型声明。
+"""
+
+from __future__ import annotations
+
+import json
+import uuid as uuid_module
+from typing import Any, Optional
+
+from sqlalchemy import JSON, String, Text
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.types import TypeDecorator
+
+
+#: 达梦方言在不同版本里的 dialect name；驱动名兜底用于自定义 dialect 实例。
+_DM8_DIALECT_NAMES = frozenset({"dm", "dameng"})
+_DM8_DRIVER_NAMES = frozenset({"dmpython", "dm"})
+
+
+def _dialect_name(dialect: Any) -> str:
+    return (getattr(dialect, "name", "") or "").lower()
+
+
+def _is_dm8_dialect(dialect: Any) -> bool:
+    """判断 dialect 是否为达梦 8（按方言名，其次按驱动名）。"""
+    if _dialect_name(dialect) in _DM8_DIALECT_NAMES:
+        return True
+    driver = (getattr(dialect, "driver", "") or "").lower()
+    return driver in _DM8_DRIVER_NAMES
+
+
+def _json_dumps(value: Any) -> str:
+    """统一的 JSON 文本序列化；日期等非原生类型退化为字符串。"""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+class PortableJSON(TypeDecorator):
+    """跨方言 JSON 列。
+
+    PostgreSQL 编译为 ``JSONB``（保持 GIN 索引等 PG 能力），DM8 编译为
+    ``Text``（即 CLOB）并在 Python 侧 JSON 编解码，SQLite 使用通用 ``JSON``。
+    """
+
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if _dialect_name(dialect) == "postgresql":
+            return dialect.type_descriptor(postgresql.JSONB())
+        if _is_dm8_dialect(dialect):
+            return dialect.type_descriptor(Text())
+        return dialect.type_descriptor(JSON())
+
+    def process_bind_param(self, value: Any, dialect) -> Any:
+        if _is_dm8_dialect(dialect):
+            if value is None and not getattr(self.impl, "none_as_null", False):
+                # 与通用 JSON 默认行为保持一致：Python None 序列化为 JSON null
+                # 文本，而不是 SQL NULL（显式 none_as_null=True 时除外）。
+                return "null"
+            return _json_dumps(value)
+        return value
+
+    def process_result_value(self, value: Any, dialect) -> Any:
+        if _is_dm8_dialect(dialect) and value is not None:
+            if isinstance(value, (bytes, bytearray)):
+                value = value.decode("utf-8")
+            if isinstance(value, str):
+                return json.loads(value)
+        return value
+
+
+class PortableStringArray(TypeDecorator):
+    """跨方言字符串数组列。
+
+    PostgreSQL 保持 ``ARRAY(String)``；DM8 / SQLite 编译为 JSON 文本 ``Text``。
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if _dialect_name(dialect) == "postgresql":
+            return dialect.type_descriptor(postgresql.ARRAY(String()))
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value: Any, dialect) -> Any:
+        if _dialect_name(dialect) == "postgresql":
+            return value
+        if value is None:
+            return None
+        return _json_dumps(list(value))
+
+    def process_result_value(self, value: Any, dialect) -> Any:
+        if _dialect_name(dialect) == "postgresql":
+            return value
+        if value is None:
+            return None
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8")
+        if isinstance(value, str):
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else [parsed]
+        return value
+
+
+class PortableUUID(TypeDecorator):
+    """跨方言 UUID 列。
+
+    PostgreSQL 使用原生 ``UUID``；DM8 / SQLite 使用 ``String(36)``，并统一
+    以字符串形态进出，兼容现有以 ``String(36)`` 存储主键/外键的代码。
+    """
+
+    impl = String(36)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if _dialect_name(dialect) == "postgresql":
+            return dialect.type_descriptor(postgresql.UUID(as_uuid=False))
+        return dialect.type_descriptor(String(36))
+
+    def process_bind_param(self, value: Any, dialect) -> Optional[str]:
+        if value is None:
+            return None
+        return str(value)
+
+    def process_result_value(self, value: Any, dialect) -> Optional[str]:
+        if value is None:
+            return None
+        if isinstance(value, uuid_module.UUID):
+            return str(value)
+        return str(value)
+
+
+# ---------------------------------------------------------------------------
+# DM8 通用类型编译钩子
+# ---------------------------------------------------------------------------
+# 历史模型声明的是 ``sa.JSON``（PG 上为 ``json`` 而非 ``jsonb``）。如果不做处理，
+# DM8 方言会尝试编译 ``JSON`` 关键字，而达梦没有这个类型名。这里把 JSON/JSONB
+# 在 DM 方言下统一编译为 CLOB；Python 侧的序列化由 SQLAlchemy 通用 JSON 处理器
+# 完成，读写语义与 PG/SQLite 一致。
+@compiles(JSON, "dm")
+@compiles(JSON, "dameng")
+def _compile_json_as_clob_on_dm(element, compiler, **kwargs) -> str:  # noqa: ARG001
+    return "CLOB"
+
+
+@compiles(postgresql.JSONB, "dm")
+@compiles(postgresql.JSONB, "dameng")
+def _compile_jsonb_as_clob_on_dm(element, compiler, **kwargs) -> str:  # noqa: ARG001
+    return "CLOB"
+
+
+__all__ = [
+    "PortableJSON",
+    "PortableStringArray",
+    "PortableUUID",
+]

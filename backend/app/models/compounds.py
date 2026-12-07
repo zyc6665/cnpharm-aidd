@@ -34,10 +34,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB
-
 from app.common.time import utcnow
 from app.database.base import Base, TimestampMixin, UUIDMixin
+from app.database.types import PortableJSON
 
 #: docs/04 §4.2 通用枚举。
 CANDIDATE_TYPE_SMALL_MOLECULE = "SMALL_MOLECULE"
@@ -115,8 +114,9 @@ class Candidate(Base, UUIDMixin, TimestampMixin):
     #: PostgreSQL 侧必须是 ``jsonb``：``json`` 没有 GIN 的默认操作符类，
     #: ``CREATE INDEX ... USING gin (json_col)`` 会直接报
     #: 「data type json has no default operator class for access method "gin"」，
-    #: 整个迁移链在空库上跑不完。SQLite 侧仍是 JSON（``with_variant`` 只在 PG 生效）。
-    attrs = Column(JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict)
+    #: 整个迁移链在空库上跑不完。``PortableJSON`` 在 PG 上编译为 ``JSONB``，
+    #: DM8 上落 CLOB（Text），SQLite 上仍是 JSON。
+    attrs = Column(PortableJSON(), nullable=False, default=dict)
 
 
 class CandidateSet(Base, UUIDMixin, TimestampMixin):
