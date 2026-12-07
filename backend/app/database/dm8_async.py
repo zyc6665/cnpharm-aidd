@@ -55,6 +55,33 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+async def _await_shielded_completion(awaitable: Any) -> Any:
+    """等待 shield 的 future/task 完成，期间容忍任意次取消。
+
+    同步驱动调用一旦开始就无法中途停止。取消到达时只能记录，然后继续等待
+    底层调用结束；若等待期间又被取消，仍然保持等待，直到完成后统一抛出一次
+    ``asyncio.CancelledError``。否则第二次取消会把清理等待打断，让 rollback /
+    close 还在 owner 线程上跑时调用方就继续执行，事务可能遗留为 active。
+    """
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(awaitable)
+        except asyncio.CancelledError:
+            cancelled = True
+            if awaitable.done():
+                raise
+            continue
+        except BaseException:
+            # 清理调用自身失败时，仍以取消为最终结果，避免掩盖原始取消。
+            if cancelled:
+                raise asyncio.CancelledError from None
+            raise
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+
 class _Dm8Worker:
     """单个 DM8 会话/连接专用的单线程串行执行器（线程亲和 + 取消安全）。"""
 
@@ -80,16 +107,9 @@ class _Dm8Worker:
             future = loop.run_in_executor(
                 self._executor, functools.partial(fn, *args, **kwargs)
             )
-            try:
-                return await asyncio.shield(future)
-            except asyncio.CancelledError:
-                # 同步驱动调用一旦开始停不下来；必须等它结束，否则后续
-                # rollback/close 可能与仍在执行的 SQL 竞争同一连接。
-                try:
-                    await asyncio.shield(future)
-                except BaseException:  # noqa: BLE001 - 保留原始 CancelledError
-                    pass
-                raise
+            # 同步驱动调用一旦开始停不下来；必须等它结束，否则后续
+            # rollback/close 可能与仍在执行的 SQL 竞争同一连接。
+            return await _await_shielded_completion(future)
 
     async def run_cleanup(
         self, fn: Callable[..., _T], *args: Any, **kwargs: Any
@@ -97,14 +117,7 @@ class _Dm8Worker:
         """执行不能被打断的清理（rollback/close）；取消时也等清理完成。"""
         self._assert_open()
         task = asyncio.ensure_future(self._run_locked(fn, *args, **kwargs))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            try:
-                await asyncio.shield(task)
-            except BaseException:  # noqa: BLE001 - 保留原始 CancelledError
-                pass
-            raise
+        return await _await_shielded_completion(task)
 
     async def _run_locked(
         self, fn: Callable[..., _T], *args: Any, **kwargs: Any

@@ -42,6 +42,7 @@ from app.common.exceptions import (
 )
 from app.common.time import utcnow
 from app.config import settings
+from app.database.errors import is_unique_violation_error
 from app.files.part_staging import PartStaging, build_part_staging
 from app.files.storage_path import ensure_storage_dir, safe_storage_filename
 from app.files.writer import store_file_path
@@ -386,10 +387,11 @@ async def _persist_part_row(
                     )
                 )
                 await db.flush()
-        except IntegrityError:
-            # 插入撞复合主键时，目标行必然已存在；UPDATE 命中 0 行说明这次
-            # IntegrityError 与并发重复无关（NOT NULL / CHECK / 外键等），
-            # 必须把原始异常抛出去而不是静默吞掉。
+        except IntegrityError as exc:
+            # 先按驱动错误码/消息确认是唯一约束冲突；NOT NULL / CHECK / 外键等
+            # 无关约束必须立即上抛，不能靠 UPDATE 命中行数来猜。
+            if not is_unique_violation_error(exc):
+                raise
             result = await db.execute(
                 update(UploadPart)
                 .where(

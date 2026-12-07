@@ -65,6 +65,7 @@ from app.database.dm8_async import (  # noqa: E402
     Dm8AsyncSessionAdapter,
     Dm8BufferedResult,
 )
+from app.database.errors import is_unique_violation_error  # noqa: E402
 from app.database.json_paths import json_string_path  # noqa: E402
 from app.database.types import (  # noqa: E402
     PortableJSON,
@@ -357,6 +358,43 @@ def test_portable_json_none_as_null_semantics_across_dialects() -> None:
         PortableJSON(none_as_null=True).process_bind_param(JSON.NULL, dm_dialect)
         == "null"
     )
+
+
+def test_portable_json_cache_key_includes_none_as_null() -> None:
+    """``none_as_null`` 必须进入类型缓存键，不能让两种语义复用 bind processor。"""
+    default_json = PortableJSON(none_as_null=False)
+    none_as_null_json = PortableJSON(none_as_null=True)
+    assert default_json._static_cache_key != none_as_null_json._static_cache_key
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    metadata = MetaData()
+    table = Table(
+        "portable_json_cache_probe",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("as_json_null", PortableJSON(none_as_null=False)),
+        Column("as_sql_null", PortableJSON(none_as_null=True)),
+    )
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as connection:
+            # 同一条 INSERT 先编译 false 列再编译 true 列；若无缓存键区分，
+            # 两个 bind processor 会碰撞成同一个（先写入缓存的那个）。
+            connection.execute(
+                table.insert().values(
+                    id=1, as_json_null=None, as_sql_null=None
+                )
+            )
+            stored = connection.execute(
+                text(
+                    "SELECT as_json_null, as_sql_null "
+                    "FROM portable_json_cache_probe"
+                )
+            ).one()
+        assert stored[0] == "null", "none_as_null=False 应存 JSON 文本 null"
+        assert stored[1] is None, "none_as_null=True 应存 SQL NULL"
+    finally:
+        engine.dispose()
 
 
 def test_generic_json_columns_get_dm8_aware_processors() -> None:
@@ -873,6 +911,68 @@ async def test_cancelled_acquisition_closes_connection_on_owner_thread(
 
 
 @pytest.mark.asyncio
+async def test_repeated_cancellation_waits_for_begin_cleanup(
+    strict_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``session.begin()`` 期间连续两次取消，清理仍必须完整跑完。"""
+    from sqlalchemy.orm.session import SessionTransaction
+
+    acquire_started = threading.Event()
+    cleanup_started = threading.Event()
+    cleanup_finished = threading.Event()
+
+    original_enter = SessionTransaction.__enter__
+    original_exit = SessionTransaction.__exit__
+
+    def slow_enter(self: Any) -> Any:
+        result = original_enter(self)
+        acquire_started.set()
+        # 第一次取消落在这个窗口：事务已创建，但 ``run`` 还没把结果交回。
+        time.sleep(0.15)
+        return result
+
+    def slow_exit(self: Any, *args: Any) -> Any:
+        cleanup_started.set()
+        # 第二次取消落在清理窗口：必须等回滚/关闭真正完成后才传播取消。
+        time.sleep(0.2)
+        try:
+            return original_exit(self, *args)
+        finally:
+            cleanup_finished.set()
+
+    monkeypatch.setattr(SessionTransaction, "__enter__", slow_enter)
+    monkeypatch.setattr(SessionTransaction, "__exit__", slow_exit)
+
+    async with strict_dm8_session_factory() as session:
+        async def enter_begin() -> None:
+            async with session.begin():
+                pass
+
+        task = asyncio.create_task(enter_begin())
+        deadline = time.monotonic() + 2.0
+        while not acquire_started.is_set():
+            if time.monotonic() > deadline:
+                pytest.fail("session.begin() 从未进入可取消的窗口")
+            await asyncio.sleep(0.01)
+        task.cancel()
+
+        deadline = time.monotonic() + 2.0
+        while not cleanup_started.is_set():
+            if time.monotonic() > deadline:
+                pytest.fail("第一次取消后清理从未开始")
+            await asyncio.sleep(0.01)
+
+        assert acquire_started.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert cleanup_finished.is_set(), "第二次取消不能打断 owner 线程上的清理"
+        assert session.in_transaction() is False
+        assert await session.scalar(text("SELECT 1")) == 1
+
+
+@pytest.mark.asyncio
 async def test_buffered_results_are_consumable_on_event_loop_thread(
     strict_dm8_session_factory,
 ) -> None:
@@ -1079,6 +1179,82 @@ def test_alembic_registers_dm_dialect_impl() -> None:
 # ---------------------------------------------------------------------------
 # 5. 非 sqlite/pg 方言 fallback 不得吞掉无关 IntegrityError
 # ---------------------------------------------------------------------------
+
+
+def test_is_unique_violation_error_classifies_dialects_only() -> None:
+    """只把明确的唯一约束冲突判为 True，CHECK/NOT NULL/外键必须为 False。"""
+    import sqlite3
+
+    def wrap(orig: BaseException) -> IntegrityError:
+        return IntegrityError("INSERT INTO probe ...", {}, orig)
+
+    class _PgUniqueViolation(Exception):
+        sqlstate = "23505"
+
+    class _DmUniqueViolation(Exception):
+        code = -6602
+
+    class UniqueViolationError(Exception):
+        """asyncpg 风格类名。"""
+
+    assert is_unique_violation_error(
+        wrap(sqlite3.IntegrityError("UNIQUE constraint failed: probe.id"))
+    )
+    assert is_unique_violation_error(
+        wrap(sqlite3.IntegrityError("PRIMARY KEY constraint failed: probe.id"))
+    )
+    assert is_unique_violation_error(wrap(_PgUniqueViolation("duplicate key")))
+    assert is_unique_violation_error(wrap(UniqueViolationError("duplicate key")))
+    assert is_unique_violation_error(
+        wrap(_DmUniqueViolation("-6602: violate unique constraint"))
+    )
+
+    assert not is_unique_violation_error(
+        wrap(sqlite3.IntegrityError("CHECK constraint failed: probe_guard"))
+    )
+    assert not is_unique_violation_error(
+        wrap(sqlite3.IntegrityError("NOT NULL constraint failed: probe.id"))
+    )
+    assert not is_unique_violation_error(
+        wrap(sqlite3.IntegrityError("FOREIGN KEY constraint failed"))
+    )
+
+
+@pytest.mark.asyncio
+async def test_idempotency_matching_row_plus_unrelated_constraint_reraises(
+    service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """已有同 scope/key 行时，无关 CHECK 冲突仍必须上抛，不能误判为重复。"""
+    monkeypatch.setattr(idempotency_service, "_dialect_name", lambda _db: "dm")
+    values = {
+        "scope": "u:POST:/api/v1/tasks",
+        "key": "k-check-guard",
+        "request_hash": "h" * 64,
+        "state": "IN_PROGRESS",
+        "response_status": None,
+        "response_body": None,
+        "user_id": None,
+        "resource_type": None,
+        "resource_id": None,
+        "expires_at": utcnow() + timedelta(hours=1),
+    }
+    async with service_dm8_session_factory() as session:
+        assert await idempotency_service._try_insert(session, values) is True
+
+        # 用触发器模拟一个与唯一键无关的 CHECK 失败：此时目标行确实存在，
+        # 旧实现会先查到重复行而静默返回 False。
+        await session.execute(
+            text(
+                "CREATE TRIGGER reject_idempotency_insert "
+                "BEFORE INSERT ON idempotency_keys "
+                "BEGIN "
+                "SELECT RAISE(ABORT, 'CHECK constraint failed: synthetic_guard'); "
+                "END"
+            )
+        )
+        with pytest.raises(IntegrityError) as excinfo:
+            await idempotency_service._try_insert(session, values)
+        assert "CHECK constraint failed" in str(excinfo.value.orig)
 
 
 @pytest.mark.asyncio

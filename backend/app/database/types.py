@@ -68,17 +68,21 @@ class PortableJSON(TypeDecorator):
     def __init__(self, none_as_null: bool = False) -> None:
         # ``load_dialect_impl`` 会换成 JSONB / Text / JSON，``self.impl`` 上的
         # ``none_as_null`` 不能作为唯一来源；单独保存一份，方言切换时不会丢。
+        # 这里用公开属性名而不是 ``_none_as_null``：SQLAlchemy 的
+        # ``TypeEngine._static_cache_key`` 只遍历构造函数参数对应的公开属性，
+        # 私有属性不会进入缓存键，会让 ``none_as_null=True/False`` 两个实例
+        # 在编译缓存中互相复用 bind processor。
         super().__init__(none_as_null=none_as_null)
-        self._none_as_null = bool(none_as_null)
+        self.none_as_null = bool(none_as_null)
 
     def load_dialect_impl(self, dialect):
         if _dialect_name(dialect) == "postgresql":
             return dialect.type_descriptor(
-                postgresql.JSONB(none_as_null=self._none_as_null)
+                postgresql.JSONB(none_as_null=self.none_as_null)
             )
         if _is_dm8_dialect(dialect):
             return dialect.type_descriptor(Text())
-        return dialect.type_descriptor(JSON(none_as_null=self._none_as_null))
+        return dialect.type_descriptor(JSON(none_as_null=self.none_as_null))
 
     def process_bind_param(self, value: Any, dialect) -> Any:
         if _is_dm8_dialect(dialect):
@@ -92,7 +96,7 @@ class PortableJSON(TypeDecorator):
             if isinstance(value, elements.Null):
                 return None
             if value is None:
-                return None if self._none_as_null else "null"
+                return None if self.none_as_null else "null"
             return _json_dumps(value)
         # PG / SQLite 交给各自的 JSON/JSONB 实现，``none_as_null`` 已通过
         # ``load_dialect_impl`` 传下去。

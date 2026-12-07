@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.time import utcnow
+from app.database.errors import is_unique_violation_error
 from app.models.artifacts import (
     Artifact,
     ArtifactLineage,
@@ -137,9 +138,11 @@ async def _insert_lineage_ignore_conflict(
                     )
                 )
                 await db.flush()
-        except IntegrityError:
-            # 只有目标边确实已经存在时才视为并发重复；NOT NULL / CHECK /
-            # 外键等无关约束必须原样上抛。
+        except IntegrityError as exc:
+            # 先按驱动错误码/消息确认是唯一约束冲突；NOT NULL / CHECK / 外键等
+            # 无关约束必须立即上抛，即使目标边碰巧已经存在。
+            if not is_unique_violation_error(exc):
+                raise
             duplicate = await db.scalar(
                 select(ArtifactLineage.id).where(
                     ArtifactLineage.input_version_id == input_version_id,

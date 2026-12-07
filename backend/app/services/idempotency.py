@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.time import utcnow
 from app.config import settings
+from app.database.errors import is_unique_violation_error
 from app.models.idempotency import IdempotencyKey
 
 #: 幂等键的生命周期状态（与模型常量同义，这里再导出一次方便服务层使用）。
@@ -147,9 +148,11 @@ async def _try_insert(db: AsyncSession, values: dict) -> bool:
             async with db.begin_nested():
                 db.add(IdempotencyKey(**values))
                 await db.flush()
-        except IntegrityError:
-            # 只有「同 scope+key 的行确实存在」才说明是幂等键冲突；否则可能是
-            # NOT NULL / CHECK / 外键等无关约束，必须原样上抛，不能当成没抢到。
+        except IntegrityError as exc:
+            # 先按驱动错误码/消息确认是唯一约束冲突；NOT NULL / CHECK / 外键等
+            # 无关约束必须立即上抛，即使碰巧已存在同 scope+key 的行。
+            if not is_unique_violation_error(exc):
+                raise
             duplicate = await db.scalar(
                 select(IdempotencyKey.key).where(
                     IdempotencyKey.scope == values["scope"],
