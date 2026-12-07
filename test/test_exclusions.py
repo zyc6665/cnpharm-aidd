@@ -44,7 +44,7 @@ from app.database.dm8_async import (  # noqa: E402
 )
 from app.database.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.compounds import Compound  # noqa: E402
+from app.models.compounds import Candidate, Compound  # noqa: E402
 from app.models.exclusions import ExclusionItem, ExclusionList  # noqa: E402
 from app.models.projects import Organization, Project, ProjectMember  # noqa: E402
 from app.models.users import User, UserRole, UserStatus  # noqa: E402
@@ -364,6 +364,16 @@ async def test_batch_add_items_invalid_smiles_and_compound_reference(
         props={},
     )
     db_session.add(compound)
+    await db_session.flush()
+    db_session.add(
+        Candidate(
+            project_id=project.id,
+            created_by=users[OWNER].id,
+            candidate_type="SMALL_MOLECULE",
+            compound_id=compound.id,
+            source="DESIGN",
+        )
+    )
     await db_session.commit()
 
     added = await api_client.post(
@@ -423,6 +433,73 @@ async def test_batch_add_items_invalid_smiles_and_compound_reference(
         f"/api/v1/exclusion-lists/{list_id}/items", headers=_headers(OWNER)
     )
     assert items_after.json()["data"]["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_compound_reference_requires_project_visibility(
+    api_client, db_session, project, users
+) -> None:
+    """``compound_id`` 必须是本项目候选物引用到的化合物；管理员旁路。"""
+    visible = Compound(
+        inchikey="LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+        canonical_smiles="CCO",
+        name="ethanol",
+        created_by=users[OWNER].id,
+        props={},
+    )
+    foreign = Compound(
+        inchikey="VNWKTOKETHGBQD-UHFFFAOYSA-N",
+        canonical_smiles="C",
+        name="methane",
+        created_by=users[OWNER].id,
+        props={},
+    )
+    db_session.add_all([visible, foreign])
+    await db_session.flush()
+    db_session.add(
+        Candidate(
+            project_id=project.id,
+            created_by=users[OWNER].id,
+            candidate_type="SMALL_MOLECULE",
+            compound_id=visible.id,
+            source="DESIGN",
+        )
+    )
+    await db_session.commit()
+
+    created = await _create_list(api_client, project.id, items=[])
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    foreign_only = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": foreign.id}]},
+        headers=_headers(OWNER),
+    )
+    assert foreign_only.status_code == 404
+
+    # 同时提供 smiles 也不能绕过 compound_id 的项目可见性校验。
+    foreign_with_smiles = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": foreign.id, "smiles": "CCO"}]},
+        headers=_headers(OWNER),
+    )
+    assert foreign_with_smiles.status_code == 404
+
+    visible_item = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": visible.id}]},
+        headers=_headers(OWNER),
+    )
+    assert visible_item.status_code == 200
+    assert visible_item.json()["data"]["items"][0]["inchikey"] == visible.inchikey
+
+    admin_item = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": foreign.id}]},
+        headers=_headers(ADMIN),
+    )
+    assert admin_item.status_code == 200
+    assert admin_item.json()["data"]["items"][0]["structure_text"] == "C"
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +596,128 @@ async def test_filter_uses_maccs_fingerprint(api_client, project) -> None:
     assert len(excluded) == 1
     assert excluded[0]["similarity"] == 0.357143
     assert excluded[0]["threshold"] == 0.35
+
+
+@pytest.mark.asyncio
+async def test_filter_parses_molblock_reference(api_client, project) -> None:
+    """非 SMILES 的 SDF/MolBlock 参考条目要能兜底计算指纹。"""
+    from rdkit import Chem
+
+    block = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO"))
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["excluded"][0]["matched_inchikey"] is None
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_filter_exact_inchikey_wins_and_reports_unusable_reference(
+    api_client, db_session, project
+) -> None:
+    """InChIKey 精确匹配先于指纹；无指纹的条目显式计入 warnings。"""
+    from app.chemistry.molecule_properties import describe_smiles
+
+    # 条目来自无法解析的原始文本，但保留可信 InChIKey（例如离线登记）。
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": "not-a-smiles"}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+    item = await db_session.scalar(
+        select(ExclusionItem).where(ExclusionItem.exclusion_list_id == list_id)
+    )
+    item.inchikey = describe_smiles("CCO").inchikey
+    await db_session.commit()
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO", "CCN"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 2, "passed": 1, "excluded": 1}
+    assert data["excluded"][0]["canonical_smiles"] == "CCO"
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["unusable_reference_count"] == 1
+    assert data["warnings"][0]["exclusion_item_id"] == item.exclusion_item_id
+    assert "无法解析" in data["warnings"][0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_filter_compares_unrounded_similarity(
+    api_client, project, monkeypatch
+) -> None:
+    """阈值比较必须用未舍入值：0.6999996 不得因舍入到 0.7 被排除。"""
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=0.7,
+        items=[{"smiles": "CCN"}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    monkeypatch.setattr(
+        exclusions_service,
+        "tanimoto_raw_from_bytes",
+        lambda left, right: 0.6999996,
+    )
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 1, "excluded": 0}
+
+
+@pytest.mark.asyncio
+async def test_soft_deleted_list_rejects_item_mutation(api_client, project) -> None:
+    created = await _create_list(
+        api_client, project.id, items=[{"smiles": "CCO"}]
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+    items = await api_client.get(
+        f"/api/v1/exclusion-lists/{list_id}/items", headers=_headers(OWNER)
+    )
+    item_id = items.json()["data"]["items"][0]["exclusion_item_id"]
+
+    deleted = await api_client.delete(
+        f"/api/v1/exclusion-lists/{list_id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200
+
+    add_after_delete = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"smiles": "CCN"}]},
+        headers=_headers(OWNER),
+    )
+    assert add_after_delete.status_code == 404
+    delete_after_delete = await api_client.delete(
+        f"/api/v1/exclusion-lists/{list_id}/items/{item_id}",
+        headers=_headers(OWNER),
+    )
+    assert delete_after_delete.status_code == 404
 
 
 # ---------------------------------------------------------------------------

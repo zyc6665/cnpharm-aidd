@@ -130,11 +130,9 @@ def describe_smiles(smiles: str) -> MoleculeDescriptor:
     )
 
 
-def fingerprints_of(smiles: str) -> FingerprintPayload:
-    """Compute ECFP4 (2048 bit) and MACCS (167 bit) fingerprints."""
+def _fingerprints_for_molecule(molecule: Any) -> FingerprintPayload:
+    """Compute ECFP4 / MACCS for an already-parsed RDKit molecule."""
     _, _, AllChem, rdBase = _require_rdkit()
-    molecule = _molecule_from_smiles(smiles)
-
     try:
         ecfp4 = AllChem.GetMorganFingerprintAsBitVect(
             molecule, ECFP4_RADIUS, nBits=ECFP4_BITS
@@ -149,6 +147,44 @@ def fingerprints_of(smiles: str) -> FingerprintPayload:
         fp_ecfp4_bits=ECFP4_BITS,
         rdkit_version=str(rdBase.rdkitVersion),
     )
+
+
+def fingerprints_of(smiles: str) -> FingerprintPayload:
+    """Compute ECFP4 (2048 bit) and MACCS (167 bit) fingerprints."""
+    molecule = _molecule_from_smiles(smiles)
+    return _fingerprints_for_molecule(molecule)
+
+
+def fingerprints_from_molblock(block: str) -> FingerprintPayload:
+    """Compute fingerprints from a V2000/V3000 MolBlock (SDF record fallback).
+
+    排除清单的 ``structure_text`` 允许保存原始结构文本；专利来源常见 SDF/MolBlock
+    而不是 SMILES。这里提供与 :func:`fingerprints_of` 同口径的指纹计算，供相似度
+    过滤对非 SMILES 结构兜底。含 ``$$$$`` 分隔符时只取第一条记录。
+    """
+    Chem, _, _, _ = _require_rdkit()
+    text = (block or "").strip()
+    if not text:
+        raise ValidationException("结构文本不能为空")
+    record = text.split("$$$$", 1)[0]
+    lines = record.splitlines()
+    counts_index = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if "V2000" in line or "V3000" in line
+        ),
+        None,
+    )
+    if counts_index is not None and counts_index < 3:
+        # 入库前常见的 ``.strip()`` 会吃掉无标题 MolBlock 的首个空行，使 title /
+        # program / comment / counts 四行头整体上移。按 counts 行位置补齐头部，
+        # 让 RDKit 能按标准 MolBlock 解析。
+        record = "\n" * (3 - counts_index) + record
+    molecule = Chem.MolFromMolBlock(record, sanitize=True, removeHs=False)
+    if molecule is None:
+        raise ValidationException("结构文本无法解析为分子")
+    return _fingerprints_for_molecule(molecule)
 
 
 def _pack_bits(fingerprint: Any) -> bytes:
@@ -167,8 +203,13 @@ def _pack_bits(fingerprint: Any) -> bytes:
     return bytes(packed)
 
 
-def tanimoto_from_bytes(left: bytes, right: bytes) -> float:
-    """Tanimoto similarity between two packed fingerprints (docs/04 §5.7 step 3)."""
+def tanimoto_raw_from_bytes(left: bytes, right: bytes) -> float:
+    """Unrounded Tanimoto similarity between two packed fingerprints.
+
+    阈值判定必须用未舍入值：先 ``round(..., 6)`` 再比较，舍入可能把刚好低于阈值
+    的相似度抬到阈值上。展示层再调用 :func:`tanimoto_from_bytes` 取同一数值的
+    舍入结果。
+    """
     if not left or not right:
         return 0.0
     length = min(len(left), len(right))
@@ -185,4 +226,9 @@ def tanimoto_from_bytes(left: bytes, right: bytes) -> float:
         union += bin(right[index]).count("1")
     if union == 0:
         return 0.0
-    return round(intersection / union, 6)
+    return intersection / union
+
+
+def tanimoto_from_bytes(left: bytes, right: bytes) -> float:
+    """Tanimoto similarity between two packed fingerprints (docs/04 §5.7 step 3)."""
+    return round(tanimoto_raw_from_bytes(left, right), 6)

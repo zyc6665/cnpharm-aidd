@@ -26,8 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chemistry.molecule_properties import (
     describe_smiles,
+    fingerprints_from_molblock,
     fingerprints_of,
-    tanimoto_from_bytes,
+    tanimoto_raw_from_bytes,
 )
 from app.common.exceptions import (
     ConflictException,
@@ -37,7 +38,7 @@ from app.common.exceptions import (
 from app.common.search import LIKE_ESCAPE, like_pattern
 from app.common.time import isoformat_utc, utcnow
 from app.database.errors import is_unique_violation_error
-from app.models.compounds import Compound
+from app.models.compounds import Candidate, Compound
 from app.models.exclusions import (
     FINGERPRINT_TYPE_ECFP4,
     ExclusionItem,
@@ -109,6 +110,27 @@ async def _lock_project(db: AsyncSession, *, project_id: str) -> None:
     )
     if locked is None:
         raise NotFoundException("研究项目不存在")
+
+
+async def _lock_live_exclusion_list(
+    db: AsyncSession, *, exclusion_list_id: str
+) -> str:
+    """在已锁住项目行之后锁住未软删除的清单行。
+
+    锁顺序固定为 ``Project -> ExclusionList``，与项目删除一致，避免与
+    ``delete_project`` 形成死锁；清单已被软删除 / 并发删除时返回 404。
+    """
+    locked = await db.scalar(
+        select(ExclusionList.exclusion_list_id)
+        .where(
+            ExclusionList.exclusion_list_id == exclusion_list_id,
+            ExclusionList.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if locked is None:
+        raise NotFoundException("排除清单不存在")
+    return str(locked)
 
 
 # ---------------------------------------------------------------------------
@@ -200,29 +222,54 @@ async def _require_list_manage(
     )
 
 
-async def _load_list_item(
-    db: AsyncSession, *, exclusion_list_id: str, exclusion_item_id: str
-) -> ExclusionItem:
-    item = await db.get(ExclusionItem, exclusion_item_id)
-    if item is None or item.exclusion_list_id != exclusion_list_id:
-        raise NotFoundException("排除条目不存在")
-    return item
-
-
 # ---------------------------------------------------------------------------
 # Item preparation (structure -> canonical SMILES / InChIKey)
 # ---------------------------------------------------------------------------
 
 
+async def _load_project_compound(
+    db: AsyncSession, *, compound_id: str, project_id: str, user: Any
+) -> Compound:
+    """校验 ``compound_id`` 存在且在本项目可见。
+
+    ``compounds`` 是平台级去重主表、没有 ``project_id``，所以「属于本项目」的
+    判定口径与 ``GET /projects/{id}/compounds`` 一致：本项目存在引用它的
+    ``Candidate``。管理员沿用主数据旁路。只按全局主表读取会把别的项目（或根本
+    未在本项目出现）的结构复制进本项目的排除清单，因此必须显式校验。
+    """
+    compound = await db.get(Compound, compound_id)
+    if compound is None:
+        raise NotFoundException("化合物不存在")
+    if is_admin(user):
+        return compound
+    reference = await db.scalar(
+        select(Candidate.id)
+        .where(
+            Candidate.project_id == project_id,
+            Candidate.compound_id == compound.id,
+        )
+        .limit(1)
+    )
+    if reference is None:
+        raise NotFoundException("化合物不存在或不属于该项目")
+    return compound
+
+
 async def _prepare_item(
-    db: AsyncSession, payload: ExclusionItemCreate
+    db: AsyncSession,
+    payload: ExclusionItemCreate,
+    *,
+    project_id: str,
+    user: Any,
 ) -> dict[str, Any]:
     """把一次条目请求转换成可直接落库的字段。
 
     优先级 ``smiles`` > ``compound_id`` > ``structure_text``：
 
     - ``smiles`` 必须能被 RDKit 解析，失败抛 ``ValidationException``；
-    - ``compound_id`` 必须存在，复用化合物主数据里的 canonical SMILES / InChIKey；
+    - ``compound_id`` 只要提供就必须存在且在本项目可见（即使同时给了
+      ``smiles`` / ``structure_text`` 也先校验），通过后复用化合物主数据里的
+      canonical SMILES / InChIKey；
     - ``structure_text`` 是原始文本：能解析就补全标准结构信息，不能解析就原样
       保存（调用方明确选择了「原始结构文本」这一输入形态）。
     """
@@ -235,6 +282,15 @@ async def _prepare_item(
         "note": payload.note,
     }
 
+    compound: Compound | None = None
+    if payload.compound_id and payload.compound_id.strip():
+        compound = await _load_project_compound(
+            db,
+            compound_id=payload.compound_id.strip(),
+            project_id=project_id,
+            user=user,
+        )
+
     if payload.smiles and payload.smiles.strip():
         descriptor = describe_smiles(payload.smiles)
         prepared.update(
@@ -243,10 +299,7 @@ async def _prepare_item(
         )
         return prepared
 
-    if payload.compound_id and payload.compound_id.strip():
-        compound = await db.get(Compound, payload.compound_id)
-        if compound is None:
-            raise NotFoundException("化合物不存在")
+    if compound is not None:
         prepared.update(
             compound_id=compound.id,
             structure_text=compound.canonical_smiles,
@@ -267,14 +320,22 @@ async def _prepare_item(
 
 
 async def _prepare_items(
-    db: AsyncSession, payloads: Sequence[ExclusionItemCreate]
+    db: AsyncSession,
+    payloads: Sequence[ExclusionItemCreate],
+    *,
+    project_id: str,
+    user: Any,
 ) -> list[dict[str, Any]]:
     """批量准备条目；非法 SMILES 汇总成带行号的 422。"""
     prepared: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for index, payload in enumerate(payloads):
         try:
-            prepared.append(await _prepare_item(db, payload))
+            prepared.append(
+                await _prepare_item(
+                    db, payload, project_id=project_id, user=user
+                )
+            )
         except ValidationException as exc:
             errors.append(
                 {
@@ -310,7 +371,9 @@ async def create_exclusion_list(
     SAVEPOINT 并按冲突返回 409，不回滚外层事务。
     """
     await _require_project_write_access(db, project_id=project_id, user=user)
-    prepared_items = await _prepare_items(db, data.items)
+    prepared_items = await _prepare_items(
+        db, data.items, project_id=project_id, user=user
+    )
 
     record = ExclusionList(
         exclusion_list_id=generate_exclusion_list_id(),
@@ -471,11 +534,22 @@ async def update_exclusion_list(
 async def soft_delete_exclusion_list(
     db: AsyncSession, *, exclusion_list_id: str, user: User
 ) -> ExclusionList:
-    """软删除清单：写 ``deleted_at`` 并推进版本号，不物理删除条目。"""
+    """软删除清单：写 ``deleted_at`` 并推进版本号，不物理删除条目。
+
+    与条目追加 / 项目删除使用同一把锁（``Project -> ExclusionList``）：软删除
+    提交后，并发追加不可能再把条目写进一个已删除清单；项目删除也不会在清单
+    刚写完条目后才发现它已消失。
+    """
     record = await load_exclusion_list(db, exclusion_list_id, user=user)
     await _require_list_manage(db, record, user)
-    record.deleted_at = utcnow()
-    record.version = int(record.version or 1) + 1
+    async with db.begin_nested():
+        await _lock_project(db, project_id=record.project_id)
+        await _lock_live_exclusion_list(db, exclusion_list_id=exclusion_list_id)
+        record = await load_exclusion_list(
+            db, exclusion_list_id, populate_existing=True
+        )
+        record.deleted_at = utcnow()
+        record.version = int(record.version or 1) + 1
     await db.commit()
     return record
 
@@ -526,21 +600,16 @@ async def add_exclusion_items(
     """
     record = await load_exclusion_list(db, exclusion_list_id, user=user)
     await _require_list_manage(db, record, user)
-    prepared = await _prepare_items(db, items)
+    prepared = await _prepare_items(
+        db, items, project_id=record.project_id, user=user
+    )
 
     created: list[ExclusionItem] = []
     try:
         async with db.begin_nested():
             await _lock_project(db, project_id=record.project_id)
-            # 锁内复核清单仍存在且未被软删除（软删除不删行，不锁项目）。
-            still_active = await db.scalar(
-                select(ExclusionList.exclusion_list_id).where(
-                    ExclusionList.exclusion_list_id == exclusion_list_id,
-                    ExclusionList.deleted_at.is_(None),
-                )
-            )
-            if still_active is None:
-                raise NotFoundException("排除清单不存在")
+            # 锁内复核清单仍存在且未被软删除；``FOR UPDATE`` 与软删除路径串行化。
+            await _lock_live_exclusion_list(db, exclusion_list_id=exclusion_list_id)
             for fields in prepared:
                 item = ExclusionItem(
                     exclusion_item_id=generate_exclusion_item_id(),
@@ -569,14 +638,22 @@ async def delete_exclusion_item(
     exclusion_item_id: str,
     user: User,
 ) -> None:
+    """物理删除单个条目，与清单软删除 / 项目删除串行化。"""
     record = await load_exclusion_list(db, exclusion_list_id, user=user)
     await _require_list_manage(db, record, user)
-    item = await _load_list_item(
-        db,
-        exclusion_list_id=exclusion_list_id,
-        exclusion_item_id=exclusion_item_id,
-    )
-    await db.delete(item)
+    async with db.begin_nested():
+        await _lock_project(db, project_id=record.project_id)
+        await _lock_live_exclusion_list(db, exclusion_list_id=exclusion_list_id)
+        item = await db.scalar(
+            select(ExclusionItem).where(
+                ExclusionItem.exclusion_item_id == exclusion_item_id,
+                ExclusionItem.exclusion_list_id == exclusion_list_id,
+            )
+        )
+        if item is None:
+            raise NotFoundException("排除条目不存在")
+        await db.delete(item)
+        await db.flush()
     await db.commit()
 
 
@@ -586,11 +663,26 @@ async def delete_exclusion_item(
 
 
 def _fingerprints_of(smiles: str) -> tuple[bytes, bytes] | None:
-    """返回 ``(ecfp4, maccs)`` packed bytes；无法解析的结构返回 ``None``。"""
+    """返回 ``(ecfp4, maccs)`` packed bytes；无法解析的 SMILES 返回 ``None``。"""
     try:
         payload = fingerprints_of(smiles)
     except ValidationException:
         return None
+    return payload.fp_ecfp4, payload.fp_maccs
+
+
+def _reference_fingerprints(structure_text: str) -> tuple[bytes, bytes] | None:
+    """排除条目的指纹：先按 SMILES，再按 SDF/MolBlock 兜底。"""
+    text = (structure_text or "").strip()
+    if not text:
+        return None
+    try:
+        payload = fingerprints_of(text)
+    except ValidationException:
+        try:
+            payload = fingerprints_from_molblock(text)
+        except ValidationException:
+            return None
     return payload.fp_ecfp4, payload.fp_maccs
 
 
@@ -605,7 +697,16 @@ async def filter_smiles_by_exclusion_list(
 
     对每个候选分子按清单配置的指纹类型计算 Tanimoto 相似度；命中任意条目的
     有效阈值（条目级 ``similarity_threshold`` 优先于清单默认值，``>=`` 判定）
-    即视为被排除。返回 ``passed`` / ``excluded`` 与汇总计数。
+    即视为被排除。
+
+    匹配规则有两处必须显式处理：
+
+    - **InChIKey 精确匹配优先**：候选与条目的 InChIKey 完全相等时相似度按
+      ``1.0`` 计，不依赖指纹。全零 / 碰撞的 MACCS、ECFP4 指纹不能把精确同结构
+      的分子放行。
+    - **不可用参考条目**：SDF/MolBlock 先按 MolBlock 解析；仍无法得到指纹的条目
+      不会被静默丢弃，而是计入 ``unusable_reference_count`` 并通过 ``warnings``
+      标注原因（有 InChIKey 的条目仍参与精确匹配）。
     """
     list_ids: list[str] = []
     for list_id in exclusion_list_ids:
@@ -662,8 +763,9 @@ async def filter_smiles_by_exclusion_list(
     for item in rows:
         items_by_list[item.exclusion_list_id].append(item)
 
-    # 3. 相似度匹配：候选 -> 最佳命中。
+    # 3. 相似度匹配：候选 -> 最佳命中（比较未舍入值，展示才舍入）。
     matches: dict[int, dict[str, Any]] = {}
+    unusable_references: dict[str, dict[str, Any]] = {}
     for record in records:
         fp_key = (
             "fp_ecfp4"
@@ -672,29 +774,57 @@ async def filter_smiles_by_exclusion_list(
         )
         default_threshold = float(record.similarity_threshold)
         for item in items_by_list.get(record.exclusion_list_id, []):
-            if not item.structure_text:
-                continue
-            item_fps = _fingerprints_of(item.structure_text)
+            item_fps = _reference_fingerprints(item.structure_text)
             if item_fps is None:
-                continue
-            item_fp = item_fps[0] if fp_key == "fp_ecfp4" else item_fps[1]
+                has_text = bool((item.structure_text or "").strip())
+                has_inchikey = bool((item.inchikey or "").strip())
+                if has_text and has_inchikey:
+                    reason = "结构文本无法解析，仅可按 InChIKey 精确匹配"
+                elif has_text:
+                    reason = "结构文本无法解析且没有 InChIKey，已跳过"
+                elif has_inchikey:
+                    reason = "条目没有结构文本，仅可按 InChIKey 精确匹配"
+                else:
+                    reason = "条目没有结构文本或 InChIKey，无法参与过滤"
+                unusable_references[item.exclusion_item_id] = {
+                    "exclusion_list_id": record.exclusion_list_id,
+                    "exclusion_item_id": item.exclusion_item_id,
+                    "reason": reason,
+                }
+            item_fp = (
+                None
+                if item_fps is None
+                else (item_fps[0] if fp_key == "fp_ecfp4" else item_fps[1])
+            )
+            item_inchikey = (item.inchikey or "").strip()
             threshold = (
                 float(item.similarity_threshold)
                 if item.similarity_threshold is not None
                 else default_threshold
             )
             for candidate in candidates:
-                similarity = tanimoto_from_bytes(candidate[fp_key], item_fp)
-                if similarity < threshold:
-                    continue
+                exact_inchikey_match = bool(item_inchikey) and (
+                    candidate["inchikey"] == item_inchikey
+                )
+                if exact_inchikey_match:
+                    raw_similarity = 1.0
+                else:
+                    if item_fp is None:
+                        continue
+                    raw_similarity = tanimoto_raw_from_bytes(
+                        candidate[fp_key], item_fp
+                    )
+                    if raw_similarity < threshold:
+                        continue
                 best = matches.get(candidate["index"])
-                if best is None or similarity > best["similarity"]:
+                if best is None or raw_similarity > best["_raw_similarity"]:
                     matches[candidate["index"]] = {
                         "matched_item_id": item.exclusion_item_id,
                         "matched_exclusion_list_id": record.exclusion_list_id,
                         "matched_inchikey": item.inchikey,
-                        "similarity": similarity,
+                        "similarity": round(raw_similarity, 6),
                         "threshold": threshold,
+                        "_raw_similarity": raw_similarity,
                     }
 
     passed: list[dict[str, Any]] = []
@@ -709,8 +839,14 @@ async def filter_smiles_by_exclusion_list(
         if match is None:
             passed.append(base)
         else:
-            excluded.append({**base, **match})
+            displayed = {
+                key: value
+                for key, value in match.items()
+                if key != "_raw_similarity"
+            }
+            excluded.append({**base, **displayed})
 
+    warnings = list(unusable_references.values())
     return {
         "exclusion_list_ids": list_ids,
         "passed": passed,
@@ -720,6 +856,8 @@ async def filter_smiles_by_exclusion_list(
             "passed": len(passed),
             "excluded": len(excluded),
         },
+        "unusable_reference_count": len(warnings),
+        "warnings": warnings,
     }
 
 
