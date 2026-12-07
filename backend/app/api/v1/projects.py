@@ -26,6 +26,7 @@ from app.models.artifacts import (
 from app.models.data_resources import REF_TYPE_PROJECT, DataResourceRef
 from app.models.executions import ExecutionRecord
 from app.models.exclusions import ExclusionItem, ExclusionList
+from app.models.project_data_grants import CompoundProjectRef, ProjectDataGrant
 from app.models.files import File, FileAccessLog
 from app.models.projects import Organization, Project, ProjectMember
 from app.models.quotas import ProjectQuota
@@ -492,6 +493,23 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
                 ExclusionList.exclusion_list_id.in_(exclusion_list_ids)
             )
         )
+    # 项目间数据授权与化合物项目引用（DATA-01-5）：两张表都有指向
+    # ``projects.id`` 的外键，必须在删除 projects 行之前显式清理，否则 PG 上
+    # ForeignKeyViolation 会让整个删除事务回滚（此前已执行的存储对象删除无法
+    # 撤销）。授权按源 / 目标任一方向命中；引用按项目归属删除。
+    await db.execute(
+        sa_delete(ProjectDataGrant).where(
+            or_(
+                ProjectDataGrant.source_project_id == project_id,
+                ProjectDataGrant.target_project_id == project_id,
+            )
+        )
+    )
+    await db.execute(
+        sa_delete(CompoundProjectRef).where(
+            CompoundProjectRef.project_id == project_id
+        )
+    )
     artifact_ids = list(
         (
             await db.execute(select(Artifact.id).where(Artifact.project_id == project_id))

@@ -30,6 +30,7 @@ from app.api.v1 import (
     data_versions,
     data_resources,
     exclusions,
+    project_data_grants,
     project_quotas,
     uploads,
 )
@@ -89,3 +90,8 @@ api_router.include_router(
     exclusions.project_router, prefix="/projects", tags=["排除清单"]
 )
 api_router.include_router(exclusions.router, tags=["排除清单"])
+# 项目间数据授权与化合物项目引用（DATA-01-5 / G7）：项目级
+# `/projects/{id}/data-grants` 与 `/projects/{id}/compound-refs`。
+api_router.include_router(
+    project_data_grants.project_router, prefix="/projects", tags=["数据授权"]
+)

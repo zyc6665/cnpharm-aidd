@@ -54,9 +54,15 @@ from app.models.compounds import (
     MoleculeFingerprint,
 )
 from app.models.projects import Project, ProjectMember
+from app.models.project_data_grants import (
+    COMPOUND_REF_SOURCE_DESIGN,
+    COMPOUND_REF_SOURCE_IMPORT,
+    COMPOUND_REF_SOURCE_MANUAL,
+)
 from app.models.users import User, UserRole
 from app.models.versions import ENTITY_TYPE_COMPOUND, SOURCE_TYPE_IMPORT
 from app.services import data_versions
+from app.services import project_data_grants as project_data_grants_service
 from app.services.project_access import load_project_membership, require_project_role
 
 WRITE_ROLES = ("owner", "editor")
@@ -350,6 +356,33 @@ async def ensure_fingerprint(db: AsyncSession, compound: Compound) -> MoleculeFi
     return existing
 
 
+async def record_project_compound_ref(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    compound_id: str,
+    user: User,
+    source_type: str,
+    source_id: str | None = None,
+    savepoint: bool = True,
+):
+    """把化合物登记进项目空间（DATA-01-5），幂等；软删除的引用会被复活。
+
+    导入 / 创建候选物 / 手工新增化合物三条写入路径共用，保证「化合物出现在
+    项目里」与 ``compound_project_ref`` 一致，而不是只有批量导入才登记。
+    """
+    return await project_data_grants_service.upsert_compound_project_ref(
+        db,
+        project_id=str(project_id),
+        compound_id=str(compound_id),
+        owner_user_id=str(user.id),
+        source_type=source_type,
+        source_id=source_id,
+        created_by=str(user.id),
+        savepoint=savepoint,
+    )
+
+
 @dataclass
 class ImportOutcome:
     """批量导入的累计结果（对应 docs/05 §4.1 的 ``summary``）。"""
@@ -521,6 +554,7 @@ async def import_compounds(
     name_column: str | None = None,
     dedupe_strategy: str = "INCHIKEY_SKIP",
     on_error: str = "SKIP_AND_CONTINUE",
+    source_id: str | None = None,
 ) -> ImportOutcome:
     """Import a molecule library file, returning the summary and per-row errors."""
     # 5 万行 SDF 的 RDKit 解析是分钟级同步计算，必须离开事件循环。
@@ -555,6 +589,17 @@ async def import_compounds(
                     name=row.name,
                     user=user,
                     refresh_descriptors=dedupe_strategy == "INCHIKEY_UPDATE",
+                )
+                # 导入到项目即登记项目引用（DATA-01-5）。外层已有 SAVEPOINT，
+                # 这里不再嵌套，避免 5 万行导入多维护 5 万个保存点。
+                await record_project_compound_ref(
+                    db,
+                    project_id=str(project.id),
+                    compound_id=str(compound.id),
+                    user=user,
+                    source_type=COMPOUND_REF_SOURCE_IMPORT,
+                    source_id=source_id,
+                    savepoint=False,
                 )
         except (ValidationException, ConflictException, IntegrityError) as exc:
             outcome.failed += 1
@@ -686,6 +731,19 @@ async def create_candidate(
     )
     db.add(candidate)
     await db.flush()
+    if compound_id:
+        # 候选物进入项目即登记化合物项目引用（DATA-01-5）：手工 / 任务产出分别
+        # 记为 MANUAL / DESIGN，项目化合物列表不再只依赖 candidates 反查。
+        await record_project_compound_ref(
+            db,
+            project_id=str(project.id),
+            compound_id=str(compound_id),
+            user=user,
+            source_type=(
+                COMPOUND_REF_SOURCE_DESIGN if task_id else COMPOUND_REF_SOURCE_MANUAL
+            ),
+            source_id=task_id,
+        )
     return candidate
 
 

@@ -44,6 +44,7 @@ from app.models.quotas import ProjectQuota
 from app.models.refresh_tokens import RefreshToken
 from app.models.data_resources import DataResource, DataResourceRef
 from app.models.exclusions import ExclusionItem, ExclusionList
+from app.models.project_data_grants import CompoundProjectRef, ProjectDataGrant
 
 __all__ = [
     "User",
@@ -72,4 +73,5 @@ __all__ = [
     "RefreshToken",
     "DataResource", "DataResourceRef",
     "ExclusionList", "ExclusionItem",
+    "ProjectDataGrant", "CompoundProjectRef",
 ]
