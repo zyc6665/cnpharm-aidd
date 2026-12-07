@@ -599,6 +599,20 @@ async def delete_project(
         user=current_user,
         allowed_roles={"owner"},
     )
+    # 先锁住 projects 行再清理：与 data_resources.create_ref 的项目级绑定
+    # 串行化（它也先锁同一个 projects 行）。否则并发 create_ref 可能恰好在
+    # ``_delete_project_related_rows`` 清完关联之后、最后 ``DELETE FROM
+    # projects`` 之前插入一行 ref：PG 上外键会让整个删除事务回滚，而此前的
+    # 对象存储删除已经执行、无法撤销，项目就变成「关联还在、对象没了」的
+    # 半删状态。行锁把窗口彻底关掉。
+    locked_project_id = await db.scalar(
+        select(Project.id)
+        .where(Project.id == project_id)
+        .with_for_update()
+    )
+    if locked_project_id is None:
+        # 权限校验之后被并发删除：等价于项目不存在。
+        raise HTTPException(status_code=404, detail="研究项目不存在")
     deleted_id = project.id
     # 删除不可逆，且删完 projects 行就 join 不到名字了：必须在删除前取快照。
     project_name = str(project.name)

@@ -700,6 +700,62 @@ async def test_project_delete_removes_resource_refs(
 
 
 @pytest.mark.asyncio
+async def test_create_ref_after_project_delete_returns_404(
+    api_client, db_session: AsyncSession, users, project: Project
+) -> None:
+    """删除项目后，并发的 ``create_ref`` 必须干净 404，且不破坏删除结果。
+
+    PostgreSQL 上 ``delete_project`` 先对 ``projects`` 行加 ``FOR UPDATE``，
+    ``create_ref`` 在同一 SAVEPOINT 内先锁同一行再写 ref，两个事务因此串行化：
+    删除先提交时，后到的绑定读不到项目直接 404，不会在「refs 已清理、
+    ``projects`` 未删」的窗口插入外键悬挂的关联把删除卡死。SQLite 没有行锁，
+    单测无法复现阻塞，这里用第二个会话验证串行化之后的确定性结果。
+    """
+    project_id = project.id
+    created = await _create_resource(api_client, OWNER)
+    resource_id = created.json()["data"]["resource_id"]
+    bound = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project_id},
+        headers=_headers(OWNER),
+    )
+    assert bound.status_code == 200
+
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{project_id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    other_session_factory = async_sessionmaker(
+        db_session.bind, expire_on_commit=False, autoflush=False
+    )
+    async with other_session_factory() as other:
+        owner = await other.get(User, users[OWNER].id)
+        with pytest.raises(NotFoundException) as excinfo:
+            await resources_service.create_ref(
+                other,
+                resource_id=resource_id,
+                data=DataResourceRefCreate(ref_type="PROJECT", ref_id=project_id),
+                user=owner,
+            )
+        assert excinfo.value.code == 404
+        assert (
+            await other.scalar(
+                select(func.count())
+                .select_from(DataResourceRef)
+                .where(DataResourceRef.project_id == project_id)
+            )
+        ) == 0
+        assert await other.get(Project, project_id) is None
+
+    # 项目删除已提交且资源仍可读：并发绑定没有把删除拖垮。
+    detail = await api_client.get(
+        f"/api/v1/resources/{resource_id}", headers=_headers(OWNER)
+    )
+    assert detail.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_list_refs_requires_current_membership(
     api_client, db_session: AsyncSession, users, project: Project
 ) -> None:

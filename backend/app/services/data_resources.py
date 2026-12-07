@@ -54,7 +54,7 @@ from app.models.data_resources import (
     generate_resource_id,
     generate_resource_ref_id,
 )
-from app.models.projects import ProjectMember
+from app.models.projects import Project, ProjectMember
 from app.models.targets import Target
 from app.models.uploads import Dataset
 from app.models.users import User, UserRole
@@ -519,6 +519,18 @@ async def create_ref(
             if resource is None:
                 raise NotFoundException("数据资源不存在")
             require_resource_bindable(resource, user)
+            # 与项目删除串行化：``delete_project`` 会在清理 ``data_resource_ref``
+            # 之前先锁同一个 ``projects`` 行。顺序固定为「资源行 -> 项目行」，
+            # 删除路径只锁项目行、不碰资源行，因此不会形成死锁环。
+            if (
+                await db.scalar(
+                    select(Project.id)
+                    .where(Project.id == project_id)
+                    .with_for_update()
+                )
+                is None
+            ):
+                raise NotFoundException("研究项目不存在")
             await _require_project_write_access(
                 db, project_id=project_id, user=user
             )
