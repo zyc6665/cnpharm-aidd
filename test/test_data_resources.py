@@ -23,7 +23,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import Header, HTTPException
-from sqlalchemy import create_engine, delete, text
+from sqlalchemy import create_engine, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
@@ -662,6 +662,41 @@ async def test_project_resource_cannot_be_reshared_by_other_member(
         headers=_headers(OWNER),
     )
     assert owner_reshared.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_project_delete_removes_resource_refs(
+    api_client, db_session: AsyncSession, users, project: Project
+) -> None:
+    """删除项目必须先清掉 data_resource_ref，否则 restrictive 外键会阻塞删除。"""
+    project_id = project.id
+    created = await _create_resource(api_client, OWNER)
+    resource_id = created.json()["data"]["resource_id"]
+
+    bound = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project_id},
+        headers=_headers(OWNER),
+    )
+    assert bound.status_code == 200
+
+    deleted = await api_client.delete(
+        f"/api/v1/projects/{project_id}", headers=_headers(OWNER)
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    remaining = await db_session.scalar(
+        select(func.count())
+        .select_from(DataResourceRef)
+        .where(DataResourceRef.project_id == project_id)
+    )
+    assert remaining == 0
+
+    # 资源本身不属于项目，项目删除后仍保留。
+    detail = await api_client.get(
+        f"/api/v1/resources/{resource_id}", headers=_headers(OWNER)
+    )
+    assert detail.status_code == 200
 
 
 @pytest.mark.asyncio

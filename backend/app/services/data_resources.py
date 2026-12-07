@@ -480,21 +480,15 @@ async def create_ref(
 ) -> DataResourceRef:
     """绑定资源到项目/靶点/候选物/化合物/数据集。
 
-    绑定前依次校验：资源可见性 -> 资源可绑定性（私有/项目级只允许创建人/
-    管理员再分享）-> 项目写权限 -> 关联对象存在且属于该项目。
+    资源可见性、可绑定性、项目写权限与关联对象归属全部在 SAVEPOINT 内、
+    拿到 ``DataResource`` 行锁之后判定：并发修改 ``visibility`` 不能抢先提交
+    一个随后变成越权的绑定。
     """
-    resource = await load_resource(db, resource_id, user=user)
-    require_resource_bindable(resource, user)
-
     project_id = data.project_id
     if data.ref_type == REF_TYPE_PROJECT:
         project_id = data.ref_id
-
     if not project_id:
         raise ValidationException("非项目级关联必须指定 project_id")
-
-    await _require_project_write_access(db, project_id=project_id, user=user)
-    await _require_ref_target(db, data=data, project_id=project_id)
 
     ref = DataResourceRef(
         resource_ref_id=generate_resource_ref_id(),
@@ -507,18 +501,28 @@ async def create_ref(
     )
     try:
         async with db.begin_nested():
-            # 在 SAVEPOINT 内复核资源未并发软删除：拿到行锁（DM8/PG 生效，
-            # SQLite 忽略 FOR UPDATE 并以写锁串行化），避免绑定落到已删除资源上。
-            alive = await db.scalar(
-                select(DataResource.resource_id)
-                .where(
-                    DataResource.resource_id == resource_id,
-                    DataResource.deleted_at.is_(None),
-                )
+            # 锁行后再授权：可见性/可绑定性必须基于锁内读到的最新 visibility，
+            # 不能基于锁前的快照；同时顺带复核资源未被并发软删除。
+            locked_conditions: list[Any] = [
+                DataResource.resource_id == resource_id,
+                DataResource.deleted_at.is_(None),
+            ]
+            visible = _visible_condition(user)
+            if visible is not None:
+                locked_conditions.append(visible)
+            resource = await db.scalar(
+                select(DataResource)
+                .where(*locked_conditions)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
-            if alive is None:
+            if resource is None:
                 raise NotFoundException("数据资源不存在")
+            require_resource_bindable(resource, user)
+            await _require_project_write_access(
+                db, project_id=project_id, user=user
+            )
+            await _require_ref_target(db, data=data, project_id=project_id)
             db.add(ref)
             await db.flush()
     except IntegrityError as exc:

@@ -3,7 +3,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import delete as sa_delete
+from sqlalchemy import and_, delete as sa_delete
 from sqlalchemy import func, or_, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,6 +23,7 @@ from app.models.artifacts import (
     ArtifactVersion,
     ArtifactVersionFile,
 )
+from app.models.data_resources import REF_TYPE_PROJECT, DataResourceRef
 from app.models.executions import ExecutionRecord
 from app.models.files import File, FileAccessLog
 from app.models.projects import Organization, Project, ProjectMember
@@ -450,6 +451,21 @@ async def unarchive_project(
 
 
 async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> None:
+    # ``data_resource_ref.project_id`` 是 restrictive 外键（见迁移
+    # 20261207_01）：必须在删除 projects 行之前清掉关联，否则 PG 上会
+    # ForeignKeyViolation 回滚整个删除事务，且此前已执行的存储对象删除无法撤销。
+    # 兼容历史数据：项目级关联的 project_id 与 ref_id 都应指向该项目。
+    await db.execute(
+        sa_delete(DataResourceRef).where(
+            or_(
+                DataResourceRef.project_id == project_id,
+                and_(
+                    DataResourceRef.ref_type == REF_TYPE_PROJECT,
+                    DataResourceRef.ref_id == project_id,
+                ),
+            )
+        )
+    )
     artifact_ids = list(
         (
             await db.execute(select(Artifact.id).where(Artifact.project_id == project_id))
