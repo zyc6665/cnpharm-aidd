@@ -1,0 +1,138 @@
+"""Request schemas for prediction results (ADMET-05 / G3 / D-05 / D-08).
+
+字段长度与《04A-达梦8-DDL/01_create_tables.sql》的 ``prediction_result`` 对齐：
+``metric_group`` 32、``metric_code`` 64、``metric_name`` 128、``value_text``
+500、``unit`` 32、``verdict`` 16、``model_id`` 40、``model_name`` 128、
+``model_version`` 64；``metric_value`` 库内 ``Numeric(18, 6)``，
+``confidence`` 库内 ``Numeric(6, 4)``（取值 0 ~ 1）。
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.models.prediction_results import MAX_BATCH_METRICS
+
+MetricGroup = Literal["AFFINITY", "ADMET", "PHYSICOCHEMICAL"]
+Verdict = Literal["GOOD", "MODERATE", "POOR", "UNKNOWN"]
+SortDirection = Literal["asc", "desc"]
+
+
+class PredictionMetricCreate(BaseModel):
+    """单个指标值。
+
+    ``metric_value`` 与 ``value_text`` 至少给一个：数值指标（logP / TPSA /
+    结合亲和力…）用前者，分级 / 文本指标用后者。``verdict`` 由产出方按阈值
+    规则给出，服务端不重算。
+    """
+
+    metric_group: MetricGroup
+    metric_code: str = Field(min_length=1, max_length=64)
+    metric_name: str | None = Field(default=None, max_length=128)
+    metric_value: float | None = None
+    value_text: str | None = Field(default=None, max_length=500)
+    unit: str | None = Field(default=None, max_length=32)
+    verdict: Verdict | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    model_id: str | None = Field(default=None, max_length=40)
+    model_name: str | None = Field(default=None, max_length=128)
+    model_version: str | None = Field(default=None, max_length=64)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def require_value(self):
+        if self.metric_value is None and not (
+            self.value_text and self.value_text.strip()
+        ):
+            raise ValueError("metric_value or value_text is required")
+        return self
+
+
+class PredictionResultBatchCreate(BaseModel):
+    """一次任务运行产出的指标集（同一任务 / 候选物 / 靶点）。"""
+
+    task_id: str = Field(min_length=1, max_length=40)
+    candidate_id: str | None = Field(default=None, max_length=40)
+    target_id: str | None = Field(default=None, max_length=40)
+    metrics: list[PredictionMetricCreate] = Field(
+        min_length=1, max_length=MAX_BATCH_METRICS
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MetricRangeFilter(BaseModel):
+    """单个指标的数值区间 / 结论过滤。"""
+
+    metric_code: str = Field(min_length=1, max_length=64)
+    min: float | None = None
+    max: float | None = None
+    verdicts: list[Verdict] | None = Field(default=None, max_length=4)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_range(self):
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError("min must not be greater than max")
+        if self.min is None and self.max is None and not self.verdicts:
+            raise ValueError("min, max or verdicts is required")
+        return self
+
+
+class PredictionSortKey(BaseModel):
+    """多键排序：``metric_code`` 的数值，方向 ``asc`` / ``desc``。"""
+
+    metric_code: str = Field(min_length=1, max_length=64)
+    direction: SortDirection = "desc"
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PredictionScreenRequest(BaseModel):
+    """候选物多指标筛查与排序。
+
+    ``bbb_min`` / ``bbb_max`` / ``bbb_verdicts`` 是血脑屏障的常用快捷过滤，
+    等价于 ``metric_filters`` 里 ``metric_code = "BBB"`` 的一项；其余指标
+    （``LOGP`` / ``LOGD`` / ``TPSA`` / ``QED`` / ``BINDING_AFFINITY`` …）走
+    ``metric_filters``。每个候选物只取**最新**的指标值参与过滤与排序。
+    """
+
+    task_id: str | None = Field(default=None, max_length=40)
+    metric_group: MetricGroup | None = None
+    bbb_min: float | None = None
+    bbb_max: float | None = None
+    bbb_verdicts: list[Verdict] | None = Field(default=None, max_length=4)
+    metric_filters: list[MetricRangeFilter] = Field(
+        default_factory=list, max_length=32
+    )
+    sort: list[PredictionSortKey] = Field(default_factory=list, max_length=8)
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_bbb_range(self):
+        if (
+            self.bbb_min is not None
+            and self.bbb_max is not None
+            and self.bbb_min > self.bbb_max
+        ):
+            raise ValueError("bbb_min must not be greater than bbb_max")
+        return self
+
+
+__all__ = [
+    "MetricGroup",
+    "Verdict",
+    "SortDirection",
+    "PredictionMetricCreate",
+    "PredictionResultBatchCreate",
+    "MetricRangeFilter",
+    "PredictionSortKey",
+    "PredictionScreenRequest",
+]

@@ -28,6 +28,7 @@ from app.models.executions import ExecutionRecord
 from app.models.exclusions import ExclusionItem, ExclusionList
 from app.models.project_data_grants import CompoundProjectRef, ProjectDataGrant
 from app.models.files import File, FileAccessLog
+from app.models.prediction_results import PredictionResult
 from app.models.projects import Organization, Project, ProjectMember
 from app.models.quotas import ProjectQuota
 from app.models.statistics import FileStatistics
@@ -621,6 +622,15 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
             except Exception:  # noqa: BLE001 - 单个对象失败不阻塞项目删除
                 logger.warning("删除项目文件对象失败: %s", file_record.id, exc_info=True)
         await db.execute(sa_delete(File).where(File.id.in_(deletable_file_ids)))
+    # 预测结果（PR-2D / ADMET-05）：`prediction_result` 同时外键指向
+    # projects / tasks / candidates / targets。tasks 是 SET NULL 会存活，但
+    # candidates / targets 在本函数后面会被硬删——必须先按 project_id 清掉
+    # 预测结果，否则 PG 上 ForeignKeyViolation 会让整个删除事务回滚（此前已
+    # 执行的存储对象删除无法撤销）。写入路径同样先锁 projects 行，不会在清理
+    # 之后又插回新行。
+    await db.execute(
+        sa_delete(PredictionResult).where(PredictionResult.project_id == project_id)
+    )
     await delete_project_compound_rows(db, project_id=project_id)
     await delete_project_domain_rows(db, project_id=project_id)
     # 配额是项目的一等附属行，必须在删项目之前显式清掉：`project_quotas.project_id`

@@ -30,6 +30,7 @@ from app.api.v1 import (
     data_versions,
     data_resources,
     exclusions,
+    prediction_results,
     project_data_grants,
     project_quotas,
     uploads,
@@ -94,4 +95,9 @@ api_router.include_router(exclusions.router, tags=["排除清单"])
 # `/projects/{id}/data-grants` 与 `/projects/{id}/compound-refs`。
 api_router.include_router(
     project_data_grants.project_router, prefix="/projects", tags=["数据授权"]
+)
+# 预测结果（ADMET-05 / G3 / D-05 / D-08）：项目级
+# `/projects/{id}/prediction-results` 写入、查询与多指标筛查。
+api_router.include_router(
+    prediction_results.project_router, prefix="/projects", tags=["预测结果"]
 )

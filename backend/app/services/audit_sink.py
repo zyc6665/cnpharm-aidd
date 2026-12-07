@@ -63,6 +63,14 @@ def event_to_row(event: AuditEvent) -> dict[str, Any]:
     if event.extra:
         detail.update(event.extra)
 
+    # 项目维度直接落列（可空）：只有事件上下文里确实带了 ``project_id`` 才写，
+    # 不猜归属。``detail`` 里仍保留原值，方便导出追溯包。
+    project_id = None
+    if event.extra:
+        raw_project_id = event.extra.get("project_id")
+        if raw_project_id:
+            project_id = str(raw_project_id)
+
     return {
         "id": event.id,
         "actor": event.user_email or event.user_id or "anonymous",
@@ -75,6 +83,7 @@ def event_to_row(event: AuditEvent) -> dict[str, Any]:
         "resource_type": _upper(event.resource_type.value) if event.resource_type else None,
         "resource_id": event.resource_id,
         "resource_name": event.resource_name,
+        "project_id": project_id,
         "detail": detail,
         "ip": event.client_ip,
         "user_agent": (event.user_agent or "")[:256] or None,
