@@ -1258,6 +1258,36 @@ async def test_idempotency_matching_row_plus_unrelated_constraint_reraises(
 
 
 @pytest.mark.asyncio
+async def test_idempotency_bind_value_text_cannot_mask_unrelated_constraint(
+    service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """绑定参数里的 ``unique constraint failed`` 不能把 NOT NULL 误判为唯一冲突。"""
+    monkeypatch.setattr(idempotency_service, "_dialect_name", lambda _db: "dm")
+    values = {
+        "scope": "u:POST:/api/v1/tasks",
+        # SQLAlchemy 的 str(exc) 会把绑定值带进 [parameters: ...]；该短语不能被
+        # 当成驱动诊断信息，否则下面的 NOT NULL 违反会被重复行检查吞掉。
+        "key": "k-unique constraint failed-in-bind-value",
+        "request_hash": "h" * 64,
+        "state": "IN_PROGRESS",
+        "response_status": None,
+        "response_body": None,
+        "user_id": None,
+        "resource_type": None,
+        "resource_id": None,
+        "expires_at": utcnow() + timedelta(hours=1),
+    }
+    async with service_dm8_session_factory() as session:
+        assert await idempotency_service._try_insert(session, values) is True
+
+        values["request_hash"] = None  # NOT NULL 违反；同 scope/key 行确实存在
+        with pytest.raises(IntegrityError) as excinfo:
+            await idempotency_service._try_insert(session, values)
+        assert "NOT NULL constraint failed" in str(excinfo.value.orig)
+        assert "unique constraint failed" not in str(excinfo.value.orig)
+
+
+@pytest.mark.asyncio
 async def test_idempotency_fallback_reraises_unrelated_integrity_error(
     service_dm8_session_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

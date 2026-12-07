@@ -20,8 +20,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy.exc import IntegrityError
 
 
@@ -47,35 +45,38 @@ _UNIQUE_VIOLATION_CLASS_NAMES = frozenset(
 
 
 def _collect_error_codes(exc: IntegrityError) -> set[str]:
-    """收集异常本身及其 ``orig`` 上可能承载的错误码。"""
-    codes: set[str] = set()
-    objects: list[Any] = [exc]
-    orig = getattr(exc, "orig", None)
-    if orig is not None:
-        objects.append(orig)
+    """收集驱动原始异常 ``exc.orig`` 上可能承载的错误码。
 
-    for obj in objects:
-        for attr in ("sqlstate", "pgcode", "code", "errno", "dm_error_code"):
-            value = getattr(obj, attr, None)
-            if value is not None:
-                codes.add(str(value).strip())
-        for arg in getattr(obj, "args", ()) or ():
-            if isinstance(arg, int):
-                codes.add(str(arg))
-                continue
-            if isinstance(arg, str):
-                text = arg.strip()
-                if text and text.lstrip("-").isdigit():
-                    codes.add(text)
+    只读取 ``orig``，不读取 SQLAlchemy 包装后的 ``exc``：``str(exc)`` 会附带
+    ``[SQL: ...]`` 与 ``[parameters: ...]``，绑定值里的文本不能被当成驱动诊断。
+    """
+    orig = getattr(exc, "orig", None)
+    if orig is None:
+        return set()
+
+    codes: set[str] = set()
+    for attr in ("sqlstate", "pgcode", "code", "errno", "dm_error_code"):
+        value = getattr(orig, attr, None)
+        if value is not None:
+            codes.add(str(value).strip())
+    for arg in getattr(orig, "args", ()) or ():
+        if isinstance(arg, int):
+            codes.add(str(arg))
+            continue
+        if isinstance(arg, str):
+            text = arg.strip()
+            if text and text.lstrip("-").isdigit():
+                codes.add(text)
     return codes
 
 
 def _error_messages(exc: IntegrityError) -> str:
-    parts: list[str] = [str(exc)]
+    """只拼接驱动原始异常的诊断消息，绝不读取包装异常或绑定参数。"""
     orig = getattr(exc, "orig", None)
-    if orig is not None:
-        parts.append(str(orig))
-        parts.extend(str(arg) for arg in getattr(orig, "args", ()) or ())
+    if orig is None:
+        return ""
+    parts: list[str] = [str(orig)]
+    parts.extend(str(arg) for arg in getattr(orig, "args", ()) or ())
     return " ".join(parts).lower()
 
 
@@ -94,12 +95,11 @@ def is_unique_violation_error(exc: IntegrityError) -> bool:
         return True
 
     orig = getattr(exc, "orig", None)
-    candidates = [type(exc).__name__]
-    if orig is not None:
-        candidates.append(type(orig).__name__)
-    for name in candidates:
-        if name.lower() in _UNIQUE_VIOLATION_CLASS_NAMES:
-            return True
+    if (
+        orig is not None
+        and type(orig).__name__.lower() in _UNIQUE_VIOLATION_CLASS_NAMES
+    ):
+        return True
 
     messages = _error_messages(exc)
     return any(fragment in messages for fragment in _UNIQUE_VIOLATION_MESSAGES)
