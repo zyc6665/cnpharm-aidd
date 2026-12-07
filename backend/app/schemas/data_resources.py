@@ -49,6 +49,16 @@ ResourceStatus = Literal["ACTIVE", "INACTIVE", "ARCHIVED"]
 
 RefType = Literal["PROJECT", "TARGET", "CANDIDATE", "COMPOUND", "DATASET"]
 
+#: ``data_resource`` 库内 NOT NULL 的字段：PATCH 显式传 ``null`` 必须拒绝（422），
+#: 不能把 ``None`` 透传到 UPDATE 语句里变成非空约束错误。
+PATCH_NON_NULLABLE_FIELDS = (
+    "resource_name",
+    "resource_type",
+    "update_status",
+    "visibility",
+    "status",
+)
+
 
 class DataResourceCreate(BaseModel):
     """新建专业数据资源。"""
@@ -97,8 +107,12 @@ class DataResourceUpdate(BaseModel):
 
     @model_validator(mode="after")
     def require_change(self):
-        if not (self.model_fields_set - {"version"}):
+        changed = self.model_fields_set - {"version"}
+        if not changed:
             raise ValueError("at least one resource field is required")
+        for name in changed.intersection(PATCH_NON_NULLABLE_FIELDS):
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} must not be null")
         return self
 
 

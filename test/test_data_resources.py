@@ -23,7 +23,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import Header, HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, delete, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
@@ -43,6 +43,7 @@ from app.database.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.data_resources import DataResource, DataResourceRef  # noqa: E402
 from app.models.projects import Organization, Project, ProjectMember  # noqa: E402
+from app.models.targets import Target  # noqa: E402
 from app.models.users import User, UserRole, UserStatus  # noqa: E402
 from app.schemas.data_resources import (  # noqa: E402
     DataResourceCreate,
@@ -504,6 +505,234 @@ async def test_non_project_ref_requires_project_id(api_client, users) -> None:
     assert invalid.status_code == 422
 
 
+async def _create_project(
+    db: AsyncSession, *, created_by: str, name: str, slug: str
+) -> Project:
+    organization = Organization(name=f"{name} Org", slug=slug)
+    db.add(organization)
+    await db.flush()
+    project = Project(
+        organization_id=organization.id,
+        created_by=created_by,
+        name=name,
+        status="active",
+    )
+    db.add(project)
+    await db.flush()
+    db.add(ProjectMember(project_id=project.id, user_id=created_by, role="owner"))
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+@pytest.mark.asyncio
+async def test_ref_bind_validates_target_ownership(
+    api_client, db_session: AsyncSession, users, project: Project
+) -> None:
+    created = await _create_resource(api_client, OWNER)
+    resource_id = created.json()["data"]["resource_id"]
+
+    own_target = Target(
+        project_id=project.id, created_by=users[OWNER].id, name="EGFR"
+    )
+    other_project = await _create_project(
+        db_session, created_by=users[OUTSIDER].id, name="Other program", slug="other"
+    )
+    foreign_target = Target(
+        project_id=other_project.id, created_by=users[OUTSIDER].id, name="KRAS"
+    )
+    db_session.add_all([own_target, foreign_target])
+    await db_session.commit()
+
+    missing = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "TARGET", "ref_id": "target-does-not-exist", "project_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert missing.status_code == 404
+
+    foreign = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "TARGET", "ref_id": foreign_target.id, "project_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert foreign.status_code == 404
+
+    accepted = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "TARGET", "ref_id": own_target.id, "project_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["data"]["ref_id"] == own_target.id
+
+
+@pytest.mark.asyncio
+async def test_private_resource_never_leaks_through_project_ref(
+    api_client, users, project: Project
+) -> None:
+    private = await _create_resource(
+        api_client,
+        OWNER,
+        resource_code="PRIVATE-LIB",
+        resource_name="私有库",
+        visibility="PRIVATE",
+    )
+    private_id = private.json()["data"]["resource_id"]
+
+    # 其他项目成员既不能绑定，也看不到该资源。
+    viewer_bind = await api_client.post(
+        f"/api/v1/resources/{private_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project.id},
+        headers=_headers(VIEWER),
+    )
+    assert viewer_bind.status_code == 404
+    assert (
+        await api_client.get(f"/api/v1/resources/{private_id}", headers=_headers(VIEWER))
+    ).status_code == 404
+
+    # 创建人可以绑定；即便如此，其他项目成员也不能通过项目资源列表看到它。
+    owner_bind = await api_client.post(
+        f"/api/v1/resources/{private_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert owner_bind.status_code == 200
+
+    viewer_resources = await api_client.get(
+        f"/api/v1/projects/{project.id}/resources", headers=_headers(VIEWER)
+    )
+    assert viewer_resources.status_code == 200
+    assert viewer_resources.json()["data"]["total"] == 0
+
+    viewer_list = await api_client.get("/api/v1/resources", headers=_headers(VIEWER))
+    assert "PRIVATE-LIB" not in {
+        item["resource_code"] for item in viewer_list.json()["data"]["items"]
+    }
+
+    owner_resources = await api_client.get(
+        f"/api/v1/projects/{project.id}/resources", headers=_headers(OWNER)
+    )
+    assert owner_resources.json()["data"]["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_project_resource_cannot_be_reshared_by_other_member(
+    api_client, db_session: AsyncSession, users, project: Project
+) -> None:
+    project_resource = await _create_resource(
+        api_client,
+        OWNER,
+        resource_code="PROJECT-LIB",
+        resource_name="项目共享库",
+        visibility="PROJECT",
+    )
+    resource_id = project_resource.json()["data"]["resource_id"]
+
+    first_bind = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert first_bind.status_code == 200
+
+    second_project = await _create_project(
+        db_session, created_by=users[VIEWER].id, name="Second program", slug="second"
+    )
+    # 创建人 OWNER 也必须对目标项目有写权限才能再绑定。
+    db_session.add(
+        ProjectMember(
+            project_id=second_project.id, user_id=users[OWNER].id, role="owner"
+        )
+    )
+    await db_session.commit()
+
+    # 非创建人的项目成员即使对目标项目有写权限，也不能把 PROJECT 资源再分享。
+    reshared = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": second_project.id},
+        headers=_headers(VIEWER),
+    )
+    assert reshared.status_code == 403
+
+    # 创建人可以再绑定到别的项目。
+    owner_reshared = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": second_project.id},
+        headers=_headers(OWNER),
+    )
+    assert owner_reshared.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_list_refs_requires_current_membership(
+    api_client, db_session: AsyncSession, users, project: Project
+) -> None:
+    created = await _create_resource(api_client, OWNER)
+    resource_id = created.json()["data"]["resource_id"]
+    bound = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project.id},
+        headers=_headers(VIEWER),
+    )
+    assert bound.status_code == 403  # viewer 无写权限，先由 OWNER 绑定
+
+    bound = await api_client.post(
+        f"/api/v1/resources/{resource_id}/refs",
+        json={"ref_type": "PROJECT", "ref_id": project.id},
+        headers=_headers(OWNER),
+    )
+    assert bound.status_code == 200
+
+    before = await api_client.get(
+        f"/api/v1/resources/{resource_id}/refs", headers=_headers(VIEWER)
+    )
+    assert len(before.json()["data"]) == 1
+
+    await db_session.execute(
+        delete(ProjectMember).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.user_id == users[VIEWER].id,
+        )
+    )
+    await db_session.commit()
+
+    after = await api_client.get(
+        f"/api/v1/resources/{resource_id}/refs", headers=_headers(VIEWER)
+    )
+    assert after.status_code == 200
+    assert after.json()["data"] == []
+
+    scoped = await api_client.get(
+        f"/api/v1/resources/{resource_id}/refs?project_id={project.id}",
+        headers=_headers(VIEWER),
+    )
+    assert scoped.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_patch_rejects_explicit_null_for_non_nullable_fields(api_client, users) -> None:
+    created = await _create_resource(api_client, OWNER)
+    resource_id = created.json()["data"]["resource_id"]
+
+    for field in ("resource_name", "resource_type", "update_status", "visibility", "status"):
+        rejected = await api_client.patch(
+            f"/api/v1/resources/{resource_id}",
+            json={"version": 1, field: None},
+            headers=_headers(OWNER),
+        )
+        assert rejected.status_code == 422, field
+
+    # 可空字段仍允许显式清空。
+    cleared = await api_client.patch(
+        f"/api/v1/resources/{resource_id}",
+        json={"version": 1, "source_org": None},
+        headers=_headers(OWNER),
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["data"]["source_org"] is None
+
+
 # ---------------------------------------------------------------------------
 # DM8 async session adapter round-trip
 # ---------------------------------------------------------------------------
@@ -684,3 +913,26 @@ def test_data_resource_migration_upgrade_downgrade(tmp_path: Path) -> None:
             "SELECT version_num FROM alembic_version"
         ).fetchone()
     assert version_again is not None and version_again[0] == "20261207_01"
+
+
+def test_data_resource_migration_offline_sql(tmp_path: Path) -> None:
+    """``alembic upgrade ... --sql`` 不得因 ``inspect`` 抛 NoInspectionAvailable。"""
+    env = os.environ.copy()
+    env["DATABASE_URL"] = (
+        f"sqlite+aiosqlite:///{(tmp_path / 'offline.db').as_posix()}"
+    )
+
+    offline = _run_alembic(
+        ["upgrade", "20261202_01:20261207_01", "--sql"], env=env
+    )
+    assert offline.returncode == 0, offline.stderr or offline.stdout
+    script = offline.stdout.upper()
+    assert "CREATE TABLE DATA_RESOURCE" in script
+    assert "CREATE TABLE DATA_RESOURCE_REF" in script
+    assert "IDX_DATA_RESOURCE_RESOURCE_CODE" in script
+
+    downgrade = _run_alembic(
+        ["downgrade", "20261207_01:20261202_01", "--sql"], env=env
+    )
+    assert downgrade.returncode == 0, downgrade.stderr or downgrade.stdout
+    assert "DROP TABLE DATA_RESOURCE" in downgrade.stdout.upper()

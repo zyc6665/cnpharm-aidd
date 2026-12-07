@@ -9,7 +9,8 @@
   （PostgreSQL ``23505`` / SQLite ``UNIQUE constraint failed`` / DM8 ``-6602``）；
 - 资源与项目/靶点/候选物/化合物/数据集的关联（DATA-04-3、DATA-04-4）；
 - 可见性：普通用户可见 ``PLATFORM`` 资源、自己创建的资源，以及被自己所属
-  项目引用的资源；平台管理员可见全部。
+  项目引用的 ``PROJECT`` 资源；``PRIVATE`` 资源只有创建人或管理员可见，
+  **不会**通过项目关联泄漏给其他成员；平台管理员可见全部。
 
 权限口径：
 - 创建：任意已认证用户；
@@ -25,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,15 +40,23 @@ from app.common.exceptions import (
 from app.common.search import LIKE_ESCAPE, like_pattern
 from app.common.time import isoformat_utc, utcnow
 from app.database.errors import is_unique_violation_error
+from app.models.compounds import Candidate, Compound
 from app.models.data_resources import (
+    REF_TYPE_CANDIDATE,
+    REF_TYPE_COMPOUND,
+    REF_TYPE_DATASET,
     REF_TYPE_PROJECT,
+    REF_TYPE_TARGET,
     RESOURCE_VISIBILITY_PLATFORM,
+    RESOURCE_VISIBILITY_PROJECT,
     DataResource,
     DataResourceRef,
     generate_resource_id,
     generate_resource_ref_id,
 )
 from app.models.projects import ProjectMember
+from app.models.targets import Target
+from app.models.uploads import Dataset
 from app.models.users import User, UserRole
 from app.schemas.data_resources import (
     DataResourceCreate,
@@ -74,8 +83,26 @@ def _user_id(user: Any) -> str | None:
     return str(value) if value is not None else None
 
 
+def _expunge_if_present(db: AsyncSession, instance: Any) -> None:
+    """SAVEPOINT 回滚后把失败的 ORM 实例从 session 摘掉。
+
+    ``begin_nested()`` 回滚只撤销库内写入，失败对象可能仍挂在 session 的
+    new/pending 集合里；不摘掉它，后续 flush/commit 会把同一条坏数据再插一遍。
+    """
+    if instance in db:
+        db.expunge(instance)
+
+
 def _visible_condition(user: Any):
-    """返回普通用户的资源可见性条件；管理员返回 ``None``（不加限制）。"""
+    """返回普通用户的资源可见性条件；管理员返回 ``None``（不加限制）。
+
+    规则（DATA-04 可见性口径）：
+
+    - ``PLATFORM``：所有已认证用户可见；
+    - ``PROJECT``：仅当资源被调用者所属项目引用时可见；
+    - ``PRIVATE``：**只有创建人或管理员可见**，即使资源被管理员绑定到某个
+      项目，也不能通过 ``data_resource_ref`` 泄漏给其他项目成员。
+    """
     if is_admin(user):
         return None
     user_id = _user_id(user)
@@ -86,14 +113,33 @@ def _visible_condition(user: Any):
     member_projects = select(ProjectMember.project_id).where(
         ProjectMember.user_id == user_id
     )
-    referenced_resource_ids = select(DataResourceRef.resource_id).where(
+    project_shared_resource_ids = select(DataResourceRef.resource_id).where(
         DataResourceRef.project_id.in_(member_projects)
     )
     return or_(
         DataResource.visibility == RESOURCE_VISIBILITY_PLATFORM,
         DataResource.created_by == user_id,
-        DataResource.resource_id.in_(referenced_resource_ids),
+        and_(
+            DataResource.visibility == RESOURCE_VISIBILITY_PROJECT,
+            DataResource.resource_id.in_(project_shared_resource_ids),
+        ),
     )
+
+
+def require_resource_bindable(resource: DataResource, user: Any) -> None:
+    """校验资源能否被绑定到项目（跨项目再分享的收口）。
+
+    - 管理员与资源创建人可绑定任意资源；
+    - 普通用户只能绑定 ``PLATFORM`` 资源；``PROJECT`` / ``PRIVATE`` 资源
+      只属于其创建人，不能被其他项目成员二次分享到别的项目。
+    """
+    if is_admin(user):
+        return
+    if resource.created_by and resource.created_by == _user_id(user):
+        return
+    if resource.visibility == RESOURCE_VISIBILITY_PLATFORM:
+        return
+    raise ForbiddenException("没有将该数据资源绑定到项目的权限")
 
 
 def require_resource_manage(resource: DataResource, user: Any) -> None:
@@ -216,23 +262,37 @@ async def _load_ref(db: AsyncSession, resource_ref_id: str) -> DataResourceRef:
 async def create_resource(
     db: AsyncSession, *, data: DataResourceCreate, user: User
 ) -> DataResource:
-    """新建资源；``resource_code`` 冲突返回 409。"""
+    """新建资源；``resource_code`` 冲突返回 409。
+
+    插入放在 SAVEPOINT（``begin_nested``）里：唯一约束冲突只回滚这一条插入，
+    外层事务保持可用；随后再按 ``resource_code`` 复核冲突行确实存在，避免把
+    NOT NULL / CHECK 等无关约束错误误报成 409。
+    """
     resource = DataResource(
         resource_id=generate_resource_id(),
         created_by=_user_id(user),
         **data.model_dump(),
     )
-    db.add(resource)
     try:
-        await db.commit()
+        async with db.begin_nested():
+            db.add(resource)
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
-        if is_unique_violation_error(exc):
-            raise ConflictException(
-                "资源编码已存在",
-                detail={"resource_code": data.resource_code},
-            ) from exc
-        raise
+        _expunge_if_present(db, resource)
+        if not is_unique_violation_error(exc):
+            raise
+        existing = await db.scalar(
+            select(DataResource.resource_id).where(
+                DataResource.resource_code == data.resource_code
+            )
+        )
+        if existing is None:
+            raise
+        raise ConflictException(
+            "资源编码已存在",
+            detail={"resource_code": data.resource_code},
+        ) from exc
+    await db.commit()
     await db.refresh(resource)
     return resource
 
@@ -367,6 +427,50 @@ async def soft_delete_resource(
 # ---------------------------------------------------------------------------
 
 
+async def _require_ref_target(
+    db: AsyncSession, *, data: DataResourceRefCreate, project_id: str
+) -> None:
+    """校验客户端提交的 ``ref_id`` 真实存在且属于声明项目。
+
+    不能盲信客户端传入的 ``ref_id``/``project_id``：否则可以把资源绑定到
+    任意越权对象上，或借 404/409 差异探测其他项目的对象是否存在。
+
+    - ``TARGET`` / ``CANDIDATE`` / ``DATASET``：对象必须存在且
+      ``obj.project_id == project_id``；
+    - ``COMPOUND``：化合物是平台级去重主表（无 ``project_id``），只校验存在；
+      项目归属由前面的 ``require_project_role`` 保证调用者对该项目有写权限；
+    - ``PROJECT``：``require_project_role`` 已校验项目存在与访问权限。
+    """
+    if data.ref_type == REF_TYPE_PROJECT:
+        return
+
+    if data.ref_type == REF_TYPE_TARGET:
+        target = await db.get(Target, data.ref_id)
+        if target is None or target.project_id != project_id:
+            raise NotFoundException("关联对象不存在或不属于该项目")
+        return
+
+    if data.ref_type == REF_TYPE_CANDIDATE:
+        candidate = await db.get(Candidate, data.ref_id)
+        if candidate is None or candidate.project_id != project_id:
+            raise NotFoundException("关联对象不存在或不属于该项目")
+        return
+
+    if data.ref_type == REF_TYPE_DATASET:
+        dataset = await db.get(Dataset, data.ref_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise NotFoundException("关联对象不存在或不属于该项目")
+        return
+
+    if data.ref_type == REF_TYPE_COMPOUND:
+        compound = await db.get(Compound, data.ref_id)
+        if compound is None:
+            raise NotFoundException("关联对象不存在")
+        return
+
+    raise ValidationException("不支持的关联对象类型")
+
+
 async def create_ref(
     db: AsyncSession,
     *,
@@ -374,17 +478,23 @@ async def create_ref(
     data: DataResourceRefCreate,
     user: User,
 ) -> DataResourceRef:
-    """绑定资源到项目/靶点/候选物/化合物/数据集。"""
-    await load_resource(db, resource_id, user=user)
+    """绑定资源到项目/靶点/候选物/化合物/数据集。
+
+    绑定前依次校验：资源可见性 -> 资源可绑定性（私有/项目级只允许创建人/
+    管理员再分享）-> 项目写权限 -> 关联对象存在且属于该项目。
+    """
+    resource = await load_resource(db, resource_id, user=user)
+    require_resource_bindable(resource, user)
 
     project_id = data.project_id
     if data.ref_type == REF_TYPE_PROJECT:
         project_id = data.ref_id
 
-    if project_id:
-        await _require_project_write_access(db, project_id=project_id, user=user)
-    else:  # pragma: no cover - schema 已保证非 PROJECT 关联必须带 project_id
+    if not project_id:
         raise ValidationException("非项目级关联必须指定 project_id")
+
+    await _require_project_write_access(db, project_id=project_id, user=user)
+    await _require_ref_target(db, data=data, project_id=project_id)
 
     ref = DataResourceRef(
         resource_ref_id=generate_resource_ref_id(),
@@ -395,21 +505,44 @@ async def create_ref(
         usage_note=data.usage_note,
         created_by=_user_id(user),
     )
-    db.add(ref)
     try:
-        await db.commit()
+        async with db.begin_nested():
+            # 在 SAVEPOINT 内复核资源未并发软删除：拿到行锁（DM8/PG 生效，
+            # SQLite 忽略 FOR UPDATE 并以写锁串行化），避免绑定落到已删除资源上。
+            alive = await db.scalar(
+                select(DataResource.resource_id)
+                .where(
+                    DataResource.resource_id == resource_id,
+                    DataResource.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            if alive is None:
+                raise NotFoundException("数据资源不存在")
+            db.add(ref)
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
-        if is_unique_violation_error(exc):
-            raise ConflictException(
-                "该资源已绑定到同一对象",
-                detail={
-                    "resource_id": resource_id,
-                    "ref_type": data.ref_type,
-                    "ref_id": data.ref_id,
-                },
-            ) from exc
-        raise
+        _expunge_if_present(db, ref)
+        if not is_unique_violation_error(exc):
+            raise
+        existing = await db.scalar(
+            select(DataResourceRef.resource_ref_id).where(
+                DataResourceRef.resource_id == resource_id,
+                DataResourceRef.ref_type == data.ref_type,
+                DataResourceRef.ref_id == data.ref_id,
+            )
+        )
+        if existing is None:
+            raise
+        raise ConflictException(
+            "该资源已绑定到同一对象",
+            detail={
+                "resource_id": resource_id,
+                "ref_type": data.ref_type,
+                "ref_id": data.ref_id,
+            },
+        ) from exc
+    await db.commit()
     await db.refresh(ref)
     return ref
 
@@ -423,9 +556,17 @@ async def list_refs(
 ) -> list[DataResourceRef]:
     """列出调用者可见的资源关联。
 
-    普通用户只看到自己所属项目的关联或自己创建的关联；管理员看到全部。
+    普通用户只看到「当前仍是项目成员」的项目关联，或不属于任何项目的、
+    自己创建的关联；管理员看到全部。撤销项目成员后不能再凭 ``created_by``
+    看到该项目的历史关联。
     """
     await load_resource(db, resource_id, user=user)
+
+    if project_id and not is_admin(user):
+        # 显式按项目过滤时先校验当前成员身份；非成员/项目不存在统一 404。
+        await load_project_membership(
+            db, project_id=project_id, user_id=_user_id(user)
+        )
 
     conditions: list[Any] = [DataResourceRef.resource_id == resource_id]
     if project_id:
@@ -438,7 +579,10 @@ async def list_refs(
         conditions.append(
             or_(
                 DataResourceRef.project_id.in_(member_projects),
-                DataResourceRef.created_by == user_id,
+                and_(
+                    DataResourceRef.project_id.is_(None),
+                    DataResourceRef.created_by == user_id,
+                ),
             )
         )
 
@@ -496,24 +640,31 @@ async def list_project_resources(
     update_status: str | None = None,
     visibility: str | None = None,
 ) -> tuple[list[DataResource], int]:
-    """列出绑定到指定项目、且调用者是项目成员的资源。"""
+    """列出绑定到指定项目、且调用者是项目成员的资源。
+
+    用 ``EXISTS`` 关联代替 ``SELECT DISTINCT``：达梦 DM8 默认不允许对
+    ``CLOB``（``description`` / ``scope_description`` / ``usage_restriction``）
+    做 ``DISTINCT``，而 ``EXISTS`` 在 PostgreSQL / DM8 / SQLite 上语义一致。
+    """
     await load_project_membership(db, project_id=project_id, user_id=_user_id(user))
 
-    base_conditions: list[Any] = [
-        DataResourceRef.project_id == project_id,
-        DataResource.deleted_at.is_(None),
-    ]
+    conditions: list[Any] = [DataResource.deleted_at.is_(None)]
+    visible = _visible_condition(user)
+    if visible is not None:
+        # 私有资源只对创建人/管理员可见：即便被管理员绑定到项目，也不能
+        # 通过项目资源列表泄漏给其他成员。
+        conditions.append(visible)
     if resource_type:
-        base_conditions.append(DataResource.resource_type == resource_type)
+        conditions.append(DataResource.resource_type == resource_type)
     if status:
-        base_conditions.append(DataResource.status == status)
+        conditions.append(DataResource.status == status)
     if update_status:
-        base_conditions.append(DataResource.update_status == update_status)
+        conditions.append(DataResource.update_status == update_status)
     if visibility:
-        base_conditions.append(DataResource.visibility == visibility)
+        conditions.append(DataResource.visibility == visibility)
     if keyword:
         pattern = like_pattern(keyword)
-        base_conditions.append(
+        conditions.append(
             or_(
                 DataResource.resource_name.ilike(pattern, escape=LIKE_ESCAPE),
                 DataResource.resource_code.ilike(pattern, escape=LIKE_ESCAPE),
@@ -522,20 +673,23 @@ async def list_project_resources(
             )
         )
 
-    base = (
-        select(DataResource)
-        .join(DataResourceRef, DataResourceRef.resource_id == DataResource.resource_id)
-        .where(*base_conditions)
-        .distinct()
+    conditions.append(
+        select(DataResourceRef.resource_ref_id)
+        .where(
+            DataResourceRef.resource_id == DataResource.resource_id,
+            DataResourceRef.project_id == project_id,
+        )
+        .correlate(DataResource)
+        .exists()
     )
+
     total = await db.scalar(
-        select(func.count(func.distinct(DataResource.resource_id)))
-        .select_from(DataResource)
-        .join(DataResourceRef, DataResourceRef.resource_id == DataResource.resource_id)
-        .where(*base_conditions)
+        select(func.count()).select_from(DataResource).where(*conditions)
     )
     result = await db.execute(
-        base.order_by(DataResource.created_at.desc(), DataResource.resource_id.desc())
+        select(DataResource)
+        .where(*conditions)
+        .order_by(DataResource.created_at.desc(), DataResource.resource_id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -546,6 +700,7 @@ __all__ = [
     "WRITE_ROLES",
     "is_admin",
     "require_resource_manage",
+    "require_resource_bindable",
     "serialize_resource",
     "serialize_ref",
     "load_resource",
