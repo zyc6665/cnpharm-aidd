@@ -71,10 +71,8 @@ def _molecule_from_smiles(smiles: str) -> Any:
     return molecule
 
 
-def inchikey_of(smiles: str) -> str:
-    """Compute the InChIKey for a SMILES string (raises ``ValidationException``)."""
-    Chem, _, _, _ = _require_rdkit()
-    molecule = _molecule_from_smiles(smiles)
+def _inchikey_for_molecule(molecule: Any) -> str:
+    """Compute the InChIKey for an already-parsed molecule."""
     try:
         from rdkit.Chem import inchi
 
@@ -86,19 +84,26 @@ def inchikey_of(smiles: str) -> str:
     return key
 
 
+def inchikey_of(smiles: str) -> str:
+    """Compute the InChIKey for a SMILES string (raises ``ValidationException``)."""
+    molecule = _molecule_from_smiles(smiles)
+    return _inchikey_for_molecule(molecule)
+
+
+def inchikey_of_molecule(molecule: Any) -> str:
+    """Compute the InChIKey for an RDKit molecule parsed elsewhere."""
+    return _inchikey_for_molecule(molecule)
+
+
 def describe_smiles(smiles: str) -> MoleculeDescriptor:
     """Parse a SMILES once and return identity + the six LR properties."""
     Chem, Descriptors, _, _ = _require_rdkit()
     molecule = _molecule_from_smiles(smiles)
     try:
-        from rdkit.Chem import inchi
         from rdkit.Chem import QED
-
-        inchikey = str(inchi.MolToInchiKey(molecule) or "").strip()
     except Exception as exc:  # pragma: no cover
-        raise ValidationException("InChIKey 计算失败，请检查分子结构是否完整") from exc
-    if not inchikey:
-        raise ValidationException("InChIKey 计算为空，分子结构可能不完整")
+        raise ValidationException("服务器未安装 RDKit，无法解析分子结构") from exc
+    inchikey = _inchikey_for_molecule(molecule)
 
     props: dict[str, Any] = {}
     try:
@@ -155,18 +160,30 @@ def fingerprints_of(smiles: str) -> FingerprintPayload:
     return _fingerprints_for_molecule(molecule)
 
 
-def fingerprints_from_molblock(block: str) -> FingerprintPayload:
-    """Compute fingerprints from a V2000/V3000 MolBlock (SDF record fallback).
+def fingerprints_of_molecule(molecule: Any) -> FingerprintPayload:
+    """Compute fingerprints for an RDKit molecule parsed elsewhere."""
+    return _fingerprints_for_molecule(molecule)
 
-    排除清单的 ``structure_text`` 允许保存原始结构文本；专利来源常见 SDF/MolBlock
-    而不是 SMILES。这里提供与 :func:`fingerprints_of` 同口径的指纹计算，供相似度
-    过滤对非 SMILES 结构兜底。含 ``$$$$`` 分隔符时只取第一条记录。
+
+def _molecule_from_molblock(block: str) -> Any:
+    """Parse exactly one V2000/V3000 MolBlock/SDF record.
+
+    排除清单的 ``structure_text`` 允许保存原始结构文本，专利来源常见 SDF/MolBlock
+    而不是 SMILES。这里坚持「单分子」口径：文本里出现多条 ``$$$$`` 记录时显式
+    拒绝，而不是静默只取第一条、把后续分子丢掉。
+
+    ``removeHs=True`` 让带显式氢的 MolBlock 与同结构 SMILES 得到一致的指纹。
     """
     Chem, _, _, _ = _require_rdkit()
     text = (block or "").strip()
     if not text:
         raise ValidationException("结构文本不能为空")
-    record = text.split("$$$$", 1)[0]
+    records = [segment for segment in text.split("$$$$") if segment.strip()]
+    if not records:
+        raise ValidationException("结构文本不能为空")
+    if len(records) > 1:
+        raise ValidationException("结构文本包含多条 SDF 记录，单次只能解析一个分子")
+    record = records[0].strip()
     lines = record.splitlines()
     counts_index = next(
         (
@@ -181,10 +198,26 @@ def fingerprints_from_molblock(block: str) -> FingerprintPayload:
         # program / comment / counts 四行头整体上移。按 counts 行位置补齐头部，
         # 让 RDKit 能按标准 MolBlock 解析。
         record = "\n" * (3 - counts_index) + record
-    molecule = Chem.MolFromMolBlock(record, sanitize=True, removeHs=False)
+    molecule = Chem.MolFromMolBlock(record, sanitize=True, removeHs=True)
     if molecule is None:
         raise ValidationException("结构文本无法解析为分子")
-    return _fingerprints_for_molecule(molecule)
+    return molecule
+
+
+def fingerprints_from_molblock(block: str) -> FingerprintPayload:
+    """Compute fingerprints from a single MolBlock/SDF record."""
+    return _fingerprints_for_molecule(_molecule_from_molblock(block))
+
+
+def molecule_from_structure_text(structure_text: str) -> Any:
+    """Parse raw structure text: SMILES first, then a single MolBlock record."""
+    text = (structure_text or "").strip()
+    if not text:
+        raise ValidationException("结构文本不能为空")
+    try:
+        return _molecule_from_smiles(text)
+    except ValidationException:
+        return _molecule_from_molblock(text)
 
 
 def _pack_bits(fingerprint: Any) -> bytes:

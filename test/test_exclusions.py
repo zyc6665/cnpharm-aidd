@@ -477,6 +477,20 @@ async def test_compound_reference_requires_project_visibility(
     )
     assert foreign_only.status_code == 404
 
+    # 「全局不存在」与「存在但不在本项目」必须给出完全相同的 404 文案，
+    # 否则调用方可以据此探测其他项目的化合物 ID。
+    missing_compound = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}/items",
+        json={"items": [{"compound_id": "cmp_missing"}]},
+        headers=_headers(OWNER),
+    )
+    assert missing_compound.status_code == 404
+    assert (
+        missing_compound.json()["message"]
+        == foreign_only.json()["message"]
+        == "化合物不存在"
+    )
+
     # 同时提供 smiles 也不能绕过 compound_id 的项目可见性校验。
     foreign_with_smiles = await api_client.post(
         f"/api/v1/exclusion-lists/{list_id}/items",
@@ -603,6 +617,8 @@ async def test_filter_parses_molblock_reference(api_client, project) -> None:
     """非 SMILES 的 SDF/MolBlock 参考条目要能兜底计算指纹。"""
     from rdkit import Chem
 
+    from app.chemistry.molecule_properties import describe_smiles
+
     block = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO"))
     created = await _create_list(
         api_client,
@@ -621,9 +637,112 @@ async def test_filter_parses_molblock_reference(api_client, project) -> None:
     data = response.json()["data"]
     assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
     assert data["excluded"][0]["similarity"] == 1.0
-    assert data["excluded"][0]["matched_inchikey"] is None
+    # MolBlock 条目入库时没有 InChIKey；过滤时会从已解析分子现算。
+    assert data["excluded"][0]["matched_inchikey"] == describe_smiles("CCO").inchikey
     assert data["unusable_reference_count"] == 0
     assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_filter_explicit_hydrogen_molblock_matches_smiles(
+    api_client, project
+) -> None:
+    """带显式氢的 MolBlock 与同结构 SMILES 必须得到一致指纹。"""
+    from rdkit import Chem
+
+    smiles_molecule = Chem.MolFromSmiles("CCO")
+    block = Chem.MolToMolBlock(Chem.AddHs(smiles_molecule))
+    # 确认 MolBlock 里确实带显式氢（9 个原子 vs 重原子骨架 3 个）。
+    assert (
+        Chem.MolFromMolBlock(block, sanitize=True, removeHs=False).GetNumAtoms()
+        > smiles_molecule.GetNumAtoms()
+    )
+
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_filter_derives_missing_inchikey_for_all_zero_maccs(
+    api_client, db_session, project
+) -> None:
+    """全零 MACCS 条目没有落库 InChIKey 时，过滤阶段现算并精确命中。"""
+    from rdkit import Chem
+
+    from app.chemistry.molecule_properties import describe_smiles
+
+    # H2 的 MACCS 指纹为全零；Tanimoto 因此恒为 0，只能靠 InChIKey 精确匹配。
+    block = Chem.MolToMolBlock(Chem.MolFromSmiles("[H][H]"))
+    created = await _create_list(
+        api_client,
+        project.id,
+        fingerprint_type="MACCS",
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+    item = await db_session.scalar(
+        select(ExclusionItem).where(ExclusionItem.exclusion_list_id == list_id)
+    )
+    assert item is not None and item.inchikey is None
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["[H][H]"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["excluded"][0]["matched_inchikey"] == describe_smiles("[H][H]").inchikey
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_filter_rejects_multi_record_sdf_reference(api_client, project) -> None:
+    """多记录 SDF 不能静默只取第一条；条目应计入不可用参考并告警。"""
+    from rdkit import Chem
+
+    first = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO"))
+    second = Chem.MolToMolBlock(Chem.MolFromSmiles("CCN"))
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=0.0,
+        items=[{"structure_text": f"{first}$$$$\n{second}$$$$\n"}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 1, "excluded": 0}
+    assert data["unusable_reference_count"] == 1
+    assert len(data["warnings"]) == 1
+    assert "无法解析" in data["warnings"][0]["reason"]
 
 
 @pytest.mark.asyncio

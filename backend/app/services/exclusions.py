@@ -26,8 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chemistry.molecule_properties import (
     describe_smiles,
-    fingerprints_from_molblock,
     fingerprints_of,
+    fingerprints_of_molecule,
+    inchikey_of_molecule,
+    molecule_from_structure_text,
     tanimoto_raw_from_bytes,
 )
 from app.common.exceptions import (
@@ -251,7 +253,9 @@ async def _load_project_compound(
         .limit(1)
     )
     if reference is None:
-        raise NotFoundException("化合物不存在或不属于该项目")
+        # 与「化合物不存在」保持完全相同的提示：调用方无法据此区分「全局不存在」
+        # 与「存在但不在本项目」，避免通过 404 文案探测其他项目的化合物 ID。
+        raise NotFoundException("化合物不存在")
     return compound
 
 
@@ -671,19 +675,19 @@ def _fingerprints_of(smiles: str) -> tuple[bytes, bytes] | None:
     return payload.fp_ecfp4, payload.fp_maccs
 
 
-def _reference_fingerprints(structure_text: str) -> tuple[bytes, bytes] | None:
-    """排除条目的指纹：先按 SMILES，再按 SDF/MolBlock 兜底。"""
+def _reference_molecule(structure_text: str) -> Any | None:
+    """排除条目的分子：先按 SMILES，再按单条 SDF/MolBlock 兜底。
+
+    多记录 SDF 会被 :func:`molecule_from_structure_text` 显式拒绝，过滤时计入
+    ``unusable_reference_count``，不会静默只取第一条记录。
+    """
     text = (structure_text or "").strip()
     if not text:
         return None
     try:
-        payload = fingerprints_of(text)
+        return molecule_from_structure_text(text)
     except ValidationException:
-        try:
-            payload = fingerprints_from_molblock(text)
-        except ValidationException:
-            return None
-    return payload.fp_ecfp4, payload.fp_maccs
+        return None
 
 
 async def filter_smiles_by_exclusion_list(
@@ -702,11 +706,13 @@ async def filter_smiles_by_exclusion_list(
     匹配规则有两处必须显式处理：
 
     - **InChIKey 精确匹配优先**：候选与条目的 InChIKey 完全相等时相似度按
-      ``1.0`` 计，不依赖指纹。全零 / 碰撞的 MACCS、ECFP4 指纹不能把精确同结构
+      ``1.0`` 计，不依赖指纹。条目没有落库 InChIKey 时，只要结构文本能解析，
+      过滤阶段就从分子现算一次。全零 / 碰撞的 MACCS、ECFP4 指纹不能把精确同结构
       的分子放行。
-    - **不可用参考条目**：SDF/MolBlock 先按 MolBlock 解析；仍无法得到指纹的条目
-      不会被静默丢弃，而是计入 ``unusable_reference_count`` 并通过 ``warnings``
-      标注原因（有 InChIKey 的条目仍参与精确匹配）。
+    - **不可用参考条目**：SDF/MolBlock 按**单条记录**解析，多记录 ``$$$$`` 显式
+      拒绝而不是静默取第一条；仍无法得到指纹的条目不会静默丢弃，而是计入
+      ``unusable_reference_count`` 并通过 ``warnings`` 标注原因（有 InChIKey 的
+      条目仍参与精确匹配）。
     """
     list_ids: list[str] = []
     for list_id in exclusion_list_ids:
@@ -774,10 +780,29 @@ async def filter_smiles_by_exclusion_list(
         )
         default_threshold = float(record.similarity_threshold)
         for item in items_by_list.get(record.exclusion_list_id, []):
-            item_fps = _reference_fingerprints(item.structure_text)
+            molecule = _reference_molecule(item.structure_text)
+            item_fps: tuple[bytes, bytes] | None = None
+            if molecule is not None:
+                try:
+                    payload = fingerprints_of_molecule(molecule)
+                except ValidationException:
+                    payload = None
+                if payload is not None:
+                    item_fps = payload.fp_ecfp4, payload.fp_maccs
+
+            # MolBlock 条目入库时无法通过 SMILES 补全 InChIKey；过滤时既然已经
+            # 解析出分子，就现算一次。这样即使指纹不可用（如全零 MACCS），
+            # 同结构候选仍能按 InChIKey 精确命中。
+            item_inchikey = (item.inchikey or "").strip()
+            if not item_inchikey and molecule is not None:
+                try:
+                    item_inchikey = inchikey_of_molecule(molecule)
+                except ValidationException:
+                    item_inchikey = ""
+
             if item_fps is None:
                 has_text = bool((item.structure_text or "").strip())
-                has_inchikey = bool((item.inchikey or "").strip())
+                has_inchikey = bool(item_inchikey)
                 if has_text and has_inchikey:
                     reason = "结构文本无法解析，仅可按 InChIKey 精确匹配"
                 elif has_text:
@@ -796,7 +821,6 @@ async def filter_smiles_by_exclusion_list(
                 if item_fps is None
                 else (item_fps[0] if fp_key == "fp_ecfp4" else item_fps[1])
             )
-            item_inchikey = (item.inchikey or "").strip()
             threshold = (
                 float(item.similarity_threshold)
                 if item.similarity_threshold is not None
@@ -821,7 +845,7 @@ async def filter_smiles_by_exclusion_list(
                     matches[candidate["index"]] = {
                         "matched_item_id": item.exclusion_item_id,
                         "matched_exclusion_list_id": record.exclusion_list_id,
-                        "matched_inchikey": item.inchikey,
+                        "matched_inchikey": item_inchikey or None,
                         "similarity": round(raw_similarity, 6),
                         "threshold": threshold,
                         "_raw_similarity": raw_similarity,
