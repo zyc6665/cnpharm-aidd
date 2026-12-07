@@ -92,6 +92,11 @@ _AMBER_ION_CANONICAL_MAP: dict[str, str] = {
     "ZN": "ZN",
     "ZN2": "ZN",
 }
+_AMBER_ION_ELEMENT_SYMBOLS: dict[str, str] = {
+    "CA": "Ca",
+    "MG": "Mg",
+    "ZN": "Zn",
+}
 _ION_CHAIN_CANDIDATES = "IJKLMNOPQRSTUVWXYZABCDEFGH0123456789"
 # Element-specific coordination distance cutoffs (Å) for retained structural ions.
 _COORD_CUTOFF_S_ANGSTROM = 2.9
@@ -381,9 +386,9 @@ def _format_pdb_ion_hetatm_line(
         f"HETATM"
         f"{serial_field:>5d}"
         f" "
-        f"{ion:>2s}  "
+        f" {ion:<2s} "
         f" "
-        f"{ion:>3s}"
+        f"{ion:<3s}"
         f" "
         f"{chain:1s}"
         f"{resseq_field:>4d}"
@@ -408,7 +413,7 @@ def _format_pdb_ter_line(
     serial_field = serial % 100000
     if resname and chain and resseq is not None:
         resseq_field = resseq % 10000
-        line = f"TER   {serial_field:>5d}      {resname:>3s} {chain:1s}{resseq_field:>4d}"
+        line = f"TER   {serial_field:>5d}      {resname:<3s} {chain:1s}{resseq_field:>4d}"
     else:
         line = f"TER   {serial_field:>5d}"
     return line[:80].ljust(80)
@@ -566,9 +571,10 @@ def sanitize_pdb(
             retained_ions.append(
                 {
                     "resname": ion,
+                    "atom_name": ion,
                     "chain": ion_chain,
                     "resseq": str(resseq_num),
-                    "element": ion,
+                    "element": _AMBER_ION_ELEMENT_SYMBOLS.get(ion, ion.capitalize()),
                     "orig_chain": orig_chain,
                     "orig_resseq": orig_resseq,
                     "coordinating_residues": coordinating,
@@ -620,6 +626,12 @@ def apply_zn_cys_to_cym(
     both ``keep_structural_ions`` and ``protonate_zn_cys`` are active on an AMBER
     force field. Preserves strict 80-column PDB formatting and leaves non-coordinating
     CYS residues untouched.
+
+    Note:
+        This function modifies ``ATOM`` lines only (renaming cols 18-20 from
+        ``CYS`` to ``CYM``) and does not manually delete thiol ``HG`` atoms; it
+        relies on ``pdb2gmx -ignh`` to strip any existing thiol ``HG`` hydrogen
+        and rebuild hydrogens cleanly for ``CYM``.
     """
     target_residues: set[tuple[str, str]] = set()
     for ion in retained_ions:
@@ -2033,18 +2045,26 @@ def evaluate_input_guards(
             )
 
     warnings: list[str] = list(pre_warnings)
+    effective_keep_structural_ions = bool(keep_structural_ions)
     if (
         force_field is not None
         and keep_structural_ions
         and not str(force_field).strip().lower().startswith("amber")
-        and not pre_warnings
     ):
-        _, _, ff_warnings = resolve_structural_ion_options(
-            force_field,
-            keep_structural_ions=keep_structural_ions,
-            protonate_zn_cys=protonate_zn_cys,
+        effective_keep_structural_ions = False
+        if not pre_warnings:
+            _, _, ff_warnings = resolve_structural_ion_options(
+                force_field,
+                keep_structural_ions=keep_structural_ions,
+                protonate_zn_cys=protonate_zn_cys,
+            )
+            warnings.extend(ff_warnings)
+    if effective_keep_structural_ions and not retained_ions:
+        warnings.append(
+            "INFO: keep_structural_ions=true was requested, but no AMBER-retainable "
+            "structural ions (CA/MG/ZN) were found in the input PDB; running without "
+            "retained structural ions."
         )
-        warnings.extend(ff_warnings)
     if not has_ligand:
         warnings.extend(hetero_ligand_apo_warnings(dropped))
     if not custom_topology:
@@ -2052,7 +2072,10 @@ def evaluate_input_guards(
         warnings.extend(cofactor_warnings(dropped_cofactors))
     warnings.extend(retained_ion_warnings(retained_ions, protonate_zn_cys=protonate_zn_cys))
     for warning in warnings:
-        print(f"[gromacs] WARNING: {warning}", flush=True)
+        if warning.startswith("INFO:"):
+            print(f"[gromacs] {warning}", flush=True)
+        else:
+            print(f"[gromacs] WARNING: {warning}", flush=True)
 
     min_distance = None
     fragment_min_distances: list[float] | None = None

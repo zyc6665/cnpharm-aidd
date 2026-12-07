@@ -759,9 +759,10 @@ def test_sanitize_pdb_keep_structural_ions_amber_80col_and_strict_filtering(tmp_
     # Retained ions: exactly ZN, MG, CA (altLoc B skipped; MG2/CA2 normalized)
     retained = summary["retained_ions"]
     assert [ion["resname"] for ion in retained] == ["ZN", "MG", "CA"]
+    assert [ion["atom_name"] for ion in retained] == ["ZN", "MG", "CA"]
     assert [ion["chain"] for ion in retained] == ["I", "I", "I"]
     assert [ion["resseq"] for ion in retained] == ["1", "2", "3"]
-    assert [ion["element"] for ion in retained] == ["ZN", "MG", "CA"]
+    assert [ion["element"] for ion in retained] == ["Zn", "Mg", "Ca"]
     assert [(ion["orig_chain"], ion["orig_resseq"]) for ion in retained] == [
         ("A", "301"),
         ("A", "302"),
@@ -786,9 +787,11 @@ def test_sanitize_pdb_keep_structural_ions_amber_80col_and_strict_filtering(tmp_
         ln = out_lines[idx]
         assert len(ln) == 80
         assert ln[0:6] == "HETATM"
-        assert ln[12:16] == f"{expected_ion:>2s}  "
+        assert ln[12:16] == f" {expected_ion:<2s} "
+        assert ln[12:16].strip() == expected_ion
         assert ln[16] == " "  # altLoc cleared
-        assert ln[17:20] == f"{expected_ion:>3s}"
+        assert ln[17:20] == f"{expected_ion:<3s}"
+        assert ln[17:20].strip() == expected_ion
         assert ln[21] == "I"
         assert int(ln[22:26]) == expected_resseq
         assert ln[76:78] == f"{expected_ion:>2s}"
@@ -805,6 +808,62 @@ def test_sanitize_pdb_keep_structural_ions_amber_80col_and_strict_filtering(tmp_
     guards = gromacs.evaluate_input_guards(clean, summary, force_field="amber99sb-ildn", keep_structural_ions=True)
     assert any("FE" in w and "MN" in w and "CU" in w for w in guards["warnings"])
     assert any("HEM" in w for w in guards["warnings"])
+
+
+def test_format_pdb_ion_hetatm_line_strict_column_alignment():
+    ca_line = gromacs._format_pdb_ion_hetatm_line(101, "CA", "I", 1, 1.234, 5.678, -9.012)
+    assert len(ca_line) == 80
+    assert ca_line[17:20] == "CA "
+    assert ca_line[17:20].strip() == "CA"
+    assert ca_line[12:16] == " CA "
+    assert ca_line[12:16].strip() == "CA"
+    assert ca_line[76:78] == "CA"
+
+    for ion in ("MG", "ZN"):
+        line = gromacs._format_pdb_ion_hetatm_line(102, ion, "I", 2, 0.0, 0.0, 0.0)
+        assert len(line) == 80
+        assert line[17:20] == f"{ion} "
+        assert line[17:20].strip() == ion
+        assert line[12:16] == f" {ion} "
+        assert line[12:16].strip() == ion
+        assert line[76:78] == ion
+
+
+def test_keep_structural_ions_true_emits_info_notice_when_no_retainable_ions_found(
+    tmp_path: Path, capsys
+):
+    source = tmp_path / "ion_free_receptor.pdb"
+    _water_ions_only(source)
+    clean = tmp_path / "clean.pdb"
+
+    summary = gromacs.sanitize_pdb(source, clean, keep_structural_ions=True)
+    assert summary["retained_ions"] == []
+
+    guards = gromacs.evaluate_input_guards(
+        clean,
+        summary,
+        force_field="amber99sb-ildn",
+        keep_structural_ions=True,
+    )
+    assert len(guards["warnings"]) == 1
+    notice = guards["warnings"][0]
+    assert notice.startswith("INFO:")
+    assert "keep_structural_ions=true" in notice
+    assert "CA/MG/ZN" in notice
+    stdout = capsys.readouterr().out
+    assert "[gromacs] INFO:" in stdout
+    assert "CA/MG/ZN" in stdout
+
+    # Non-AMBER force field should emit only the AMBER-only warning, not the no-ions info notice
+    non_amber_guards = gromacs.evaluate_input_guards(
+        clean,
+        summary,
+        force_field="oplsaa",
+        keep_structural_ions=True,
+    )
+    assert len(non_amber_guards["warnings"]) == 1
+    assert "only supported for AMBER" in non_amber_guards["warnings"][0]
+    assert not any("no AMBER-retainable" in w for w in non_amber_guards["warnings"])
 
 
 def test_sanitize_pdb_picks_next_unused_chain_when_chain_I_is_occupied(tmp_path: Path):
@@ -1078,9 +1137,10 @@ def test_main_emits_retained_ions_and_converted_cym_in_metadata_and_report(tmp_p
     retained_ions = [
         {
             "resname": "ZN",
+            "atom_name": "ZN",
             "chain": "I",
             "resseq": "1",
-            "element": "ZN",
+            "element": "Zn",
             "orig_chain": "A",
             "orig_resseq": "301",
             "coordinating_residues": [
