@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -54,6 +55,26 @@ def _as_float(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
+def _as_number(value: Any) -> float | str | None:
+    """序列化 ``Numeric(18, 6)`` 列：普通值保持 JSON number，边界值保持精确。
+
+    ``float(Decimal("999999999999.999999"))`` 会舍入成 ``1e12``——既超出
+    ``Numeric(18, 6)`` 的合法范围，也会让前端看到错值。只有在 ``float`` 可以
+    无损表达该十进制值时才返回 ``float``（保持既有接口的数字类型），否则退回
+    精确的十进制字符串。
+    """
+    if value is None:
+        return None
+    try:
+        exact = value if isinstance(value, Decimal) else Decimal(str(value))
+        as_float = float(exact)
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        return str(value)
+    if Decimal(str(as_float)) == exact:
+        return as_float
+    return format(exact, "f")
+
+
 def serialize_prediction_result(record: PredictionResult) -> dict[str, Any]:
     return {
         "result_id": record.result_id,
@@ -64,7 +85,7 @@ def serialize_prediction_result(record: PredictionResult) -> dict[str, Any]:
         "metric_group": record.metric_group,
         "metric_code": record.metric_code,
         "metric_name": record.metric_name,
-        "metric_value": _as_float(record.metric_value),
+        "metric_value": _as_number(record.metric_value),
         "value_text": record.value_text,
         "unit": record.unit,
         "verdict": record.verdict,
@@ -405,7 +426,7 @@ async def screen_prediction_results(
     items: list[dict[str, Any]] = []
     for rank, (candidate_id, metrics) in enumerate(window, start=data.offset + 1):
         values = {
-            code: float(metric.metric_value)
+            code: _as_number(metric.metric_value)
             for code, metric in metrics.items()
             if metric.metric_value is not None
         }

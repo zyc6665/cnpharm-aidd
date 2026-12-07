@@ -23,6 +23,7 @@ import io
 import json
 import math
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import ValidationError
@@ -78,8 +79,24 @@ _EXTRA_CELLS_KEY = "__extra_cells__"
 # ---------------------------------------------------------------------------
 
 
-def _as_float(value: Any) -> float | None:
-    return None if value is None else float(value)
+def _as_number(value: Any) -> float | str | None:
+    """序列化 ``Numeric(18, 6)`` 列：普通值保持 JSON number，边界值保持精确。
+
+    ``float(Decimal("999999999999.999999"))`` 会舍入成 ``1e12``——既超出
+    ``Numeric(18, 6)`` 的合法范围，也会让前端看到错值。只有在 ``float`` 可以
+    无损表达该十进制值时才返回 ``float``（保持既有接口的数字类型），否则退回
+    精确的十进制字符串。
+    """
+    if value is None:
+        return None
+    try:
+        exact = value if isinstance(value, Decimal) else Decimal(str(value))
+        as_float = float(exact)
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        return str(value)
+    if Decimal(str(as_float)) == exact:
+        return as_float
+    return format(exact, "f")
 
 
 def _iso(value: Any) -> str | None:
@@ -97,7 +114,7 @@ def serialize_activity(record: ActivityRecord) -> dict[str, Any]:
         "assay_type": record.assay_type,
         "metric_code": record.metric_code,
         "metric_name": record.metric_name,
-        "metric_value": _as_float(record.metric_value),
+        "metric_value": _as_number(record.metric_value),
         "unit": record.unit,
         "relation_type": record.relation_type,
         "result_status": record.result_status,
@@ -177,21 +194,27 @@ def _dump_raw(raw: Any) -> str:
 
 
 def _parse_csv_rows(csv_text: str) -> list[tuple[int, dict[str, Any]]]:
-    """解析 CSV 文本，返回 ``(CSV 行号, 原始行)`` 列表。
+    """解析 CSV 文本，返回 ``(起始物理行号, 原始行)`` 列表。
 
-    第一行是表头，因此数据行号从 2 开始；未识别的列忽略（但仍可通过错误快照
-    看到整行），空白的可选列归一成 ``None``。
+    第一行是表头，因此数据行号从 2 开始。``ImportError.row_no`` 记录每条记录在
+    原始文本中的**起始物理行**：``csv.reader.line_num`` 在读取前后分别给出上一条
+    的结束行与当前记录的结束行，含引号的多行字段、记录之间的空行都不会让后续
+    行号漂移。未识别的列忽略（但仍可通过错误快照看到整行），空白的可选列归一
+    成 ``None``。
     """
-    reader = csv.DictReader(io.StringIO(csv_text))
-    if not reader.fieldnames:
-        raise ValidationException("CSV 缺少表头")
-    header = {}
-    for name in reader.fieldnames:
+    reader = csv.reader(io.StringIO(csv_text))
+    try:
+        raw_header = next(reader)
+    except StopIteration:
+        raise ValidationException("CSV 缺少表头") from None
+
+    header: dict[str, int] = {}
+    for index, name in enumerate(raw_header):
         if name is None:
             continue
         stripped = name.strip().lstrip("﻿")
         if stripped:
-            header[stripped] = name
+            header[stripped] = index
     missing = [column for column in _REQUIRED_CSV_COLUMNS if column not in header]
     if missing:
         raise ValidationException(
@@ -199,27 +222,38 @@ def _parse_csv_rows(csv_text: str) -> list[tuple[int, dict[str, Any]]]:
         )
 
     rows: list[tuple[int, dict[str, Any]]] = []
-    for row_no, raw in enumerate(reader, start=2):
+    previous_line = reader.line_num  # 表头结束的物理行（通常为第 1 行）
+    while True:
+        start_line = previous_line + 1
+        try:
+            raw_row = next(reader)
+        except StopIteration:
+            break
+        previous_line = reader.line_num
+        if not raw_row:
+            # 空行：``csv.reader`` 返回空列表。跳过但行号已经推进，后续记录
+            # 的起始物理行仍准确。
+            continue
         values: dict[str, Any] = {}
         all_blank = True
-        for field_name, original_name in header.items():
+        for field_name, column_index in header.items():
             if field_name not in _ROW_FIELDS:
                 continue
-            value = raw.get(original_name)
+            value = raw_row[column_index] if column_index < len(raw_row) else None
             if isinstance(value, str):
                 value = value.strip() or None
             if value is not None:
                 all_blank = False
             values[field_name] = value
-        # ``DictReader`` 用 ``None`` 作 restkey 收集表头之外的单元格；这类行
-        # 不能静默丢掉多余值（可能是错位列 / 未转义逗号），记成逐行错误。
-        extra_cells = raw.get(None)
+        # 表头之外的额外单元格不能静默丢掉（可能是错位列 / 未转义逗号），
+        # 记成逐行错误。
+        extra_cells = raw_row[len(raw_header):]
         if extra_cells:
             values[_EXTRA_CELLS_KEY] = list(extra_cells)
             all_blank = False
         if all_blank:
             continue
-        rows.append((row_no, values))
+        rows.append((start_line, values))
 
     if not rows:
         raise ValidationException("CSV 没有数据行")

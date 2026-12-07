@@ -118,7 +118,11 @@ class ActivityRowCreate(BaseModel):
             raise ValueError("metric_value must be a number") from None
         if not parsed.is_finite():
             raise ValueError("metric_value must be finite")
-        if abs(parsed) > METRIC_VALUE_MAX:
+        # 不能调用 ``abs(parsed)``：它按当前 decimal context 舍入，遇到
+        # ``Decimal("1e9999999999")`` 这类指数超过 Emax 的值会抛
+        # ``decimal.Overflow``，逃出 Pydantic 变成 500。``copy_abs()`` 不做
+        # context 运算，比较本身是精确的，越界统一转成普通校验错误。
+        if parsed.copy_abs() > METRIC_VALUE_MAX:
             raise ValueError(f"metric_value must be within ±{METRIC_VALUE_MAX}")
         return parsed
 

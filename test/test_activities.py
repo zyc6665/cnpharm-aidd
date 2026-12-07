@@ -938,15 +938,42 @@ async def test_metric_value_decimal_bounds(
             _row(metric_value="NaN"),
             _row(metric_value="Infinity"),
             _row(metric_value="not-a-number"),
+            # 极端指数：``abs(Decimal(...))`` 会因超出 decimal context Emax
+            # 抛 Overflow；必须变成逐行 INVALID_FIELD，而不是整批 500。
+            _row(metric_value="1e9999999999"),
         ],
     )
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["batch"]["status"] == "PARTIAL_SUCCESS"
     assert data["batch"]["success_rows"] == 1
-    assert data["batch"]["failed_rows"] == 5
-    assert [error["row_no"] for error in data["errors"]] == [2, 3, 4, 5, 6]
+    assert data["batch"]["failed_rows"] == 6
+    assert [error["row_no"] for error in data["errors"]] == [2, 3, 4, 5, 6, 7]
     assert {error["error_code"] for error in data["errors"]} == {"INVALID_FIELD"}
+
+
+def test_metric_value_serialization_keeps_boundary_precision() -> None:
+    """``999999999999.999999`` 不能经 float 舍入成 ``1e12`` 输出。"""
+    boundary = ActivityRecord(
+        project_id="project-1",
+        assay_name="Boundary assay",
+        metric_code="IC50",
+        metric_value=Decimal("999999999999.999999"),
+        source_type="IMPORT",
+    )
+    payload = activities_service.serialize_activity(boundary)
+    assert payload["metric_value"] == "999999999999.999999"
+
+    normal = ActivityRecord(
+        project_id="project-1",
+        assay_name="Normal assay",
+        metric_code="IC50",
+        metric_value=Decimal("12.5"),
+        source_type="IMPORT",
+    )
+    normal_payload = activities_service.serialize_activity(normal)
+    assert normal_payload["metric_value"] == 12.5
+    assert isinstance(normal_payload["metric_value"], float)
 
 
 @pytest.mark.asyncio
@@ -999,6 +1026,32 @@ async def test_csv_extra_cells_become_row_errors(
     assert "多余单元格" in error["error_message"]
 
 
+@pytest.mark.asyncio
+async def test_csv_row_no_is_physical_start_line_with_multiline_fields(
+    api_client: httpx.AsyncClient,
+    project: Project,
+) -> None:
+    """``ImportError.row_no`` 是记录起始物理行，含多行字段与空行也不漂移。"""
+    csv_text = (
+        "assay_name,metric_code,metric_value\n"  # 第 1 行：表头
+        "First assay,IC50,5.0\n"  # 第 2 行
+        "\n"  # 第 3 行：空行
+        '"Assay with\nembedded newline",EC50,oops\n'  # 第 4~5 行
+        "Last assay,CC50,7.0\n"  # 第 6 行
+    )
+    response = await _import(api_client, project.id, csv_text=csv_text)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["batch"]["status"] == "PARTIAL_SUCCESS"
+    assert data["batch"]["total_rows"] == 3
+    assert data["batch"]["success_rows"] == 2
+    assert data["batch"]["failed_rows"] == 1
+    assert data["errors"][0]["row_no"] == 4, (
+        "多行字段记录的错误应指向其起始物理行（第 4 行），"
+        "不能按 reader 返回的记录序号（第 3 条记录）计数"
+    )
+
+
 def test_prediction_metric_schema_decimal_and_upper_length() -> None:
     from app.schemas.prediction_results import (
         METRIC_VALUE_MAX,
@@ -1011,7 +1064,15 @@ def test_prediction_metric_schema_decimal_and_upper_length() -> None:
     assert metric.metric_code == "IC50"
     assert metric.metric_value == METRIC_VALUE_MAX
 
-    for value in ("1000000000000", "-1000000000000", "NaN", "Infinity", "oops"):
+    for value in (
+        "1000000000000",
+        "-1000000000000",
+        "NaN",
+        "Infinity",
+        "oops",
+        # 极端指数必须得到干净的 ValidationError，而不是 decimal.Overflow。
+        "1e9999999999",
+    ):
         with pytest.raises(ValidationError):
             PredictionMetricCreate(
                 metric_group="ADMET", metric_code="IC50", metric_value=value

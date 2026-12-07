@@ -92,7 +92,11 @@ class PredictionMetricCreate(BaseModel):
             raise ValueError("metric_value must be a number") from None
         if not parsed.is_finite():
             raise ValueError("metric_value must be finite")
-        if abs(parsed) > METRIC_VALUE_MAX:
+        # ``abs(parsed)`` 会走 decimal context：``Decimal("1e9999999999")``
+        # 的指数超过 Emax 时抛 ``decimal.Overflow``，会从校验器里逃逸成 500。
+        # ``copy_abs()`` 不参与 context 运算，配合精确比较得到干净的
+        # ``ValidationError``（HTTP 422 / 逐行 ImportError）。
+        if parsed.copy_abs() > METRIC_VALUE_MAX:
             raise ValueError(f"metric_value must be within ±{METRIC_VALUE_MAX}")
         return parsed
 

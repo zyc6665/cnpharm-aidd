@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1083,6 +1084,15 @@ async def test_batch_rejects_non_finite_and_out_of_range_metric(
     )
     assert too_small.status_code == 422, too_small.text
 
+    # 指数极端大的 Decimal 不能让 ``decimal.Overflow`` 逃出校验器变成 500。
+    extreme_exponent = await _post_batch(
+        api_client,
+        project.id,
+        task_id=task.id,
+        metrics=[_metric("ADMET", "BBB", "1e9999999999")],
+    )
+    assert extreme_exponent.status_code == 422, extreme_exponent.text
+
     bad_confidence = await _post_batch(
         api_client,
         project.id,
@@ -1112,6 +1122,26 @@ async def test_batch_rejects_non_finite_and_out_of_range_metric(
         )
     ).scalars().all()
     assert stored == []
+
+
+def test_metric_value_serialization_keeps_boundary_precision() -> None:
+    """``Numeric(18, 6)`` 边界值不能被 ``float`` 舍入成 ``1e12``。"""
+    record = PredictionResult(
+        result_id="prd_number_precision",
+        task_id="task-1",
+        project_id="project-1",
+        metric_group="ADMET",
+        metric_code="BBB",
+        metric_value=Decimal("999999999999.999999"),
+    )
+    data = prediction_service.serialize_prediction_result(record)
+    assert data["metric_value"] == "999999999999.999999"
+
+    # 普通值仍输出 JSON number，保持既有接口兼容。
+    record.metric_value = Decimal("12.5")
+    data = prediction_service.serialize_prediction_result(record)
+    assert data["metric_value"] == 12.5
+    assert isinstance(data["metric_value"], float)
 
 
 @pytest.mark.asyncio
