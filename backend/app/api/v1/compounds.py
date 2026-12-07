@@ -250,6 +250,11 @@ async def list_project_candidates(
             select(Compound).where(Compound.id.in_(compound_ids))
         )
         compounds = {item.id: item for item in compound_result.scalars().all()}
+        # 同项目里别人的 PRIVATE 引用对非管理员隐藏分子结构，候选物行本身保留。
+        hidden = await domain_compounds.hidden_compounds_for_user(
+            db, project_id=project_id, user=current_user
+        )
+        compounds = {cid: record for cid, record in compounds.items() if cid not in hidden}
 
     items = [
         domain_compounds.serialize_candidate(
@@ -423,6 +428,12 @@ async def get_candidate(
     await domain_compounds.require_candidate_read_access(
         db, candidate=candidate, user=current_user
     )
+    if compound is not None:
+        hidden = await domain_compounds.hidden_compounds_for_user(
+            db, project_id=str(candidate.project_id), user=current_user
+        )
+        if compound.id in hidden:
+            compound = None
     return success_response(
         data=domain_compounds.serialize_candidate(candidate, compound=compound)
     )
@@ -459,7 +470,10 @@ async def compare_candidates(
     """候选物并排比较（M3-FR-08，≤6 个）。``project_id`` 用于权限与归属校验。"""
     await load_project_membership(db, project_id=project_id, user_id=current_user.id)
     rows = await domain_compounds.compare_candidates(
-        db, project_id=project_id, candidate_ids=data.candidate_ids
+        db,
+        project_id=project_id,
+        candidate_ids=data.candidate_ids,
+        user=current_user,
     )
     return success_response(data={"items": rows, "count": len(rows)})
 

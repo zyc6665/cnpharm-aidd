@@ -29,7 +29,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import Header, HTTPException
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete as sa_delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
@@ -1010,6 +1010,200 @@ async def test_compound_detail_readable_via_ref_or_grant_only(
             f"/api/v1/compounds/{compound.id}", headers=_headers(OTHER)
         )
     ).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hide_mode", ["private", "deleted"])
+async def test_source_exposure_not_satisfied_by_unrelated_public_compound(
+    api_client, db_session, projects, hide_mode
+) -> None:
+    """源项目里另有一个公开分子，不能把已私有 / 删除的被授权分子留在目标列表。
+
+    回归：源暴露子查询漏了外层 ``compounds`` 的相关，SQLAlchemy 会把 ``compounds``
+    加进子查询 FROM，变成「源项目任意一个公开引用 → 所有被授权分子仍然可见」。
+    """
+    source, target = projects["source"], projects["target"]
+    granted_id = (await _create_compound(api_client, source.id, smiles="CCO")).json()[
+        "data"
+    ]["id"]
+    public_id = (
+        await _create_compound(api_client, source.id, smiles="c1ccccc1")
+    ).json()["data"]["id"]
+    assert granted_id != public_id
+    created = await _create_grant(
+        api_client, source.id, target_project_id=target.id, resource_id=granted_id
+    )
+    assert created.status_code == 200
+
+    ref = await _load_ref(db_session, source.id, granted_id)
+    assert ref is not None
+    if hide_mode == "private":
+        hidden = await api_client.patch(
+            f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+            json={"visibility": "PRIVATE"},
+            headers=_headers(OWNER),
+        )
+    else:
+        hidden = await api_client.delete(
+            f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+            headers=_headers(OWNER),
+        )
+    assert hidden.status_code == 200
+
+    listing = await api_client.get(
+        f"/api/v1/projects/{target.id}/compounds", headers=_headers(OTHER)
+    )
+    assert listing.status_code == 200
+    data = listing.json()["data"]
+    assert data["total"] == 0
+    assert data["items"] == []
+    assert (
+        await grants_service.has_active_grant(
+            db_session,
+            target_project_id=target.id,
+            resource_type="COMPOUND",
+            resource_id=granted_id,
+        )
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_candidate_not_denied_by_other_projects_private_ref(
+    api_client, db_session, users, projects
+) -> None:
+    """另一个项目里的私有引用，不能否决本项目的候选物可见性（历史无引用数据）。
+
+    回归：候选物分支里嵌的 ``foreign_private_ref`` 少声明了外层 ``ProjectMember``，
+    子查询会把整张 ``project_members`` 加进 FROM，任意项目的私有引用都变成全局否决。
+    """
+    source, target = projects["source"], projects["target"]
+    target_compound = (
+        await _create_compound(api_client, target.id, user=OTHER, smiles="CCN")
+    ).json()["data"]["id"]
+    target_ref = await _load_ref(db_session, target.id, target_compound)
+    assert target_ref is not None
+    private = await api_client.patch(
+        f"/api/v1/projects/{target.id}/compound-refs/{target_ref.ref_id}",
+        json={"visibility": "PRIVATE"},
+        headers=_headers(OTHER),
+    )
+    assert private.status_code == 200
+
+    candidate = await api_client.post(
+        f"/api/v1/projects/{source.id}/candidates",
+        json={"candidate_type": "SMALL_MOLECULE", "smiles": "CCN", "source": "MANUAL"},
+        headers=_headers(OWNER),
+    )
+    assert candidate.status_code == 200
+    assert candidate.json()["data"]["compound_id"] == target_compound
+
+    # 删掉自动登记的项目引用，模拟「只有 candidates 引用」的历史数据口径。
+    source_ref = await _load_ref(db_session, source.id, target_compound)
+    assert source_ref is not None
+    await db_session.execute(
+        sa_delete(CompoundProjectRef).where(
+            CompoundProjectRef.ref_id == source_ref.ref_id
+        )
+    )
+    await db_session.commit()
+    assert await _load_ref(db_session, source.id, target_compound) is None
+
+    # VIEWER 仅凭源项目候选物即可读：另一个项目的私有引用不影响本项目。
+    detail = await api_client.get(
+        f"/api/v1/compounds/{target_compound}", headers=_headers(VIEWER)
+    )
+    assert detail.status_code == 200
+    # 该私有引用对目标项目之外的 VIEWER 仍然不可见。
+    assert (
+        await api_client.get(
+            f"/api/v1/compounds/{target_compound}", headers=_headers(OUTSIDER)
+        )
+    ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_candidate_endpoints_hide_foreign_private_compound(
+    api_client, db_session, projects
+) -> None:
+    """候选物列表 / 详情 / 对比不得借 candidates 分支返回别人的 PRIVATE 分子。"""
+    source = projects["source"]
+    created = await api_client.post(
+        f"/api/v1/projects/{source.id}/candidates",
+        json={"candidate_type": "SMALL_MOLECULE", "smiles": "CCN", "source": "MANUAL"},
+        headers=_headers(OWNER),
+    )
+    assert created.status_code == 200
+    payload = created.json()["data"]
+    candidate_id, compound_id = payload["id"], payload["compound_id"]
+    ref = await _load_ref(db_session, source.id, compound_id)
+    assert ref is not None
+    private = await api_client.patch(
+        f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
+        json={"visibility": "PRIVATE"},
+        headers=_headers(OWNER),
+    )
+    assert private.status_code == 200
+
+    listing = await api_client.get(
+        f"/api/v1/projects/{source.id}/candidates", headers=_headers(VIEWER)
+    )
+    assert listing.status_code == 200
+    items = listing.json()["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["id"] == candidate_id
+    assert items[0]["compound"] is None
+
+    detail = await api_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(VIEWER)
+    )
+    assert detail.status_code == 200
+    assert detail.json()["data"]["compound"] is None
+
+    compare = await api_client.post(
+        "/api/v1/candidates:compare",
+        params={"project_id": source.id},
+        json={"candidateIds": [candidate_id]},
+        headers=_headers(VIEWER),
+    )
+    assert compare.status_code == 200
+    row = compare.json()["data"]["items"][0]
+    assert row["compound"] is None
+    assert row["logP"] is None
+    assert row["mol_weight"] is None
+
+    # 引用所有者与管理员不受影响。
+    owner_detail = await api_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(OWNER)
+    )
+    assert owner_detail.status_code == 200
+    assert owner_detail.json()["data"]["compound"]["id"] == compound_id
+    admin_detail = await api_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(ADMIN)
+    )
+    assert admin_detail.status_code == 200
+    assert admin_detail.json()["data"]["compound"]["id"] == compound_id
+
+    # 相似性检索同样不能借候选物引用返回被私有化的分子。
+    fingerprint = await api_client.post(
+        f"/api/v1/candidates/{candidate_id}/fingerprint", headers=_headers(OWNER)
+    )
+    assert fingerprint.status_code == 200
+    viewer_search = await api_client.post(
+        "/api/v1/compounds:search",
+        params={"limit": 20},
+        json={"smiles": "CCN"},
+        headers=_headers(VIEWER),
+    )
+    assert viewer_search.status_code == 200
+    assert viewer_search.json()["data"]["items"] == []
+    owner_search = await api_client.post(
+        "/api/v1/compounds:search",
+        params={"limit": 20},
+        json={"smiles": "CCN"},
+        headers=_headers(OWNER),
+    )
+    assert owner_search.status_code == 200
+    assert owner_search.json()["data"]["items"][0]["compound"]["id"] == compound_id
 
 
 # ---------------------------------------------------------------------------

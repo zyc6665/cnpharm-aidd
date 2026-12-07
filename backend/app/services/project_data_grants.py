@@ -230,32 +230,49 @@ async def _resource_exists_in_project(
 
 
 def source_compound_exposure_condition(
-    *, source_project_id: Any, compound_id: Any
+    *,
+    source_project_id: Any,
+    compound_id: Any,
+    correlate: tuple[Any, ...] = (),
 ) -> Any:
     """源项目仍公开暴露某分子的 SQL 条件（供授权读取与可见性判断复用）。
 
     与 :func:`_resource_exists_in_project` 同一口径：活动非 ``PRIVATE`` 引用，
     或完全没有引用行的历史数据里存在候选物引用。引用被改成 ``PRIVATE`` / 软删除
     后候选物不再兜底，跨项目暴露立即失效。
+
+    ``correlate`` 必须由调用方显式传入外层查询里被本条件引用的表：本函数会被嵌进
+    两层 ``EXISTS``，SQLAlchemy 的自动相关只看**紧邻**外层，像 ``compounds`` 这样
+    隔了一层的表会被误加进子查询的 FROM，退化成笛卡尔积——源项目里任意一个无关的
+    公开分子都能让目标项目继续看到被授予的 ``PRIVATE`` / 已删除分子。
     """
+    def _select(stmt: Any) -> Any:
+        return stmt.correlate(*correlate) if correlate else stmt
+
     public_ref = exists(
-        select(CompoundProjectRef.ref_id).where(
-            CompoundProjectRef.project_id == source_project_id,
-            CompoundProjectRef.compound_id == compound_id,
-            CompoundProjectRef.deleted_at.is_(None),
-            CompoundProjectRef.visibility != VISIBILITY_PRIVATE,
+        _select(
+            select(CompoundProjectRef.ref_id).where(
+                CompoundProjectRef.project_id == source_project_id,
+                CompoundProjectRef.compound_id == compound_id,
+                CompoundProjectRef.deleted_at.is_(None),
+                CompoundProjectRef.visibility != VISIBILITY_PRIVATE,
+            )
         )
     )
     any_ref = exists(
-        select(CompoundProjectRef.ref_id).where(
-            CompoundProjectRef.project_id == source_project_id,
-            CompoundProjectRef.compound_id == compound_id,
+        _select(
+            select(CompoundProjectRef.ref_id).where(
+                CompoundProjectRef.project_id == source_project_id,
+                CompoundProjectRef.compound_id == compound_id,
+            )
         )
     )
     legacy_candidate = exists(
-        select(Candidate.id).where(
-            Candidate.project_id == source_project_id,
-            Candidate.compound_id == compound_id,
+        _select(
+            select(Candidate.id).where(
+                Candidate.project_id == source_project_id,
+                Candidate.compound_id == compound_id,
+            )
         )
     )
     return or_(public_ref, and_(~any_ref, legacy_candidate))
@@ -501,6 +518,7 @@ async def has_active_grant(
             source_compound_exposure_condition(
                 source_project_id=ProjectDataGrant.source_project_id,
                 compound_id=ProjectDataGrant.resource_id,
+                correlate=(ProjectDataGrant,),
             )
         )
     grant_id = await db.scalar(
@@ -837,6 +855,7 @@ async def project_compound_visibility_conditions(
             source_compound_exposure_condition(
                 source_project_id=ProjectDataGrant.source_project_id,
                 compound_id=Compound.id,
+                correlate=(ProjectDataGrant, Compound),
             ),
         )
         .correlate(Compound)

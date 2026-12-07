@@ -221,24 +221,33 @@ async def require_compound_read_access(
     user_id = str(user.id)
     compound_pk = compound.id
 
+    # 这三路都引用外层 ``ProjectMember.project_id``；``foreign_private_ref`` 还多隔
+    # 了一层（嵌在 ``candidate_visible`` 里），自动相关只看紧邻外层，必须显式声明，
+    # 否则子查询会把自己的 ``project_members`` 加进 FROM，变成「任意项目的私有引用
+    # 都能否决候选物分支」。
     foreign_private_ref = exists(
-        select(CompoundProjectRef.ref_id).where(
+        select(CompoundProjectRef.ref_id)
+        .where(
             CompoundProjectRef.project_id == ProjectMember.project_id,
             CompoundProjectRef.compound_id == compound_pk,
             CompoundProjectRef.deleted_at.is_(None),
             CompoundProjectRef.visibility == VISIBILITY_PRIVATE,
             CompoundProjectRef.owner_user_id != user_id,
         )
+        .correlate(ProjectMember)
     )
     candidate_visible = exists(
-        select(Candidate.id).where(
+        select(Candidate.id)
+        .where(
             Candidate.project_id == ProjectMember.project_id,
             Candidate.compound_id == compound_pk,
             ~foreign_private_ref,
         )
+        .correlate(ProjectMember)
     )
     ref_visible = exists(
-        select(CompoundProjectRef.ref_id).where(
+        select(CompoundProjectRef.ref_id)
+        .where(
             CompoundProjectRef.project_id == ProjectMember.project_id,
             CompoundProjectRef.compound_id == compound_pk,
             CompoundProjectRef.deleted_at.is_(None),
@@ -247,9 +256,11 @@ async def require_compound_read_access(
                 CompoundProjectRef.owner_user_id == user_id,
             ),
         )
+        .correlate(ProjectMember)
     )
     grant_visible = exists(
-        select(ProjectDataGrant.grant_id).where(
+        select(ProjectDataGrant.grant_id)
+        .where(
             ProjectDataGrant.target_project_id == ProjectMember.project_id,
             ProjectDataGrant.resource_type == RESOURCE_TYPE_COMPOUND,
             ProjectDataGrant.resource_id == compound_pk,
@@ -262,8 +273,10 @@ async def require_compound_read_access(
             project_data_grants_service.source_compound_exposure_condition(
                 source_project_id=ProjectDataGrant.source_project_id,
                 compound_id=compound_pk,
+                correlate=(ProjectDataGrant,),
             ),
         )
+        .correlate(ProjectMember)
     )
     visible_project_id = await db.scalar(
         select(ProjectMember.project_id)
@@ -277,6 +290,43 @@ async def require_compound_read_access(
     if visible_project_id is None:
         raise NotFoundException("化合物不存在")
     return compound
+
+
+def foreign_private_ref_condition(
+    *, project_id: Any, compound_id: Any, user_id: Any
+) -> Any:
+    """同项目里存在**别人**的活动 ``PRIVATE`` 引用时隐藏该分子（SQL 条件）。
+
+    候选物列表 / 详情 / 对比与相似性检索共用这一口径：``compounds`` 是全局主数据，
+    只要本项目里有人把引用标成 ``PRIVATE``，其他人（含项目 owner）就不能再借
+    ``candidates`` 分支读到分子结构。管理员旁路由调用方判断，不放进 SQL。
+    """
+    return exists(
+        select(CompoundProjectRef.ref_id).where(
+            CompoundProjectRef.project_id == project_id,
+            CompoundProjectRef.compound_id == compound_id,
+            CompoundProjectRef.deleted_at.is_(None),
+            CompoundProjectRef.visibility == VISIBILITY_PRIVATE,
+            CompoundProjectRef.owner_user_id != user_id,
+        )
+    )
+
+
+async def hidden_compounds_for_user(
+    db: AsyncSession, *, project_id: str, user: User
+) -> set[str]:
+    """项目内对当前用户不可见（被别人的 ``PRIVATE`` 引用遮住）的化合物 id 集合。"""
+    if getattr(user, "role", None) == UserRole.ADMIN.value:
+        return set()
+    rows = await db.execute(
+        select(CompoundProjectRef.compound_id).where(
+            CompoundProjectRef.project_id == project_id,
+            CompoundProjectRef.deleted_at.is_(None),
+            CompoundProjectRef.visibility == VISIBILITY_PRIVATE,
+            CompoundProjectRef.owner_user_id != str(user.id),
+        )
+    )
+    return {row[0] for row in rows.all()}
 
 
 async def find_compound_by_inchikey(db: AsyncSession, inchikey: str) -> Compound | None:
@@ -988,6 +1038,12 @@ async def search_similar(
                 ProjectMember.user_id == user.id,
                 ProjectMember.role.in_(READ_ROLES),
                 Candidate.compound_id.is_not(None),
+                # 候选物分支不能绕过同项目里别人的 PRIVATE 引用。
+                ~foreign_private_ref_condition(
+                    project_id=Candidate.project_id,
+                    compound_id=Candidate.compound_id,
+                    user_id=user.id,
+                ),
             )
         )
         stmt = stmt.where(Compound.id.in_(visible_compound_ids))
@@ -1031,7 +1087,11 @@ async def backfill_fingerprints(
 
 
 async def compare_candidates(
-    db: AsyncSession, *, project_id: str, candidate_ids: Sequence[str]
+    db: AsyncSession,
+    *,
+    project_id: str,
+    candidate_ids: Sequence[str],
+    user: User,
 ) -> list[dict[str, Any]]:
     """Load up to six candidates for side-by-side comparison.
 
@@ -1059,6 +1119,9 @@ async def compare_candidates(
             select(Compound).where(Compound.id.in_(compound_ids))
         )
         compounds = {item.id: item for item in compound_result.scalars().all()}
+        # 别人的 PRIVATE 引用只隐藏分子结构，候选物本身仍在项目里。
+        hidden = await hidden_compounds_for_user(db, project_id=project_id, user=user)
+        compounds = {cid: item for cid, item in compounds.items() if cid not in hidden}
 
     rows: list[dict[str, Any]] = []
     for candidate in ordered:
