@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import shlex
 from pathlib import Path
 from typing import Any, Dict
+
+from app.services.tool_runtime_reference import (
+    has_immutable_k8s_job_image,
+    resolve_k8s_job_resource_profile,
+)
 
 try:
     from jsonschema import Draft7Validator
@@ -147,26 +151,23 @@ def _validate_python_script_tool_config(tool_config: Dict[str, Any]) -> None:
 
 def _validate_k8s_job_tool_config(tool_config: Dict[str, Any]) -> None:
     """Validate an image runtime and approved Resource Profile reference."""
-    runtime = tool_config.get("runtime")
-    if not isinstance(runtime, dict):
-        raise ToolImportConfigError("tool_config.runtime is required for k8s_job")
-    image = runtime.get("image")
-    if not isinstance(image, str) or not re.search(r"@sha256:[a-fA-F0-9]{64}$", image):
+    if not has_immutable_k8s_job_image(tool_config):
         raise ToolImportConfigError(
             "tool_config.runtime.image must use an immutable sha256 digest for k8s_job"
         )
 
-    resource_profile = tool_config.get("resource_profile")
-    if not isinstance(resource_profile, str) or not resource_profile.strip():
+    resource_profile, resources = resolve_k8s_job_resource_profile(tool_config)
+    if not resource_profile and not resources:
         raise ToolImportConfigError(
             "tool_config.resource_profile must reference an approved profile for k8s_job"
         )
-    from app.tasks.resource_profile import resolve_registered_resource_profile
+    if resource_profile:
+        from app.tasks.resource_profile import resolve_registered_resource_profile
 
-    try:
-        resolve_registered_resource_profile(resource_profile)
-    except ValueError as exc:
-        raise ToolImportConfigError(str(exc)) from exc
+        try:
+            resolve_registered_resource_profile(resource_profile)
+        except ValueError as exc:
+            raise ToolImportConfigError(str(exc)) from exc
 
     for platform_field in (
         "cluster_alias",

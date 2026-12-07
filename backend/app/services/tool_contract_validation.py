@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from app.artifact_standards.registry import (
     StandardArtifactRegistryError,
     validate_standard_artifact_roles,
+)
+from app.services.tool_runtime_reference import (
+    has_immutable_k8s_job_image,
+    resolve_k8s_job_resource_profile,
 )
 
 
@@ -43,14 +46,12 @@ def collect_tool_contract_config_validation_errors(
         errors.append(f"executor.type must be one of {supported}")
 
     if executor_type == "k8s_job":
-        runtime = config.get("runtime")
-        image = runtime.get("image") if isinstance(runtime, dict) else None
-        if not isinstance(image, str) or not re.search(r"@sha256:[a-fA-F0-9]{64}$", image):
+        if not has_immutable_k8s_job_image(config):
             errors.append("k8s_job.runtime.image must use an immutable sha256 digest")
-        profile_id = config.get("resource_profile")
-        if not isinstance(profile_id, str) or not profile_id.strip():
+        profile_id, resources = resolve_k8s_job_resource_profile(config)
+        if not profile_id and not resources:
             errors.append("k8s_job.resource_profile is required")
-        else:
+        elif profile_id:
             from app.tasks.resource_profile import resolve_registered_resource_profile
 
             try:
