@@ -15,6 +15,7 @@ RDKit 是 ``backend/requirements.txt`` 的硬依赖（``rdkit==2024.9.6``），�
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +25,12 @@ from app.common.exceptions import ValidationException
 ECFP4_BITS = 2048
 #: ECFP4 半径（Morgan 算法的 radius=2）。
 ECFP4_RADIUS = 2
+
+#: MolBlock counts 行：标题行里出现 ``V2000`` / ``V3000`` 字样不算。
+_COUNTS_LINE_V2000 = re.compile(r"^\s*\d+\s+\d+.*V2000\s*$")
+_COUNTS_LINE_V3000 = re.compile(
+    r"^\s*0\s+0\s+0\s+0\s+0\s+0.*999\s+V3000\s*$"
+)
 
 #: ``props`` 里落库的性质键，与 docs/04 §7.1 一一对应。
 DESCRIPTOR_KEYS = ("logP", "TPSA", "HBD", "HBA", "RotB", "QED")
@@ -206,6 +213,18 @@ def _split_sdf_records(text: str) -> list[str]:
     return records
 
 
+def _is_molblock_counts_line(line: str) -> bool:
+    """判断一行是否为 V2000/V3000 的 counts 行。
+
+    只按 ``"V2000" in line`` 判断会把标题行（例如
+    ``structure imported from V2000 archive``）误当成 counts 行，导致后续
+    头部补齐把整个 MolBlock 再下移三行。counts 行必须以原子/键数量开头。
+    """
+    return bool(
+        _COUNTS_LINE_V2000.match(line) or _COUNTS_LINE_V3000.match(line)
+    )
+
+
 def _molecule_from_molblock(block: str) -> Any:
     """Parse exactly one V2000/V3000 MolBlock/SDF record.
 
@@ -231,7 +250,7 @@ def _molecule_from_molblock(block: str) -> Any:
         (
             index
             for index, line in enumerate(lines)
-            if "V2000" in line or "V3000" in line
+            if _is_molblock_counts_line(line)
         ),
         None,
     )

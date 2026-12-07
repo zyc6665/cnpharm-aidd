@@ -643,6 +643,45 @@ async def test_filter_parses_molblock_reference(api_client, project) -> None:
     assert data["warnings"] == []
 
 
+@pytest.mark.parametrize(
+    "force_v3000", [False, True], ids=["v2000", "v3000"]
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.asyncio
+async def test_filter_molblock_title_containing_version_marker(
+    api_client, project, force_v3000: bool, newline: str
+) -> None:
+    """标题行含 V2000/V3000 字样不能被误认成 counts 行。"""
+    from rdkit import Chem
+
+    marker = "V3000" if force_v3000 else "V2000"
+    lines = Chem.MolToMolBlock(
+        Chem.MolFromSmiles("CCO"), forceV3000=force_v3000
+    ).splitlines()
+    lines[0] = f"structure imported from {marker} archive"
+    block = newline.join(lines) + newline
+
+    created = await _create_list(
+        api_client,
+        project.id,
+        similarity_threshold=1.0,
+        items=[{"structure_text": block}],
+    )
+    list_id = created.json()["data"]["exclusion_list_id"]
+
+    response = await api_client.post(
+        f"/api/v1/exclusion-lists/{list_id}:filter",
+        json={"smiles_list": ["CCO"]},
+        headers=_headers(VIEWER),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["summary"] == {"total": 1, "passed": 0, "excluded": 1}
+    assert data["excluded"][0]["similarity"] == 1.0
+    assert data["unusable_reference_count"] == 0
+    assert data["warnings"] == []
+
+
 @pytest.mark.asyncio
 async def test_filter_explicit_hydrogen_molblock_matches_smiles(
     api_client, project
