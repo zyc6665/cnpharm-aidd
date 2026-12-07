@@ -211,31 +211,16 @@
               data-testid="md-duration-presets"
               @change="(e: { target?: { value?: DurationPresetKey } }) => e?.target?.value && applyDurationPreset(e.target.value)"
             >
-              <a-radio-button
-                value="quick"
-                data-testid="md-duration-preset-quick"
-                @click="applyDurationPreset('quick')"
-              >
+              <a-radio-button value="quick" data-testid="md-duration-preset-quick">
                 {{ t('md.submit.durationPresetQuick') }}
               </a-radio-button>
-              <a-radio-button
-                value="short"
-                data-testid="md-duration-preset-short"
-                @click="applyDurationPreset('short')"
-              >
+              <a-radio-button value="short" data-testid="md-duration-preset-short">
                 {{ t('md.submit.durationPresetShort') }}
               </a-radio-button>
-              <a-radio-button
-                value="standard"
-                data-testid="md-duration-preset-standard"
-                @click="applyDurationPreset('standard')"
-              >
+              <a-radio-button value="standard" data-testid="md-duration-preset-standard">
                 {{ t('md.submit.durationPresetStandard') }}
               </a-radio-button>
-              <a-radio-button
-                value="custom"
-                data-testid="md-duration-preset-custom"
-              >
+              <a-radio-button value="custom" data-testid="md-duration-preset-custom">
                 {{ t('md.submit.durationPresetCustom') }}
               </a-radio-button>
             </a-radio-group>
@@ -372,15 +357,15 @@
   type DurationPresetKey = 'quick' | 'short' | 'standard' | 'custom'
   interface DurationPreset {
     key: Exclude<DurationPresetKey, 'custom'>
-    nsteps: number
-    trajectoryStride: number
     durationPs: number
+    targetFrames: number
   }
   const DURATION_PRESETS: DurationPreset[] = [
-    { key: 'quick', nsteps: 2500, trajectoryStride: 500, durationPs: 5 },
-    { key: 'short', nsteps: 500000, trajectoryStride: 5000, durationPs: 1000 },
-    { key: 'standard', nsteps: 5000000, trajectoryStride: 50000, durationPs: 10000 }
+    { key: 'quick', durationPs: 5, targetFrames: 5 },
+    { key: 'short', durationPs: 1000, targetFrames: 100 },
+    { key: 'standard', durationPs: 10000, targetFrames: 100 }
   ]
+  const DURATION_MATCH_TOLERANCE_RATIO = 0.005
 
   const { t } = useI18n()
   const router = useRouter()
@@ -558,21 +543,24 @@
     return steps * effectiveDtPs.value
   })
 
+  const formatDurationNumber = (value: number): string => {
+    const rounded = Number(value.toFixed(2))
+    return Number.isInteger(rounded) ? rounded.toFixed(1) : String(rounded)
+  }
+
   const formattedDuration = computed(() => {
     const ps = durationPs.value
     if (ps >= 1000) {
-      const ns = ps / 1000
-      return `${Number.isInteger(ns) ? ns.toFixed(1) : Number(ns.toFixed(2))} ns`
+      return `${formatDurationNumber(ps / 1000)} ns`
     }
-    return `${Number.isInteger(ps) ? ps.toFixed(1) : Number(ps.toFixed(2))} ps`
+    return `${formatDurationNumber(ps)} ps`
   })
 
   const activeDurationPreset = computed<DurationPresetKey>(() => {
-    const steps = Number(formParams.value.nsteps)
-    if (!Number.isFinite(steps) || steps <= 0) return 'custom'
-    const currentPs = steps * effectiveDtPs.value
+    const currentPs = durationPs.value
+    if (currentPs <= 0) return 'custom'
     const matched = DURATION_PRESETS.find(
-      preset => preset.nsteps === steps && Math.abs(currentPs - preset.durationPs) < 1e-6
+      preset => Math.abs(currentPs - preset.durationPs) <= preset.durationPs * DURATION_MATCH_TOLERANCE_RATIO
     )
     return matched ? matched.key : 'custom'
   })
@@ -581,12 +569,13 @@
     if (submitting.value || presetKey === 'custom') return
     const preset = DURATION_PRESETS.find(item => item.key === presetKey)
     if (!preset) return
+    const nsteps = Math.max(1, Math.round(preset.durationPs / effectiveDtPs.value))
     const next: ParameterValues = {
       ...formParams.value,
-      nsteps: preset.nsteps
+      nsteps
     }
     if (parameterSchema.value?.properties.trajectory_stride) {
-      next.trajectory_stride = preset.trajectoryStride
+      next.trajectory_stride = Math.max(1, Math.round(nsteps / preset.targetFrames))
     }
     formParams.value = next
   }

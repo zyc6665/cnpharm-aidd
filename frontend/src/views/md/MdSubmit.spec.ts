@@ -90,12 +90,24 @@ function makeWrapper() {
         'a-upload': slot,
         'a-tag': slot,
         'a-radio-group': {
-          props: ['value'],
-          template: '<div :data-value="value"><slot /></div>'
+          props: ['value', 'disabled'],
+          emits: ['update:value', 'change'],
+          provide() {
+            const self = this as unknown as { disabled?: boolean; $emit: (ev: string, ...args: unknown[]) => void }
+            return {
+              selectRadioValue: (val: unknown) => {
+                if (self.disabled) return
+                self.$emit('update:value', val)
+                self.$emit('change', { target: { value: val } })
+              }
+            }
+          },
+          template: '<div class="ant-radio-group" :data-value="value"><slot /></div>'
         },
         'a-radio-button': {
           props: ['value'],
-          template: '<button type="button" :data-value="value"><slot /></button>'
+          inject: { selectRadioValue: { default: () => () => {} } },
+          template: '<button type="button" :data-value="value" @click="selectRadioValue(value)"><slot /></button>'
         },
         'a-collapse': {
           props: ['activeKey'],
@@ -607,8 +619,33 @@ describe('MdSubmit', () => {
     expect(vm.formParams.nsteps).toBe(2500)
     expect(vm.formParams.trajectory_stride).toBe(500)
 
+    // Custom dt: preset derives nsteps and trajectory_stride dynamically from dt.
+    vm.formParams = { ...vm.formParams, dt: 0.004 }
+    await flushPromises()
+    expect(vm.activeDurationPreset).toBe('custom')
+    expect(vm.formattedDuration).toBe('10.0 ps')
+
+    await wrapper.get('[data-testid="md-duration-preset-short"]').trigger('click')
+    await flushPromises()
+    expect(vm.activeDurationPreset).toBe('short')
+    expect(vm.formattedDuration).toBe('1.0 ns')
+    expect(vm.formParams.nsteps).toBe(250000)
+    expect(vm.formParams.trajectory_stride).toBe(2500)
+
+    vm.formParams = { ...vm.formParams, dt: 0.001 }
+    await flushPromises()
+    expect(vm.activeDurationPreset).toBe('custom')
+    expect(vm.formattedDuration).toBe('250.0 ps')
+
+    await wrapper.get('[data-testid="md-duration-preset-standard"]').trigger('click')
+    await flushPromises()
+    expect(vm.activeDurationPreset).toBe('standard')
+    expect(vm.formattedDuration).toBe('10.0 ns')
+    expect(vm.formParams.nsteps).toBe(10000000)
+    expect(vm.formParams.trajectory_stride).toBe(100000)
+
     // Manual edit to non-preset nsteps switches active preset to custom.
-    vm.formParams = { ...vm.formParams, nsteps: 10000 }
+    vm.formParams = { ...vm.formParams, dt: 0.002, nsteps: 10000 }
     await flushPromises()
     expect(vm.activeDurationPreset).toBe('custom')
     expect(vm.formattedDuration).toBe('20.0 ps')
