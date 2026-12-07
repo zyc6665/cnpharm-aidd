@@ -283,6 +283,69 @@ async def test_collect_keeps_tool_output_referenced_by_import_batch(
 
 
 @pytest.mark.asyncio
+async def test_collect_rechecks_reference_under_file_lock_before_deleting_blob(
+    gc_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """回归：初次候选快照之后新增的 ``ImportBatch`` 引用必须被锁内复核拦截。
+
+    模拟 GC 初次 ``_referenced_file_ids`` 查询之后、真正删对象之前，另一个
+    事务插入引用 ``file_id`` 的导入批次；锁住 File 行后的第二次复核必须看到
+    新引用并跳过，绝不能先删对象字节。
+    """
+    from app.services import artifact_gc
+
+    user, project = await _seed_project(gc_db)
+    old = utcnow() - timedelta(days=40)
+    output = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="race-referenced.bin",
+        created_at=old,
+        source_type="tool_output",
+    )
+    gc_db.add(output)
+    await gc_db.commit()
+    output_id = output.id
+
+    original = artifact_gc._referenced_file_ids
+    calls = {"count": 0}
+
+    async def racing_reference_check(db, file_ids):
+        result = await original(db, file_ids)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # 初次快照返回后、锁内复核前，另一个事务已插入批次引用。
+            db.add(
+                ImportBatch(
+                    project_id=project.id,
+                    file_id=output_id,
+                    batch_no="race-batch-1",
+                    business_type="ACTIVITY",
+                    status="SUCCEEDED",
+                )
+            )
+            await db.flush()
+            return result
+        return await original(db, file_ids)
+
+    deleted: list[str] = []
+
+    async def fake_delete(record, storage_backend=None):
+        deleted.append(record.storage_path)
+
+    monkeypatch.setattr(artifact_gc, "_referenced_file_ids", racing_reference_check)
+    monkeypatch.setattr(artifact_gc, "delete_stored_content", fake_delete)
+
+    removed = await artifact_gc.collect_orphan_files(gc_db, retention_days=30)
+
+    assert calls["count"] >= 2, "删除前必须再做一次锁内引用复核"
+    assert removed == 0
+    assert deleted == []
+    assert await gc_db.scalar(select(File).where(File.id == output_id)) is not None
+
+
+@pytest.mark.asyncio
 async def test_project_delete_removes_artifact_objects_before_rows(
     gc_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

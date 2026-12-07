@@ -414,8 +414,14 @@ async def _require_batch_options(
         # 文件必须存在且属于当前项目：否则一个项目可以拿别的项目的文件
         # 登记导入批次，项目删除时还会因 ``import_batch.file_id`` 外键与
         # 文件清理顺序冲突。对外统一 404，避免泄露其它项目的文件是否存在。
+        #
+        # 这里必须在 ``Project`` 行锁之后按 ``Project -> File`` 的固定顺序锁住
+        # File 行：``artifact_gc`` 删对象前也会对同一 File 加 ``FOR UPDATE`` 并
+        # 复核引用，二者由行锁串行化——否则 GC 可能在批次落库前把文件清掉。
         file_project_id = await db.scalar(
-            select(FileModel.project_id).where(FileModel.id == data.file_id)
+            select(FileModel.project_id)
+            .where(FileModel.id == data.file_id)
+            .with_for_update()
         )
         if file_project_id is None or str(file_project_id) != str(project_id):
             raise NotFoundException("文件不存在")

@@ -127,12 +127,36 @@ async def collect_orphan_files(
     referenced = await _referenced_file_ids(db, file_ids)
     removed = 0
     for file_id in file_ids:
-        record = await db.get(File, file_id)
-        if record is None:
-            continue
         try:
-            if file_id in referenced:
-                logger.debug("跳过仍被任务引用的 File: %s", file_id)
+            # 候选查询与真正删除之间存在竞态：初次快照之后可能插入
+            # ``ImportBatch.file_id`` / 产物版本引用，或文件被续期、软删。
+            # 先对 File 行加锁再复核，确保删除对象字节前引用状态已稳定；
+            # ``import_activities`` 同样按 Project -> File 顺序锁行，二者串行。
+            record = await db.scalar(
+                select(File)
+                .where(File.id == file_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if record is None:
+                continue
+            if (
+                record.source_type != FileSourceType.TOOL_OUTPUT.value
+                or record.created_at is None
+                or record.created_at >= cutoff
+                or record.deleted_at is not None
+            ):
+                continue
+            version_reference = await db.scalar(
+                select(ArtifactVersionFile.id)
+                .where(ArtifactVersionFile.file_id == file_id)
+                .limit(1)
+            )
+            if version_reference is not None:
+                continue
+            current_references = await _referenced_file_ids(db, [file_id])
+            if file_id in referenced or current_references:
+                logger.debug("跳过仍被任务或导入批次引用的 File: %s", file_id)
                 continue
             # 先删对象（可重试），再删行（不可重试）。
             await delete_stored_content(record)
