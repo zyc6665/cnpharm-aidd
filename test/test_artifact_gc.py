@@ -346,6 +346,71 @@ async def test_collect_rechecks_reference_under_file_lock_before_deleting_blob(
 
 
 @pytest.mark.asyncio
+async def test_collect_reclaims_soft_deleted_files_without_starving_batch(
+    gc_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """回归：软删的过期 tool_output 不能被跳过，且不能占住 batch_size 名额。
+
+    候选查询本身不过滤 ``deleted_at``；若锁内复核把软删文件当成“已变化”跳过，
+    每轮都会反复选中同一条最老记录，``batch_size=1`` 时后面的可回收文件永远
+    轮不到。这里放两条软删记录 + 一条普通过期记录，逐轮验证回收顺序。
+    """
+    from app.services import artifact_gc
+
+    user, project = await _seed_project(gc_db)
+    now = utcnow()
+    old = now - timedelta(days=40)
+    soft_deleted_first = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="soft-deleted-first.bin",
+        created_at=old - timedelta(days=2),
+    )
+    soft_deleted_second = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="soft-deleted-second.bin",
+        created_at=old - timedelta(days=1),
+    )
+    later_eligible = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="later-eligible.bin",
+        created_at=old,
+    )
+    soft_deleted_first.deleted_at = now - timedelta(days=10)
+    soft_deleted_second.deleted_at = now - timedelta(days=5)
+    gc_db.add_all([soft_deleted_first, soft_deleted_second, later_eligible])
+    await gc_db.commit()
+
+    deleted: list[str] = []
+
+    async def fake_delete(record, storage_backend=None):
+        deleted.append(record.filename)
+
+    monkeypatch.setattr(artifact_gc, "delete_stored_content", fake_delete)
+
+    removed_counts = [
+        await artifact_gc.collect_orphan_files(
+            gc_db,
+            retention_days=30,
+            batch_size=1,
+            now=now,
+        )
+        for _ in range(4)
+    ]
+
+    assert removed_counts == [1, 1, 1, 0]
+    assert deleted == [
+        "soft-deleted-first.bin",
+        "soft-deleted-second.bin",
+        "later-eligible.bin",
+    ]
+    assert (await gc_db.execute(select(File))).scalars().all() == []
+
+
+@pytest.mark.asyncio
 async def test_project_delete_removes_artifact_objects_before_rows(
     gc_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

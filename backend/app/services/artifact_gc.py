@@ -129,7 +129,7 @@ async def collect_orphan_files(
     for file_id in file_ids:
         try:
             # 候选查询与真正删除之间存在竞态：初次快照之后可能插入
-            # ``ImportBatch.file_id`` / 产物版本引用，或文件被续期、软删。
+            # ``ImportBatch.file_id`` / 产物版本引用，或文件被续期、改为其它来源。
             # 先对 File 行加锁再复核，确保删除对象字节前引用状态已稳定；
             # ``import_activities`` 同样按 Project -> File 顺序锁行，二者串行。
             record = await db.scalar(
@@ -144,7 +144,6 @@ async def collect_orphan_files(
                 record.source_type != FileSourceType.TOOL_OUTPUT.value
                 or record.created_at is None
                 or record.created_at >= cutoff
-                or record.deleted_at is not None
             ):
                 continue
             version_reference = await db.scalar(
