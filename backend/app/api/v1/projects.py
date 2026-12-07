@@ -24,6 +24,7 @@ from app.models.artifacts import (
     ArtifactVersionFile,
 )
 from app.models.data_resources import REF_TYPE_PROJECT, DataResourceRef
+from app.models.activities import ActivityRecord, ImportBatch, ImportError
 from app.models.executions import ExecutionRecord
 from app.models.exclusions import ExclusionItem, ExclusionList
 from app.models.project_data_grants import CompoundProjectRef, ProjectDataGrant
@@ -630,6 +631,24 @@ async def _delete_project_related_rows(db: AsyncSession, project_id: str) -> Non
     # 之后又插回新行。
     await db.execute(
         sa_delete(PredictionResult).where(PredictionResult.project_id == project_id)
+    )
+    # 导入批次 / 活性数据（PR-2E / DATA-02-3 / DATA-03-4）：activity_record 与
+    # import_error 都指向 import_batch，import_batch 又指向 projects。三张表都
+    # 没有 ON DELETE CASCADE（SQLite 默认还不强制外键），必须按「错误 → 活性 →
+    # 批次」的顺序显式清理，否则外键会阻断项目删除或留下孤儿行。
+    project_batch_ids = select(ImportBatch.import_batch_id).where(
+        ImportBatch.project_id == project_id
+    )
+    await db.execute(
+        sa_delete(ImportError).where(
+            ImportError.import_batch_id.in_(project_batch_ids)
+        )
+    )
+    await db.execute(
+        sa_delete(ActivityRecord).where(ActivityRecord.project_id == project_id)
+    )
+    await db.execute(
+        sa_delete(ImportBatch).where(ImportBatch.project_id == project_id)
     )
     await delete_project_compound_rows(db, project_id=project_id)
     await delete_project_domain_rows(db, project_id=project_id)

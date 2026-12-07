@@ -3,6 +3,7 @@
 
 from fastapi import APIRouter
 from app.api.v1 import (
+    activities,
     admin_audit,
     artifacts,
     auth,
@@ -100,4 +101,9 @@ api_router.include_router(
 # `/projects/{id}/prediction-results` 写入、查询与多指标筛查。
 api_router.include_router(
     prediction_results.project_router, prefix="/projects", tags=["预测结果"]
+)
+# 活性数据与导入批次（DATA-02-3 / DATA-03-4）：项目级
+# `/projects/{id}/activities` 与 `/projects/{id}/import-batches`。
+api_router.include_router(
+    activities.project_router, prefix="/projects", tags=["活性数据"]
 )
