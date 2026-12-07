@@ -28,6 +28,7 @@ from app.api.v1 import (
     image_assets,
     datasets,
     data_versions,
+    data_resources,
     project_quotas,
     uploads,
 )
@@ -74,3 +75,10 @@ api_router.include_router(project_quotas.router, prefix="/compute", tags=["项�
 api_router.include_router(uploads.router, tags=["分片上传"])
 api_router.include_router(image_assets.router, prefix="/admin/image-assets", tags=["管理员镜像资产"])
 api_router.include_router(admin_audit.router, prefix="/admin/audit-logs", tags=["管理员审计日志"])
+# 专业数据资源目录（DATA-04）：平台级 `/resources` + 项目级 `/projects/{id}/resources`。
+api_router.include_router(
+    data_resources.project_router, prefix="/projects", tags=["数据资源目录"]
+)
+api_router.include_router(
+    data_resources.router, prefix="/resources", tags=["数据资源目录"]
+)

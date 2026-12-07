@@ -42,6 +42,7 @@ from app.models.idempotency import IdempotencyKey
 from app.models.versions import DataVersion
 from app.models.quotas import ProjectQuota
 from app.models.refresh_tokens import RefreshToken
+from app.models.data_resources import DataResource, DataResourceRef
 
 __all__ = [
     "User",
@@ -68,4 +69,5 @@ __all__ = [
     "DataVersion",
     "ProjectQuota",
     "RefreshToken",
+    "DataResource", "DataResourceRef",
 ]
