@@ -54,6 +54,32 @@ from app.database.types import install_dm8_json_processors
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
+_DM8_DIALECT_NAMES = frozenset({"dm", "dameng"})
+
+
+def _disable_dm8_executemany_returning(dialect: Any) -> None:
+    """禁用 DM8 方言不可靠的 executemany + RETURNING 批量插入能力。
+
+    ``dmSQLAlchemy`` 声明 ``insert_executemany_returning=True``，但当
+    SQLAlchemy ORM 对 ``Session.add_all([...])`` 走 ``executemany + RETURNING``
+    时，``dmPython`` 游标无法返回与输入行数匹配的 RETURNING 结果集，触发
+    ``FlushError: Multi-row INSERT statement ... did not produce the correct
+    number of INSERTed rows for RETURNING``。
+
+    同时禁用排序版本：ORM 在需要确定性主键回填时会优先检查
+    ``insert_executemany_returning_sort_by_parameter_order``，只关掉前者仍可能
+    落入同一条多行 RETURNING 路径。两项关闭后 ORM 会退化为逐行插入，单行
+    RETURNING 可被 dmPython 正确读取。
+
+    仅作用于 ``dm`` / ``dameng`` 方言；PostgreSQL / SQLite 的批量插入能力不受
+    影响。``use_insertmanyvalues`` 无需改动：dmSQLAlchemy 本身已将其设为
+    False，且上述开关关闭后 SQLAlchemy 不再选择多行 RETURNING 路径。
+    """
+    if str(getattr(dialect, "name", "")).lower() not in _DM8_DIALECT_NAMES:
+        return
+    dialect.insert_executemany_returning = False
+    dialect.insert_executemany_returning_sort_by_parameter_order = False
+
 
 async def _await_shielded_completion(awaitable: Any) -> Any:
     """等待 shield 的 future/task 完成，期间容忍任意次取消。
@@ -503,6 +529,10 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
         # 让历史 ``sa.JSON`` 列在 DM8 上走我们自己的 JSON 编解码，
         # 不依赖 dmSQLAlchemy 版本的默认处理行为。
         install_dm8_json_processors(sync_engine.dialect)
+        # dmPython 2.6.1 不支持 ORM 的多行 executemany + RETURNING 结果集，
+        # 必须在方言进入 ORM 之前关掉该能力，避免 add_all / bulk insert 抛
+        # FlushError。PG/SQLite 由辅助函数按方言名排除。
+        _disable_dm8_executemany_returning(sync_engine.dialect)
         self.sync_engine = self._assign_proxied(sync_engine)
         #: 同一连接配置的同步 sessionmaker；供 CLI/维护脚本或测试直接复用。
         self._sync_sessionmaker = sessionmaker(bind=sync_engine)

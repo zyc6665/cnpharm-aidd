@@ -888,6 +888,91 @@ async def service_dm8_session_factory(tmp_path: Path):
         await adapter.dispose()
 
 
+@pytest.mark.parametrize("dialect_name", ["dm", "dameng"])
+def test_dm8_engine_adapter_disables_executemany_returning(
+    dialect_name: str,
+) -> None:
+    """DM8 两种方言名都必须关闭多行 executemany + RETURNING 能力。"""
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = dialect_name
+    sync_engine.dialect.insert_executemany_returning = True
+    sync_engine.dialect.insert_executemany_returning_sort_by_parameter_order = True
+
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dialect = adapter.sync_engine.dialect
+        assert dialect.insert_executemany_returning is False
+        assert (
+            dialect.insert_executemany_returning_sort_by_parameter_order is False
+        )
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_engine_adapter_keeps_non_dm8_executemany_returning_unchanged() -> None:
+    """SQLite / PostgreSQL 等非 DM8 方言的批量返回能力不能被误改。"""
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.insert_executemany_returning = True
+    sync_engine.dialect.insert_executemany_returning_sort_by_parameter_order = True
+
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dialect = adapter.sync_engine.dialect
+        assert dialect.insert_executemany_returning is True
+        assert (
+            dialect.insert_executemany_returning_sort_by_parameter_order is True
+        )
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+@pytest.mark.asyncio
+async def test_session_add_all_commits_two_rows_when_dm8_returning_disabled(
+    tmp_path: Path,
+) -> None:
+    """ORM ``add_all`` 在关闭 DM8 executemany RETURNING 后仍须落库两行。"""
+    db_path = tmp_path / "dm8_add_all.db"
+    sync_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    _AdapterTestBase.metadata.create_all(sync_engine)
+    # 用 SQLite 替身模拟 dmSQLAlchemy 的声明；适配器初始化后必须关闭它，
+    # 从而让 ORM 从多行 RETURNING 退化为逐行插入。
+    sync_engine.dialect.name = "dm"
+    sync_engine.dialect.insert_executemany_returning = True
+    sync_engine.dialect.insert_executemany_returning_sort_by_parameter_order = True
+
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    session_factory = async_sessionmaker(
+        adapter,
+        class_=Dm8AsyncSessionAdapter,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    try:
+        assert adapter.sync_engine.dialect.insert_executemany_returning is False
+        async with session_factory() as session:
+            widgets = [
+                _Widget(name="batch-1", payload={"n": 1}),
+                _Widget(name="batch-2", payload={"n": 2}),
+            ]
+            session.add_all(widgets)
+            await session.commit()
+
+            assert [widget.id for widget in widgets] == [1, 2]
+            assert (
+                await session.scalar(select(func.count()).select_from(_Widget))
+            ) == 2
+            names = (
+                await session.scalars(select(_Widget.name).order_by(_Widget.id))
+            ).all()
+            assert names == ["batch-1", "batch-2"]
+    finally:
+        await adapter.dispose()
+
+
 @pytest.mark.asyncio
 async def test_adapters_are_async_engine_and_session_instances(
     dm8_engine: AsyncEngine, dm8_session_factory
