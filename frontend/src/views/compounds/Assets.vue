@@ -199,14 +199,6 @@
         <a-form-item :label="t('compounds.dataSpaceUploadTypeLabel')" required>
           <a-select v-model:value="artifactUploadType" :options="artifactTypeOptions" />
         </a-form-item>
-        <a-form-item :label="t('compounds.dataSpaceUploadNameLabel')">
-          <a-input
-            v-model:value="artifactUploadName"
-            :maxlength="255"
-            :placeholder="t('compounds.dataSpaceUploadNamePlaceholder')"
-            data-testid="assets-upload-name-input"
-          />
-        </a-form-item>
         <a-form-item :label="t('compounds.dataSpaceUploadDescLabel')">
           <a-input
             v-model:value="artifactUploadDescription"
@@ -367,7 +359,6 @@
   const artifactUploading = ref(false)
   const artifactUploadFile = ref<File | null>(null)
   const artifactUploadType = ref<AssetArtifactType>('protein_structure')
-  const artifactUploadName = ref('')
   const artifactUploadDescription = ref('')
   const lastStandardization = ref<ArtifactStandardizationSummary | null>(null)
 
@@ -445,7 +436,6 @@
   function openArtifactUpload(): void {
     artifactUploadVisible.value = true
     artifactUploadFile.value = null
-    artifactUploadName.value = ''
     artifactUploadDescription.value = ''
   }
 
@@ -492,7 +482,6 @@
         ...(option?.standardType
           ? { standard_type: option.standardType, standard_version: 1 }
           : {}),
-        name: artifactUploadName.value.trim() || undefined,
         description: artifactUploadDescription.value.trim() || undefined,
       })
       const summary = response.data?.standardization ?? null

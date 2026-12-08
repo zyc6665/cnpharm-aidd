@@ -1432,8 +1432,6 @@ export default {
     dataSpaceUploadFileLabel:
       'Select file (PDB / CIF / FASTA / SDF / SD / MOL / MOL2 / CSV / TSV / SMI / TXT)',
     dataSpaceUploadTypeLabel: 'Data Type',
-    dataSpaceUploadNameLabel: 'Display Name (Optional)',
-    dataSpaceUploadNamePlaceholder: 'Leave blank to use the filename',
     dataSpaceUploadDescLabel: 'Description (Optional)',
     dataSpaceUploadDescPlaceholder: 'e.g. EGFR wild-type receptor structure',
     dataSpaceUploadFileRequired: 'Please select a file to upload',

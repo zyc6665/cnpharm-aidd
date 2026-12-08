@@ -104,9 +104,6 @@ export const uploadProjectArtifact = (
   formData.append('file', input.file)
   formData.append('artifact_type', input.artifact_type)
   formData.append('semantic_type', input.semantic_type)
-  if (input.name) {
-    formData.append('name', input.name)
-  }
   if (input.standard_type) {
     formData.append('standard_type', input.standard_type)
   }

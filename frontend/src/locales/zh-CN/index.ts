@@ -1422,8 +1422,6 @@ export default {
     dataSpaceUploadFileLabel:
       '选择文件（PDB / CIF / FASTA / SDF / SD / MOL / MOL2 / CSV / TSV / SMI / TXT）',
     dataSpaceUploadTypeLabel: '数据类型',
-    dataSpaceUploadNameLabel: '显示名称（可选）',
-    dataSpaceUploadNamePlaceholder: '留空时使用文件名',
     dataSpaceUploadDescLabel: '说明（可选）',
     dataSpaceUploadDescPlaceholder: '例如：EGFR 野生型受体结构',
     dataSpaceUploadFileRequired: '请先选择要上传的文件',

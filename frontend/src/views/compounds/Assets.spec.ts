@@ -142,7 +142,6 @@ function makeArtifact(overrides: Partial<TypedArtifact> = {}): TypedArtifact {
 
 type AssetsVm = {
   artifacts: TypedArtifact[]
-  artifactUploadName: string
   renameArtifactName: string
   renameArtifactVisible: boolean
 }
@@ -159,61 +158,16 @@ async function mountLoadedAssets() {
   return wrapper
 }
 
-async function selectUploadFile(wrapper: Awaited<ReturnType<typeof mountAssets>>, file: File) {
-  const input = wrapper.find('[data-testid="assets-upload-artifact-input"]')
-  Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
-  await input.trigger('change')
-}
-
-describe('Assets 数据空间产物的自定义名称', () => {
+describe('Assets 数据空间产物重命名', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     api.getAllProjectArtifacts.mockResolvedValue({
       data: { items: [makeArtifact()], total: 1 },
     })
     api.getTaskList.mockResolvedValue({ data: { items: [] } })
-    api.uploadProjectArtifact.mockResolvedValue({
-      data: { ...makeArtifact({ id: 'artifact-2' }), standardization: null },
-    })
     api.updateArtifact.mockResolvedValue({
       data: makeArtifact({ name: '新的 EGFR 口袋' }),
     })
-  })
-
-  it('上传时把非空的显示名称传给上传接口', async () => {
-    const wrapper = await mountLoadedAssets()
-    await wrapper.find('[data-testid="assets-upload-artifact-open"]').trigger('click')
-
-    const file = new File(['ATOM'], 'egfr.pdb', { type: 'chemical/x-pdb' })
-    await selectUploadFile(wrapper, file)
-    await wrapper.find('[data-testid="assets-upload-name-input"]').setValue('  自定义受体结构  ')
-    await wrapper.find('[data-testid="assets-upload-artifact-modal"] .modal-ok').trigger('click')
-    await flushPromises()
-
-    expect(api.uploadProjectArtifact).toHaveBeenCalledWith(
-      'project-1',
-      expect.objectContaining({
-        file,
-        name: '自定义受体结构',
-        artifact_type: 'protein_structure',
-      })
-    )
-  })
-
-  it('显示名称为空时上传不传 name 字段，沿用默认文件名逻辑', async () => {
-    const wrapper = await mountLoadedAssets()
-    await wrapper.find('[data-testid="assets-upload-artifact-open"]').trigger('click')
-
-    const file = new File(['ATOM'], 'egfr.pdb', { type: 'chemical/x-pdb' })
-    await selectUploadFile(wrapper, file)
-    await wrapper.find('[data-testid="assets-upload-name-input"]').setValue('   ')
-    await wrapper.find('[data-testid="assets-upload-artifact-modal"] .modal-ok').trigger('click')
-    await flushPromises()
-
-    expect(api.uploadProjectArtifact).toHaveBeenCalledWith(
-      'project-1',
-      expect.objectContaining({ name: undefined })
-    )
   })
 
   it('点击重命名按钮打开弹窗并预填当前名称', async () => {
