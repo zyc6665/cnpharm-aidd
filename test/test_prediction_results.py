@@ -1501,3 +1501,46 @@ def test_alembic_prediction_results_upgrade_downgrade_and_sql(tmp_path: Path) ->
     assert "CREATE TABLE prediction_result" in generated
     assert "ALTER TABLE audit_logs ADD COLUMN project_id" in generated
     assert "ix_prediction_result_project_metric" in generated
+
+
+def test_alembic_prediction_results_skips_missing_audit_logs_table(
+    tmp_path: Path,
+) -> None:
+    """最小历史 schema 不含 audit_logs 时，upgrade/downgrade 应只处理 prediction_result 并安全跳过 audit_logs。"""
+    db_path = tmp_path / "prediction_minimal_schema.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL);
+            INSERT INTO alembic_version (version_num) VALUES ('20261207_03');
+            CREATE TABLE projects (id VARCHAR(36) PRIMARY KEY);
+            CREATE TABLE tasks (id VARCHAR(36) PRIMARY KEY);
+            CREATE TABLE candidates (id VARCHAR(36) PRIMARY KEY);
+            CREATE TABLE targets (id VARCHAR(36) PRIMARY KEY);
+            """
+        )
+
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+
+    upgrade = _run_alembic("upgrade", "head", env=env)
+    assert upgrade.returncode == 0, upgrade.stderr or upgrade.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "prediction_result" in tables
+        assert "audit_logs" not in tables
+
+    downgrade = _run_alembic("downgrade", "20261207_03", env=env)
+    assert downgrade.returncode == 0, downgrade.stderr or downgrade.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        tables_after = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "prediction_result" not in tables_after
+        assert "audit_logs" not in tables_after

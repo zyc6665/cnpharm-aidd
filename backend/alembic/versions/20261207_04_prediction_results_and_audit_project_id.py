@@ -144,6 +144,11 @@ def _add_audit_project_id(bind) -> None:
         )
         return
 
+    if "audit_logs" not in _existing_tables(bind):
+        # 最小历史 schema（如残缺旧库迁移测试）可能尚无 audit_logs 表：
+        # 此时只落地 prediction_result，跳过审计表加列。
+        return
+
     if "project_id" not in _existing_columns(bind, "audit_logs"):
         op.add_column(
             "audit_logs",
@@ -177,7 +182,8 @@ def downgrade() -> None:
     if "prediction_result" in _existing_tables(bind):
         op.drop_table("prediction_result")
 
-    if _AUDIT_PROJECT_ID_INDEX in _existing_indexes(bind, "audit_logs"):
-        op.drop_index(_AUDIT_PROJECT_ID_INDEX, table_name="audit_logs")
-    if "project_id" in _existing_columns(bind, "audit_logs"):
-        op.drop_column("audit_logs", "project_id")
+    if "audit_logs" in _existing_tables(bind):
+        if _AUDIT_PROJECT_ID_INDEX in _existing_indexes(bind, "audit_logs"):
+            op.drop_index(_AUDIT_PROJECT_ID_INDEX, table_name="audit_logs")
+        if "project_id" in _existing_columns(bind, "audit_logs"):
+            op.drop_column("audit_logs", "project_id")
