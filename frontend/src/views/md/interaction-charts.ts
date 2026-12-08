@@ -116,19 +116,33 @@ export function buildResidueOccupancyChartOption(
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
-      valueFormatter: (value) => (typeof value === 'number' ? `${value.toFixed(1)}%` : String(value ?? '-'))
+      formatter: (params: unknown) => {
+        const items = Array.isArray(params) ? params : [params]
+        if (!items.length) return ''
+        const title = String((items[0] as { axisValueLabel?: string })?.axisValueLabel ?? '')
+        const lines = items
+          .filter((item) => {
+            const val = Number((item as { value?: unknown })?.value ?? 0)
+            return Number.isFinite(val) && val > 0
+          })
+          .map((item) => {
+            const entry = item as { marker?: string; seriesName?: string; value?: number }
+            return `${entry.marker ?? ''}${entry.seriesName ?? ''}: <b>${Number(entry.value ?? 0).toFixed(1)}%</b>`
+          })
+        return [title, ...lines].join('<br/>')
+      }
     },
     legend: {
       type: 'scroll',
       top: 0,
-      left: 0,
+      right: 8,
       itemWidth: 12,
       itemHeight: 8
     },
     grid: {
-      left: 52,
+      left: 56,
       right: 16,
-      top: 38,
+      top: 52,
       bottom: rotateLabels ? 64 : 36
     },
     xAxis: {
@@ -142,6 +156,7 @@ export function buildResidueOccupancyChartOption(
     yAxis: {
       type: 'value',
       name: t('md.result.interactionsOccupancyAxis'),
+      nameGap: 14,
       axisLabel: { formatter: '{value}%' }
     },
     series
@@ -161,8 +176,16 @@ const TIMELINE_CATEGORIES: readonly TimelineCategoryDef[] = [
   { field: 'other_count', color: '#94A3B8', labelKey: 'md.result.interactionTimelineSeries.other' }
 ]
 
+function formatTimelineLabel(timePs: number): string {
+  if (!Number.isFinite(timePs)) return ''
+  return Number.isInteger(timePs) ? String(timePs) : String(Number(timePs.toFixed(2)))
+}
+
 /**
  * 构造「相互作用随时间变化」分类堆叠面积图；若历史数据缺少分类字段，则自动回退到 total_contacts。
+ *
+ * 注意：ECharts 的 `stack` 在 `xAxis.type = 'value'` 上会同时累加 X 与 Y 坐标，
+ * 因此必须使用 `xAxis.type = 'category'` + `boundaryGap: false`，确保只在 Y 轴堆叠。
  */
 export function buildInteractionTimelineOption(
   timeline: MdInteractionTimelineRow[],
@@ -179,6 +202,7 @@ export function buildInteractionTimelineOption(
       typeof pt.other_count === 'number'
   )
 
+  const timeLabels = timeline.map((pt) => formatTimelineLabel(pt.time_ps))
   const showSymbol = timeline.length <= 24
 
   if (hasCategorizedFields) {
@@ -198,7 +222,7 @@ export function buildInteractionTimelineOption(
         itemStyle: { color: cat.color },
         areaStyle: { opacity: 0.24, color: cat.color },
         emphasis: { focus: 'series' },
-        data: timeline.map((pt) => [pt.time_ps, Number(pt[cat.field] ?? 0)])
+        data: timeline.map((pt) => Number(pt[cat.field] ?? 0))
       }))
 
       return {
@@ -206,13 +230,15 @@ export function buildInteractionTimelineOption(
         legend: {
           type: 'scroll',
           top: 0,
-          left: 0,
+          right: 8,
           itemWidth: 12,
           itemHeight: 8
         },
-        grid: { left: 48, right: 16, top: 38, bottom: 40 },
+        grid: { left: 48, right: 16, top: 52, bottom: 40 },
         xAxis: {
-          type: 'value',
+          type: 'category',
+          boundaryGap: false,
+          data: timeLabels,
           name: t('md.result.chartXAxis'),
           nameLocation: 'middle',
           nameGap: 24
@@ -220,6 +246,7 @@ export function buildInteractionTimelineOption(
         yAxis: {
           type: 'value',
           name: t('md.result.interactionsContactsAxis'),
+          nameGap: 14,
           minInterval: 1
         },
         series
@@ -228,10 +255,12 @@ export function buildInteractionTimelineOption(
   }
 
   return {
-    grid: { left: 48, right: 16, top: 24, bottom: 40 },
+    grid: { left: 48, right: 16, top: 44, bottom: 40 },
     tooltip: { trigger: 'axis' },
     xAxis: {
-      type: 'value',
+      type: 'category',
+      boundaryGap: false,
+      data: timeLabels,
       name: t('md.result.chartXAxis'),
       nameLocation: 'middle',
       nameGap: 24
@@ -239,6 +268,7 @@ export function buildInteractionTimelineOption(
     yAxis: {
       type: 'value',
       name: t('md.result.interactionsContactsAxis'),
+      nameGap: 14,
       minInterval: 1
     },
     series: [
@@ -247,7 +277,7 @@ export function buildInteractionTimelineOption(
         type: 'line',
         smooth: false,
         showSymbol,
-        data: timeline.map((pt) => [pt.time_ps, pt.total_contacts])
+        data: timeline.map((pt) => pt.total_contacts)
       }
     ]
   }

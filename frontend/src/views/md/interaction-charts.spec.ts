@@ -80,14 +80,17 @@ describe('interaction-charts helpers', () => {
     expect(xAxis.data[0]).toBe('A:ALA20')
   })
 
-  it('builds a categorized stacked timeline when per-type counts are available', () => {
+  it('builds a categorized stacked timeline on a category x-axis when per-type counts are available', () => {
     const timeline: MdInteractionTimelineRow[] = [
       { frame: 0, time_ps: 0, total_contacts: 7, hbond_count: 1, hydrophobic_count: 4, salt_bridge_count: 0, other_count: 2 },
       { frame: 1, time_ps: 1, total_contacts: 8, hbond_count: 1, hydrophobic_count: 5, salt_bridge_count: 0, other_count: 2 }
     ]
     const option = buildInteractionTimelineOption(timeline, { t })
     expect(option).not.toBeNull()
-    const series = option!.series as Array<{ name: string; stack?: string; data: number[][] }>
+    const xAxis = option!.xAxis as { type: string; data: string[] }
+    expect(xAxis.type).toBe('category')
+    expect(xAxis.data).toEqual(['0', '1'])
+    const series = option!.series as Array<{ name: string; stack?: string; data: number[] }>
     // salt_bridge_count is all 0 so it should be omitted to avoid flat-zero clutter
     expect(series.map((s) => s.name)).toEqual([
       'md.result.interactionTimelineSeries.hbond',
@@ -95,8 +98,8 @@ describe('interaction-charts helpers', () => {
       'md.result.interactionTimelineSeries.other'
     ])
     expect(series.every((s) => s.stack === 'contacts')).toBe(true)
-    expect(series[0]?.data).toEqual([[0, 1], [1, 1]])
-    expect(series[1]?.data).toEqual([[0, 4], [1, 5]])
+    expect(series[0]?.data).toEqual([1, 1])
+    expect(series[1]?.data).toEqual([4, 5])
   })
 
   it('falls back to total_contacts line for legacy timeline without categorized counts', () => {
@@ -106,9 +109,12 @@ describe('interaction-charts helpers', () => {
     ]
     const option = buildInteractionTimelineOption(legacy, { t })
     expect(option).not.toBeNull()
-    const series = option!.series as Array<{ name: string; data: number[][] }>
+    const xAxis = option!.xAxis as { type: string; data: string[] }
+    expect(xAxis.type).toBe('category')
+    expect(xAxis.data).toEqual(['0', '2'])
+    const series = option!.series as Array<{ name: string; data: number[] }>
     expect(series).toHaveLength(1)
     expect(series[0]?.name).toBe('md.result.interactionTimelineSeries.total')
-    expect(series[0]?.data).toEqual([[0, 5], [2, 6]])
+    expect(series[0]?.data).toEqual([5, 6])
   })
 })
