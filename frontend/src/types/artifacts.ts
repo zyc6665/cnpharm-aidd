@@ -163,6 +163,8 @@ export interface ArtifactUploadInput {
   file: File
   artifact_type: AssetArtifactType
   semantic_type: string
+  /** 自定义显示名称；留空时后端沿用文件名的默认逻辑。 */
+  name?: string
   standard_type?: string
   standard_version?: number
   description?: string

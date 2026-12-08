@@ -1,4 +1,4 @@
-import { get, post } from './request'
+import { get, patch, post } from './request'
 import type { ApiResponse } from '@/types/api'
 import type {
   ArtifactLineageGraph,
@@ -78,6 +78,18 @@ export const getArtifact = (artifactId: string): Promise<ApiResponse<TypedArtifa
   return get<TypedArtifact>(`/artifacts/${artifactId}`)
 }
 
+export interface UpdateArtifactPayload {
+  name?: string
+  description?: string | null
+}
+
+export const updateArtifact = (
+  artifactId: string,
+  payload: UpdateArtifactPayload
+): Promise<ApiResponse<TypedArtifact>> => {
+  return patch<TypedArtifact>(`/artifacts/${encodeURIComponent(artifactId)}`, payload)
+}
+
 export const getProjectArtifactLineage = (
   projectId: string
 ): Promise<ApiResponse<ArtifactLineageGraph>> => {
@@ -92,6 +104,9 @@ export const uploadProjectArtifact = (
   formData.append('file', input.file)
   formData.append('artifact_type', input.artifact_type)
   formData.append('semantic_type', input.semantic_type)
+  if (input.name) {
+    formData.append('name', input.name)
+  }
   if (input.standard_type) {
     formData.append('standard_type', input.standard_type)
   }
