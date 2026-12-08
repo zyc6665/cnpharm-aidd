@@ -132,6 +132,7 @@
         >
           <a-col
             v-if="residueOccupancyOption"
+            key="residue-occupancy"
             :xs="24"
             :xl="interactionTimelineOption ? 13 : 24"
           >
@@ -147,6 +148,7 @@
               </label>
             </div>
             <md-echart
+              key="residue-occupancy-chart"
               :option="residueOccupancyOption"
               height="340px"
               data-testid="md-interaction-residue-chart"
@@ -154,6 +156,7 @@
           </a-col>
           <a-col
             v-if="interactionTimelineOption"
+            key="interaction-timeline"
             :xs="24"
             :xl="residueOccupancyOption ? 11 : 24"
           >
@@ -161,6 +164,7 @@
               <h4 class="md-result__subchart-title">{{ t('md.result.interactionsTimeline') }}</h4>
             </div>
             <md-echart
+              key="interaction-timeline-chart"
               :option="interactionTimelineOption"
               height="340px"
               data-testid="md-interaction-timeline-chart"

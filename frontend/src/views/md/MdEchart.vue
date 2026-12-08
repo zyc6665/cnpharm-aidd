@@ -109,6 +109,7 @@
     if (!chart) {
       chart = echarts.init(chartEl.value)
     }
+    chart.clear()
     chart.setOption(buildThemedOption(props.option, isDarkTheme()), true)
     chart.resize()
   }
