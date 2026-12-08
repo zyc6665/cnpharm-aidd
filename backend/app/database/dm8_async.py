@@ -47,6 +47,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine.result import IteratorResult, Result, SimpleResultMetaData
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import FromClause
 
 from app.database.types import install_dm8_json_processors
 
@@ -79,6 +81,86 @@ def _disable_dm8_executemany_returning(dialect: Any) -> None:
         return
     dialect.insert_executemany_returning = False
     dialect.insert_executemany_returning_sort_by_parameter_order = False
+
+
+def _install_dm8_for_update_compatibility(dialect: Any) -> None:
+    """为 DM8 方言实例安装 FOR UPDATE 编译兼容层。
+
+    ``dmSQLAlchemy`` 的 ``DMCompiler.for_update_clause`` 沿用了 Oracle 的
+    ``FOR UPDATE OF <表达式>`` 实现，但有两处需要兼容处理：
+
+    1. ``with_for_update(of=Model)`` 的 ``of`` 会被 ORM 强制转换为 ``Table``，
+       原实现直接 ``self.process(table)`` 且未传 ``ashint=True``，编译结果为空
+       字符串，最终拼出 ``FOR UPDATE OF  SKIP LOCKED`` 这种残缺子句；真实
+       DM8 在该语句上报 ``[CODE:-2007] LOCKED 语法分析出错``；
+    2. dmSQLAlchemy 总会追加 ``SKIP LOCKED``。为避免再生成项目当前部署无法
+       稳定执行的锁子句，本兼容层统一省略它，降级为安全的普通行锁。
+
+    本函数只在 **方言实例** 上替换 ``statement_compiler`` 为子类，不修改
+    ``dmSQLAlchemy.DMCompiler`` 等全局类属性，因此未经过
+    :class:`Dm8AsyncEngineAdapter` 包装的 DM8 / PostgreSQL / SQLite 引擎都不受
+    影响。重复调用是幂等的：已经安装过的方言直接返回。
+
+    兼容策略：省略 ``SKIP LOCKED``，降级为普通 ``FOR UPDATE`` 行锁；``of`` 为
+    表（含 ORM 实体）时展开其主键列，列表达式则按原样编译；只有收集到非空
+    目标时才输出 ``OF ...``。``NOWAIT`` 保留。
+    """
+    if str(getattr(dialect, "name", "")).lower() not in _DM8_DIALECT_NAMES:
+        return
+
+    compiler_cls = getattr(dialect, "statement_compiler", None)
+    if compiler_cls is None or getattr(
+        compiler_cls, "_dm8_for_update_compatible", False
+    ):
+        return
+
+    class Dm8ForUpdateCompiler(compiler_cls):
+        """仅覆盖 FOR UPDATE 渲染，其余编译行为全部继承原 DM8 编译器。"""
+
+        _dm8_for_update_compatible = True
+
+        def _render_for_update_targets(self, select: Any, **kw: Any) -> list[str]:
+            rendered: list[str] = []
+            for element in select._for_update_arg.of or ():
+                if isinstance(element, FromClause):
+                    # of=Model / of=Table 时展开主键列。保留 ``表.列`` 限定名：
+                    # 领行查询带 ``LEFT JOIN tasks``，两张表都有 ``id``，裸列名
+                    # 在 DM8 上会产生歧义。无主键的 FromClause 自然跳过。
+                    for column in getattr(element, "primary_key", None) or ():
+                        text = self.process(column, **kw)
+                        if text and text.strip():
+                            rendered.append(text.strip())
+                elif isinstance(element, ColumnElement):
+                    text = self.process(element, **kw)
+                    if text and text.strip():
+                        rendered.append(text.strip())
+                else:
+                    # 兜底：其他可编译表达式仍交给原编译器处理。
+                    text = self.process(element, **kw)
+                    if text and text.strip():
+                        rendered.append(text.strip())
+            return rendered
+
+        def for_update_clause(self, select: Any, **kw: Any) -> str:
+            # 与 Oracle / DM8 原实现一致：子查询不渲染 FOR UPDATE。
+            if self.is_subquery():
+                return ""
+            for_update_arg = getattr(select, "_for_update_arg", None)
+            if for_update_arg is None:
+                return ""
+
+            clause = " FOR UPDATE"
+            targets = self._render_for_update_targets(select, **kw)
+            if targets:
+                clause += " OF " + ", ".join(targets)
+            if for_update_arg.nowait:
+                clause += " NOWAIT"
+            # 有意忽略 skip_locked：按项目兼容策略降级为普通行锁。
+            return clause
+
+    Dm8ForUpdateCompiler.__name__ = f"Dm8{compiler_cls.__name__}"
+    Dm8ForUpdateCompiler.__qualname__ = Dm8ForUpdateCompiler.__name__
+    dialect.statement_compiler = Dm8ForUpdateCompiler
 
 
 async def _await_shielded_completion(awaitable: Any) -> Any:
@@ -533,6 +615,9 @@ class Dm8AsyncEngineAdapter(AsyncEngine):
         # 必须在方言进入 ORM 之前关掉该能力，避免 add_all / bulk insert 抛
         # FlushError。PG/SQLite 由辅助函数按方言名排除。
         _disable_dm8_executemany_returning(sync_engine.dialect)
+        # dmSQLAlchemy 对 of=Model 会拼出空的 ``FOR UPDATE OF``，并追加
+        # SKIP LOCKED；在实例级编译器里收口，不污染全局 DMCompiler。
+        _install_dm8_for_update_compatibility(sync_engine.dialect)
         self.sync_engine = self._assign_proxied(sync_engine)
         #: 同一连接配置的同步 sessionmaker；供 CLI/维护脚本或测试直接复用。
         self._sync_sessionmaker = sessionmaker(bind=sync_engine)

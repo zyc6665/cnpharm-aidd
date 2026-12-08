@@ -926,6 +926,112 @@ def test_engine_adapter_keeps_non_dm8_executemany_returning_unchanged() -> None:
         asyncio.run(adapter.dispose())
 
 
+@pytest.mark.parametrize("dialect_name", ["dm", "dameng"])
+def test_dm8_engine_adapter_drops_skip_locked_from_for_update(
+    dialect_name: str,
+) -> None:
+    """适配器必须省略 SKIP LOCKED，降级为普通 FOR UPDATE。"""
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = dialect_name
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dialect = adapter.sync_engine.dialect
+        sql = str(
+            select(_Widget)
+            .with_for_update(skip_locked=True)
+            .compile(dialect=dialect)
+        )
+        assert "FOR UPDATE" in sql
+        assert "SKIP LOCKED" not in sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_engine_adapter_expands_model_to_non_empty_for_update_of() -> None:
+    """``of=Model`` 必须展开主键，不能生成空的 ``FOR UPDATE OF ``。"""
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dialect = adapter.sync_engine.dialect
+        sql = str(
+            select(_Widget)
+            .with_for_update(skip_locked=True, of=_Widget)
+            .compile(dialect=dialect)
+        )
+        # 主键列展开为 ``表.列``；至少不能出现 OF 后直接接空格/结尾。
+        assert "FOR UPDATE OF dm8_adapter_widgets.id" in sql
+        assert "FOR UPDATE OF  " not in sql
+        assert "SKIP LOCKED" not in sql
+
+        column_sql = str(
+            select(_Widget)
+            .with_for_update(of=_Widget.id)
+            .compile(dialect=dialect)
+        )
+        # 直接传列表达式时保留 SQLAlchemy 的正常列编译结果。
+        assert "FOR UPDATE OF dm8_adapter_widgets.id" in column_sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_engine_adapter_preserves_for_update_nowait() -> None:
+    """NOWAIT 是 DM8 支持的合法语法，不能被兼容层吞掉。"""
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        sql = str(
+            select(_Widget)
+            .with_for_update(nowait=True)
+            .compile(dialect=adapter.sync_engine.dialect)
+        )
+        assert "FOR UPDATE NOWAIT" in sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_for_update_compiler_is_instance_scoped_and_pg_unchanged() -> None:
+    """兼容编译器只装在适配器持有的方言实例上，不污染全局方言类。"""
+    original_sqlite_compiler = sqlite.dialect.statement_compiler
+    original_postgresql_compiler = postgresql.dialect.statement_compiler
+
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    original_dm_compiler = sync_engine.dialect.statement_compiler
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dm_compiler = adapter.sync_engine.dialect.statement_compiler
+        assert dm_compiler is not original_dm_compiler
+        assert issubclass(dm_compiler, original_dm_compiler)
+        assert getattr(dm_compiler, "_dm8_for_update_compatible", False) is True
+
+        # 全局方言类保持原样，其他新引擎 / 未包装实例不受影响。
+        assert sqlite.dialect.statement_compiler is original_sqlite_compiler
+        assert (
+            postgresql.dialect.statement_compiler
+            is original_postgresql_compiler
+        )
+        unwrapped_dialect = sqlite.dialect()
+        unwrapped_dialect.name = "dm"
+        unwrapped_sql = str(
+            select(_Widget)
+            .with_for_update(skip_locked=True, of=_Widget)
+            .compile(dialect=unwrapped_dialect)
+        )
+        assert "FOR UPDATE" not in unwrapped_sql
+
+        # PostgreSQL 继续生成完整的 FOR UPDATE OF ... SKIP LOCKED。
+        pg_sql = str(
+            select(_Widget)
+            .with_for_update(skip_locked=True, of=_Widget)
+            .compile(dialect=postgresql.dialect())
+        )
+        assert "FOR UPDATE OF dm8_adapter_widgets SKIP LOCKED" in pg_sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
 @pytest.mark.asyncio
 async def test_session_add_all_commits_two_rows_when_dm8_returning_disabled(
     tmp_path: Path,
