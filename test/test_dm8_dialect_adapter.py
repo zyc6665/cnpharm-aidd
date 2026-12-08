@@ -42,7 +42,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, mock
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import CompileError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import NullPool, StaticPool
@@ -927,10 +927,10 @@ def test_engine_adapter_keeps_non_dm8_executemany_returning_unchanged() -> None:
 
 
 @pytest.mark.parametrize("dialect_name", ["dm", "dameng"])
-def test_dm8_engine_adapter_drops_skip_locked_from_for_update(
+def test_dm8_engine_adapter_preserves_skip_locked_in_for_update(
     dialect_name: str,
 ) -> None:
-    """适配器必须省略 SKIP LOCKED，降级为普通 FOR UPDATE。"""
+    """DM8 支持 SKIP LOCKED；适配器必须保留非阻塞并发领行语义。"""
     sync_engine = create_engine("sqlite://", poolclass=StaticPool)
     sync_engine.dialect.name = dialect_name
     adapter = Dm8AsyncEngineAdapter(sync_engine)
@@ -941,8 +941,7 @@ def test_dm8_engine_adapter_drops_skip_locked_from_for_update(
             .with_for_update(skip_locked=True)
             .compile(dialect=dialect)
         )
-        assert "FOR UPDATE" in sql
-        assert "SKIP LOCKED" not in sql
+        assert "FOR UPDATE SKIP LOCKED" in sql
     finally:
         asyncio.run(adapter.dispose())
 
@@ -960,9 +959,8 @@ def test_dm8_engine_adapter_expands_model_to_non_empty_for_update_of() -> None:
             .compile(dialect=dialect)
         )
         # 主键列展开为 ``表.列``；至少不能出现 OF 后直接接空格/结尾。
-        assert "FOR UPDATE OF dm8_adapter_widgets.id" in sql
+        assert "FOR UPDATE OF dm8_adapter_widgets.id SKIP LOCKED" in sql
         assert "FOR UPDATE OF  " not in sql
-        assert "SKIP LOCKED" not in sql
 
         column_sql = str(
             select(_Widget)
@@ -971,6 +969,75 @@ def test_dm8_engine_adapter_expands_model_to_non_empty_for_update_of() -> None:
         )
         # 直接传列表达式时保留 SQLAlchemy 的正常列编译结果。
         assert "FOR UPDATE OF dm8_adapter_widgets.id" in column_sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_engine_adapter_expands_no_pk_table_to_first_column() -> None:
+    """无主键表不能静默丢锁，必须退到第一列；组合目标也要保留。"""
+    no_pk_table = Table(
+        "dm8_for_update_no_pk",
+        MetaData(),
+        Column("first_col", Integer, nullable=False),
+        Column("second_col", String(20)),
+    )
+
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        dialect = adapter.sync_engine.dialect
+        single_sql = str(
+            select(no_pk_table)
+            .with_for_update(skip_locked=True, of=no_pk_table)
+            .compile(dialect=dialect)
+        )
+        assert (
+            "FOR UPDATE OF dm8_for_update_no_pk.first_col SKIP LOCKED"
+            in single_sql
+        )
+
+        combined_sql = str(
+            select(_Widget, no_pk_table)
+            .with_for_update(skip_locked=True, of=[no_pk_table, _Widget])
+            .compile(dialect=dialect)
+        )
+        assert "dm8_for_update_no_pk.first_col" in combined_sql
+        assert "dm8_adapter_widgets.id" in combined_sql
+        assert "SKIP LOCKED" in combined_sql
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_engine_adapter_raises_for_columnless_for_update_target() -> None:
+    """完全没有列可用于 OF 时应显式报 CompileError，而不是生成空目标。"""
+    columnless = Table("dm8_for_update_columnless", MetaData())
+
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        statement = (
+            select(literal(1)).with_for_update(of=columnless)
+        )
+        with pytest.raises(CompileError):
+            statement.compile(dialect=adapter.sync_engine.dialect)
+    finally:
+        asyncio.run(adapter.dispose())
+
+
+def test_dm8_engine_adapter_does_not_render_for_update_in_subquery() -> None:
+    """子查询内的 FOR UPDATE 不应被渲染，避免非法嵌套锁子句。"""
+    subquery = select(_Widget).with_for_update(skip_locked=True).subquery()
+
+    sync_engine = create_engine("sqlite://", poolclass=StaticPool)
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    try:
+        sql = str(
+            select(subquery).compile(dialect=adapter.sync_engine.dialect)
+        )
+        assert "FOR UPDATE" not in sql
     finally:
         asyncio.run(adapter.dispose())
 
