@@ -18,6 +18,7 @@
   const chartEl = ref<HTMLDivElement | null>(null)
   let chart: ReturnType<typeof echarts.init> | null = null
   let themeObserver: MutationObserver | null = null
+  let resizeObserver: ResizeObserver | null = null
 
   function isDarkTheme(): boolean {
     if (typeof document === 'undefined') return false
@@ -121,6 +122,10 @@
   onMounted(() => {
     render()
     window.addEventListener('resize', handleResize)
+    if (typeof ResizeObserver !== 'undefined' && chartEl.value) {
+      resizeObserver = new ResizeObserver(() => handleResize())
+      resizeObserver.observe(chartEl.value)
+    }
     if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
       themeObserver = new MutationObserver(() => render())
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -135,6 +140,8 @@
 
   onBeforeUnmount(() => {
     window.removeEventListener('resize', handleResize)
+    resizeObserver?.disconnect()
+    resizeObserver = null
     themeObserver?.disconnect()
     themeObserver = null
     chart?.dispose()
@@ -146,5 +153,6 @@
   .md-echart {
     width: 100%;
     min-height: 220px;
+    overflow: hidden;
   }
 </style>
