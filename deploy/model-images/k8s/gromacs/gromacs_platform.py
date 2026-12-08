@@ -2410,7 +2410,7 @@ def run_pipeline(
     ).topology
     check_disk_budget(
         work,
-        estimate_dcd_bytes(_topology.natoms, nsteps // output_interval + 1),
+        estimate_dcd_bytes(_topology.n_atoms, nsteps // output_interval + 1),
         "trajectory conversion",
     )
     with DCDTrajectoryFile(str(work / "trajectory.dcd"), "w") as _dcd:
