@@ -26,11 +26,12 @@ import json
 import uuid as uuid_module
 from typing import Any, Optional
 
-from sqlalchemy import JSON, String, Table, Text, event
+from sqlalchemy import JSON, String, Text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.schema import CreateIndex
 from sqlalchemy.sql import elements, operators
-from sqlalchemy.sql.elements import BinaryExpression, BindParameter
+from sqlalchemy.sql.elements import BinaryExpression
 from sqlalchemy.types import TypeDecorator
 
 
@@ -254,21 +255,22 @@ def _compile_jsonb_as_clob_on_dm(element, compiler, **kwargs) -> str:  # noqa: A
 # ---------------------------------------------------------------------------
 # dmSQLAlchemy 2.0.17 把 ``col.is_(True)`` 编译为 ``col IS 1``，而 DM8 的
 # ``IS`` 只接受 ``NULL`` / ``NOT NULL``，会在健康检查等查询上直接报
-# ``[CODE:-2007]``。这里只拦截右操作数是布尔字面量的 ``IS`` / ``IS NOT``：
-# * ``col.is_(True)``   -> ``(col = 1)``
-# * ``col.is_(False)``  -> ``(col = 0)``
-# * ``col.is_not(True)`` -> ``(col IS NULL OR col <> 1)``
-# * ``col.is_not(False)`` -> ``(col IS NULL OR col <> 0)``
-# ``IS NULL`` / ``IS NOT NULL`` 以及其它表达式继续走默认编译器，PostgreSQL /
-# SQLite 完全没有注册该规则，输出保持原样。
+# ``[CODE:-2007]``。这里只拦截右操作数是 ``True_`` / ``False_`` 字面量节点的
+# ``IS`` / ``IS NOT``；``BindParameter`` 是运行时绑定值，不参与改写。
+# * ``col.is_(True)``   -> ``((col) IS NOT NULL AND (col) = 1)``
+# * ``col.is_(False)``  -> ``((col) IS NOT NULL AND (col) = 0)``
+# * ``col.is_not(True)`` -> ``((col) IS NULL OR (col) <> 1)``
+# * ``col.is_not(False)`` -> ``((col) IS NULL OR (col) <> 0)``
+# ``is_(True)/is_(False)`` 必须显式排除 NULL：SQL 三值逻辑下 ``NULL = 1`` 是
+# NULL，若只写 ``(col = 1)``，复合 ``NOT`` 会得到 NULL 而不是 ``IS TRUE`` 的
+# TRUE。``IS NULL`` / ``IS NOT NULL`` 以及其它表达式继续走默认编译器；
+# PostgreSQL / SQLite 完全没有注册该规则，输出保持原样。
 def _boolean_literal_value(value: Any) -> Optional[bool]:
-    """把 ``True_`` / ``False_`` / 布尔 ``BindParameter`` 归一成 Python bool。"""
+    """只把 ``True_`` / ``False_`` 字面量节点归一成 Python bool。"""
     if isinstance(value, elements.True_):
         return True
     if isinstance(value, elements.False_):
         return False
-    if isinstance(value, BindParameter) and isinstance(value.value, bool):
-        return value.value
     return None
 
 
@@ -281,10 +283,8 @@ def _compile_dm8_boolean_is_expression(element, compiler, **kwargs) -> str:
             left = compiler.process(element.left, **kwargs)
             number = 1 if literal else 0
             if element.operator is operators.is_:
-                return f"({left} = {number})"
-            # SQL 三值逻辑：``IS NOT TRUE`` 对 NULL 也为真，不能直接写
-            # ``col <> 1``，否则 NULL 行会被过滤掉。
-            return f"({left} IS NULL OR {left} <> {number})"
+                return f"(({left}) IS NOT NULL AND ({left}) = {number})"
+            return f"(({left}) IS NULL OR ({left}) <> {number})"
     return compiler.visit_binary(element, **kwargs)
 
 
@@ -293,45 +293,17 @@ def _compile_dm8_boolean_is_expression(element, compiler, **kwargs) -> str:
 # ---------------------------------------------------------------------------
 # ``candidates.attrs`` 在 PG 上是 JSONB，GIN 索引是 PG 专有能力；DM8 上该列
 # 落到 CLOB，SQLAlchemy 会忽略 ``postgresql_using="gin"`` 而生成普通 B-Tree
-# 索引，DM8 直接报 ``[CODE:-3207]``。只在 DM8 的 ``Table.before_create`` 里
-# 临时移除此类索引，``after_create`` 立即放回原集合：不改模型、不改
-# ``Base.metadata`` 的长期视图，因此 PostgreSQL DDL 与索引治理测试完全不变。
-_DM8_SKIPPED_INDEXES_KEY = object()
-
-
-def _is_pg_gin_index(index: Any) -> bool:
+# 索引，DM8 直接报 ``[CODE:-3207]``。这里只在 ``CreateIndex`` 的 DM 编译阶段
+# 把 PG-only GIN 索引替换为 DM8 可执行的空操作 SQL，不修改共享的
+# ``Table.indexes``，因此并发 ``create_all`` 或建表失败都不会污染元数据。
+@compiles(CreateIndex, "dm")
+@compiles(CreateIndex, "dameng")
+def _compile_dm8_create_index(element, compiler, **kwargs) -> str:
+    index = element.element
     options = index.dialect_options.get("postgresql", {}) or {}
-    return options.get("using") == "gin"
-
-
-def _restore_dm8_skipped_indexes(table: Table) -> None:
-    skipped = table.info.pop(_DM8_SKIPPED_INDEXES_KEY, None)
-    if not skipped:
-        return
-    for index in skipped:
-        table.indexes.add(index)
-
-
-@event.listens_for(Table, "before_create")
-def _skip_pg_gin_indexes_on_dm8(target: Table, connection: Any, **kwargs: Any) -> None:
-    # 上一次 create_all 若在建表阶段失败，after_create 不会执行；这里先恢复，
-    # 避免残留状态污染后续 SQLite/PostgreSQL 建表或索引治理断言。
-    _restore_dm8_skipped_indexes(target)
-    if not _is_dm8_dialect(connection.dialect):
-        return
-    skipped = [index for index in list(target.indexes) if _is_pg_gin_index(index)]
-    if not skipped:
-        return
-    for index in skipped:
-        target.indexes.discard(index)
-    target.info[_DM8_SKIPPED_INDEXES_KEY] = skipped
-
-
-@event.listens_for(Table, "after_create")
-def _restore_pg_gin_indexes_after_dm8_create(
-    target: Table, connection: Any, **kwargs: Any
-) -> None:
-    _restore_dm8_skipped_indexes(target)
+    if options.get("using") == "gin":
+        return "SELECT 1 FROM DUAL"
+    return compiler.visit_create_index(element, **kwargs)
 
 
 __all__ = [

@@ -96,7 +96,7 @@ class Candidate(Base, UUIDMixin, TimestampMixin):
         # JSON attrs 的包含查询（docs/04 §7.2）：PG-only GIN，与迁移 20261026_02:110
         # 的建法一致；SQLite 无 GIN，create_all 时会忽略 postgresql_using 变成普通索引。
         # DM8 的 attrs 是 CLOB，建 B-Tree 会报 [CODE:-3207]，由
-        # app.database.types 的 Table.before_create 钩子在 create_all 时跳过。
+        # app.database.types 的 CreateIndex 编译钩子改写为空操作。
         Index("ix_candidates_attrs_gin", "attrs", postgresql_using="gin"),
     )
 

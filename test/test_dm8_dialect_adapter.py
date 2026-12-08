@@ -558,29 +558,62 @@ def test_dm8_boolean_is_expressions_compile_to_numeric_comparisons() -> None:
     dialect = _MockDm8Dialect()
 
     cases = (
-        (probe.c.flag.is_(True), "(dm8_bool_probe.flag = 1)"),
-        (probe.c.flag.is_(False), "(dm8_bool_probe.flag = 0)"),
+        (
+            probe.c.flag.is_(True),
+            "((dm8_bool_probe.flag) IS NOT NULL AND (dm8_bool_probe.flag) = 1)",
+        ),
+        (
+            probe.c.flag.is_(False),
+            "((dm8_bool_probe.flag) IS NOT NULL AND (dm8_bool_probe.flag) = 0)",
+        ),
         (
             probe.c.flag.is_not(True),
-            "(dm8_bool_probe.flag IS NULL OR dm8_bool_probe.flag <> 1)",
+            "((dm8_bool_probe.flag) IS NULL OR (dm8_bool_probe.flag) <> 1)",
         ),
         (
             probe.c.flag.is_not(False),
-            "(dm8_bool_probe.flag IS NULL OR dm8_bool_probe.flag <> 0)",
+            "((dm8_bool_probe.flag) IS NULL OR (dm8_bool_probe.flag) <> 0)",
         ),
     )
     for expression, expected in cases:
         assert _compile_sql(expression, dialect) == expected
 
-    # 绑定参数/字面量形式的布尔值同样要归一化。
-    assert (
-        _compile_sql(probe.c.flag.is_(bindparam("bound_flag", True)), dialect)
-        == "(dm8_bool_probe.flag = 1)"
+
+def test_dm8_boolean_is_rule_does_not_rewrite_bind_parameters() -> None:
+    """绑定参数必须保留占位符，不能在编译期被替成字面量。"""
+    probe = _bool_probe_table()
+    dialect = _MockDm8Dialect()
+
+    bound_true = probe.c.flag.is_(bindparam("bound_flag", True))
+    bound_false = probe.c.flag.is_(literal(False))
+    non_bool_bind = probe.c.flag.is_(bindparam("raw_flag", "true"))
+
+    assert str(bound_true.compile(dialect=dialect)) == "dm8_bool_probe.flag IS ?"
+    assert str(bound_false.compile(dialect=dialect)) == "dm8_bool_probe.flag IS ?"
+    assert str(non_bool_bind.compile(dialect=dialect)) == "dm8_bool_probe.flag IS ?"
+
+
+def test_dm8_boolean_is_true_preserves_not_three_valued_logic() -> None:
+    """``is_(True)`` 改写后，复合 NOT 在 NULL 上必须得到 TRUE。"""
+    probe = _bool_probe_table()
+    dm_sql = _compile_sql(probe.c.flag.is_(True), _MockDm8Dialect())
+    assert dm_sql == (
+        "((dm8_bool_probe.flag) IS NOT NULL AND (dm8_bool_probe.flag) = 1)"
     )
-    assert (
-        _compile_sql(probe.c.flag.is_(literal(False)), dialect)
-        == "(dm8_bool_probe.flag = 0)"
-    )
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE dm8_bool_probe (flag BOOLEAN)"))
+            connection.execute(text("INSERT INTO dm8_bool_probe (flag) VALUES (NULL)"))
+            result = connection.execute(
+                text(f"SELECT NOT {dm_sql} FROM dm8_bool_probe")
+            ).scalar_one()
+        # SQLite 的 TRUE 以 1 返回；关键是它不是 NULL（Python None）。
+        assert result == 1
+        assert result is not None
+    finally:
+        engine.dispose()
 
 
 def test_dm8_boolean_is_rule_preserves_null_and_other_expressions() -> None:
@@ -645,7 +678,7 @@ def _collect_create_all_statements(
 
 
 def test_dm8_create_all_skips_candidates_pg_gin_index() -> None:
-    """DM8 建表必须跳过 ``ix_candidates_attrs_gin``，且之后元数据完整恢复。"""
+    """DM8 建表必须把 PG-only GIN 索引编译成空操作，且索引集合始终不变。"""
     index_names_before = {index.name for index in Candidate.__table__.indexes}
     assert "ix_candidates_attrs_gin" in index_names_before
 
@@ -656,7 +689,24 @@ def test_dm8_create_all_skips_candidates_pg_gin_index() -> None:
 
     assert "CREATE TABLE candidates" in ddl
     assert "ix_candidates_attrs_gin" not in ddl
+    assert "SELECT 1 FROM DUAL" in ddl
     assert "ix_candidates_project_created" in ddl
+    assert {index.name for index in Candidate.__table__.indexes} == index_names_before
+
+
+def test_dm8_create_all_failure_does_not_mutate_table_indexes() -> None:
+    """``CREATE TABLE`` 失败时也不能从共享 ``Table.indexes`` 移除 GIN 索引。"""
+    index_names_before = {index.name for index in Candidate.__table__.indexes}
+
+    def executor(sql: Any, *args: Any, **kwargs: Any) -> None:
+        statement = str(sql.compile(dialect=_MockDm8Dialect()))
+        if "CREATE TABLE candidates" in statement:
+            raise RuntimeError("synthetic CREATE TABLE failure")
+
+    connection = mock.MockConnection(_MockDm8Dialect(), executor)
+    with pytest.raises(RuntimeError, match="synthetic CREATE TABLE failure"):
+        Base.metadata.create_all(bind=connection, tables=[Candidate.__table__])
+
     assert {index.name for index in Candidate.__table__.indexes} == index_names_before
 
 
@@ -1003,15 +1053,18 @@ async def test_init_db_creates_all_orm_tables_with_dm8_adapter(
 async def test_init_db_skips_pg_gin_index_under_dm8_dialect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``init_db`` 也走同一 DDL 事件：DM8 方言下 candidates 的 GIN 索引必须跳过。"""
+    """``init_db`` 也走同一 DDL 编译链：DM8 方言下 candidates 的 GIN 索引必须跳过。"""
     db_path = tmp_path / "dm8_init_gin.db"
     sync_engine = create_engine(
         f"sqlite:///{db_path.as_posix()}",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    # 仅改方言名以模拟 DM8；底层仍用 SQLite 验证 DDL 事件链。
+    # 仅改方言名以模拟 DM8；底层仍用 SQLite 验证 DDL 编译链。DM8 的
+    # ``SELECT 1 FROM DUAL`` 是合法空操作，SQLite 需要先准备 DUAL 表。
     sync_engine.dialect.name = "dm"
+    with sync_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE DUAL (dummy INTEGER)"))
     adapter = Dm8AsyncEngineAdapter(sync_engine)
     monkeypatch.setattr(session_module, "engine", adapter)
     monkeypatch.setattr(session_module.settings, "ENVIRONMENT", "development")
