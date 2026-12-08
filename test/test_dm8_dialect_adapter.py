@@ -24,25 +24,29 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
+    Index,
     Integer,
     MetaData,
     String,
     Table,
+    bindparam,
     create_engine,
     event,
     func,
     inspect,
+    literal,
     select,
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, mock
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import NullPool, StaticPool
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import elements as sa_elements
 
 
@@ -529,6 +533,181 @@ def test_models_have_no_raw_postgresql_only_column_types() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 2.1 DM8 布尔 IS / PG-only GIN 索引兼容
+# ---------------------------------------------------------------------------
+
+
+def _compile_sql(expression: Any, dialect: Any) -> str:
+    return str(
+        expression.compile(dialect=dialect, compile_kwargs={"literal_binds": True})
+    )
+
+
+def _bool_probe_table() -> Table:
+    return Table(
+        "dm8_bool_probe",
+        MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("flag", Boolean, nullable=False),
+    )
+
+
+def test_dm8_boolean_is_expressions_compile_to_numeric_comparisons() -> None:
+    """dmSQLAlchemy 的 ``IS 1/0`` 必须改写成 DM8 可执行的数值比较。"""
+    probe = _bool_probe_table()
+    dialect = _MockDm8Dialect()
+
+    cases = (
+        (probe.c.flag.is_(True), "(dm8_bool_probe.flag = 1)"),
+        (probe.c.flag.is_(False), "(dm8_bool_probe.flag = 0)"),
+        (
+            probe.c.flag.is_not(True),
+            "(dm8_bool_probe.flag IS NULL OR dm8_bool_probe.flag <> 1)",
+        ),
+        (
+            probe.c.flag.is_not(False),
+            "(dm8_bool_probe.flag IS NULL OR dm8_bool_probe.flag <> 0)",
+        ),
+    )
+    for expression, expected in cases:
+        assert _compile_sql(expression, dialect) == expected
+
+    # 绑定参数/字面量形式的布尔值同样要归一化。
+    assert (
+        _compile_sql(probe.c.flag.is_(bindparam("bound_flag", True)), dialect)
+        == "(dm8_bool_probe.flag = 1)"
+    )
+    assert (
+        _compile_sql(probe.c.flag.is_(literal(False)), dialect)
+        == "(dm8_bool_probe.flag = 0)"
+    )
+
+
+def test_dm8_boolean_is_rule_preserves_null_and_other_expressions() -> None:
+    """规则只处理布尔字面量，``IS NULL`` 与非布尔右操作数保持原样。"""
+    probe = _bool_probe_table()
+    dialect = _MockDm8Dialect()
+
+    assert _compile_sql(probe.c.flag.is_(None), dialect) == "dm8_bool_probe.flag IS NULL"
+    assert (
+        _compile_sql(probe.c.flag.is_not(None), dialect)
+        == "dm8_bool_probe.flag IS NOT NULL"
+    )
+    assert (
+        _compile_sql(probe.c.flag.is_(text("true")), dialect)
+        == "dm8_bool_probe.flag IS true"
+    )
+    assert _compile_sql(probe.c.flag == True, dialect) == "dm8_bool_probe.flag = 1"  # noqa: E712
+
+
+def test_boolean_is_expressions_unchanged_on_postgresql_and_sqlite() -> None:
+    """DM8 专用编译器不得改变 PostgreSQL / SQLite 的既有 SQL。"""
+    probe = _bool_probe_table()
+
+    cases = (
+        (
+            probe.c.flag.is_(True),
+            "dm8_bool_probe.flag IS true",
+            "dm8_bool_probe.flag IS 1",
+        ),
+        (
+            probe.c.flag.is_(False),
+            "dm8_bool_probe.flag IS false",
+            "dm8_bool_probe.flag IS 0",
+        ),
+        (
+            probe.c.flag.is_not(True),
+            "dm8_bool_probe.flag IS NOT true",
+            "dm8_bool_probe.flag IS NOT 1",
+        ),
+        (
+            probe.c.flag.is_not(False),
+            "dm8_bool_probe.flag IS NOT false",
+            "dm8_bool_probe.flag IS NOT 0",
+        ),
+    )
+    for expression, expected_pg, expected_sqlite in cases:
+        assert _compile_sql(expression, postgresql.dialect()) == expected_pg
+        assert _compile_sql(expression, sqlite.dialect()) == expected_sqlite
+
+
+def _collect_create_all_statements(
+    metadata: MetaData, dialect: Any, tables: list[Table]
+) -> list[str]:
+    statements: list[str] = []
+
+    def executor(sql: Any, *args: Any, **kwargs: Any) -> None:
+        statements.append(str(sql.compile(dialect=dialect)))
+
+    connection = mock.MockConnection(dialect, executor)
+    metadata.create_all(bind=connection, tables=tables)
+    return statements
+
+
+def test_dm8_create_all_skips_candidates_pg_gin_index() -> None:
+    """DM8 建表必须跳过 ``ix_candidates_attrs_gin``，且之后元数据完整恢复。"""
+    index_names_before = {index.name for index in Candidate.__table__.indexes}
+    assert "ix_candidates_attrs_gin" in index_names_before
+
+    statements = _collect_create_all_statements(
+        Base.metadata, _MockDm8Dialect(), [Candidate.__table__]
+    )
+    ddl = "\n".join(statements)
+
+    assert "CREATE TABLE candidates" in ddl
+    assert "ix_candidates_attrs_gin" not in ddl
+    assert "ix_candidates_project_created" in ddl
+    assert {index.name for index in Candidate.__table__.indexes} == index_names_before
+
+
+def test_postgresql_create_all_keeps_candidates_attrs_gin_index() -> None:
+    """PostgreSQL DDL 必须继续创建同一个 GIN 索引，定义不得漂移。"""
+    statements = _collect_create_all_statements(
+        Base.metadata, postgresql.dialect(), [Candidate.__table__]
+    )
+    ddl = "\n".join(statements)
+
+    assert "attrs JSONB NOT NULL" in ddl
+    assert (
+        "CREATE INDEX ix_candidates_attrs_gin ON candidates USING gin (attrs)"
+        in ddl
+    )
+    # 单条索引 DDL 再精确断言一次，防止 create_all 包装层掩盖定义变化。
+    gin_index = next(
+        index
+        for index in Candidate.__table__.indexes
+        if index.name == "ix_candidates_attrs_gin"
+    )
+    assert (
+        str(CreateIndex(gin_index).compile(dialect=postgresql.dialect()))
+        == "CREATE INDEX ix_candidates_attrs_gin ON candidates USING gin (attrs)"
+    )
+
+
+def test_dm8_create_all_skips_any_pg_gin_index_by_dialect_option() -> None:
+    """任意声明 ``postgresql_using='gin'`` 的索引都应在 DM8 create_all 中跳过。"""
+    metadata = MetaData()
+    probe = Table(
+        "dm8_gin_probe",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("payload", JSON),
+        Index("ix_dm8_gin_probe_payload", "payload", postgresql_using="gin"),
+        Index("ix_dm8_gin_probe_id", "id"),
+    )
+
+    statements = _collect_create_all_statements(
+        metadata, _MockDm8Dialect(), [probe]
+    )
+    ddl = "\n".join(statements)
+
+    assert "ix_dm8_gin_probe_payload" not in ddl
+    assert "ix_dm8_gin_probe_id" in ddl
+    # 建表结束后索引仍在 Table 对象上，避免污染后续 SQLite/PG 建表。
+    assert "ix_dm8_gin_probe_payload" in {index.name for index in probe.indexes}
+
+
+# ---------------------------------------------------------------------------
 # 3. DM8 同步驱动的异步代理（同步 SQLite 引擎等价验证）
 # ---------------------------------------------------------------------------
 
@@ -818,6 +997,35 @@ async def test_init_db_creates_all_orm_tables_with_dm8_adapter(
     metadata_tables = set(Base.metadata.tables)
     assert len(metadata_tables) >= 58
     assert metadata_tables <= created_tables, sorted(metadata_tables - created_tables)
+
+
+@pytest.mark.asyncio
+async def test_init_db_skips_pg_gin_index_under_dm8_dialect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``init_db`` 也走同一 DDL 事件：DM8 方言下 candidates 的 GIN 索引必须跳过。"""
+    db_path = tmp_path / "dm8_init_gin.db"
+    sync_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    # 仅改方言名以模拟 DM8；底层仍用 SQLite 验证 DDL 事件链。
+    sync_engine.dialect.name = "dm"
+    adapter = Dm8AsyncEngineAdapter(sync_engine)
+    monkeypatch.setattr(session_module, "engine", adapter)
+    monkeypatch.setattr(session_module.settings, "ENVIRONMENT", "development")
+
+    try:
+        await session_module.init_db()
+        index_names = {
+            row["name"] for row in inspect(sync_engine).get_indexes("candidates")
+        }
+    finally:
+        await adapter.dispose()
+
+    assert "ix_candidates_attrs_gin" not in index_names
+    assert "ix_candidates_project_created" in index_names
 
 
 # ---------------------------------------------------------------------------
