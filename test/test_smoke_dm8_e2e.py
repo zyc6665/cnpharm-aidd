@@ -82,6 +82,69 @@ def test_smoke_aborts_without_stamp_when_key_index_missing(
     assert "alembic_version" not in tables
 
 
+def _key_index_table() -> str:
+    for table in Base.metadata.tables.values():
+        if any(index.name == KEY_INDEX for index in table.indexes):
+            return table.name
+    raise AssertionError(f"模型里找不到 {KEY_INDEX}")
+
+
+def test_required_key_index_columns_are_ordered() -> None:
+    required = smoke._required_model_indexes()
+    assert required[_key_index_table().lower()][KEY_INDEX] == (
+        "project_id",
+        "candidate_id",
+        "metric_code",
+        "created_at",
+    )
+    # 表达式索引只核对存在，不核对字段
+    assert required["users"]["uq_users_username_lower"] is None
+
+
+def test_smoke_aborts_without_stamp_when_key_index_has_wrong_columns(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """同名索引只含 (project_id,) 时判为定义不符：中止且不写 alembic_version。"""
+    db_path = tmp_path / "smoke_wrong_columns.db"
+    _build_full_schema(db_path, KEY_INDEX)
+    engine = create_engine(_sync_url(db_path))
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(f"CREATE INDEX {KEY_INDEX} ON {_key_index_table()} (project_id)")
+            )
+        assert smoke._missing_model_indexes(engine) == [
+            f"{_key_index_table().lower()}.{KEY_INDEX}（字段 ('project_id',) ≠ 期望 "
+            "('project_id', 'candidate_id', 'metric_code', 'created_at')）"
+        ]
+    finally:
+        engine.dispose()
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    monkeypatch.delenv("SMOKE_BASE_URL", raising=False)
+    alembic_calls: list[tuple[str, ...]] = []
+
+    def _record(ctx, *args):
+        alembic_calls.append(args)
+        return ""
+
+    monkeypatch.setattr(smoke, "_alembic", _record)
+    rc = smoke.main(["--allow-non-dm8", "--skip-http"])
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "[FAIL] DM8 基线建表" in out
+    assert "字段不符" in out and KEY_INDEX in out
+    assert "[ABORT]" in out
+    assert alembic_calls == []
+    engine = create_engine(_sync_url(db_path))
+    try:
+        tables = {name.lower() for name in inspect(engine).get_table_names()}
+    finally:
+        engine.dispose()
+    assert "alembic_version" not in tables
+
+
 def test_stamp_gate_rejects_index_dropped_after_schema_step(tmp_path) -> None:
     db_path = tmp_path / "smoke_gate.db"
     _build_full_schema(db_path)

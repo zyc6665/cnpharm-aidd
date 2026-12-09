@@ -14,8 +14,9 @@
 1. ``DATABASE_URL`` 是 DM8 连接串（``dm+dmPython://`` / ``dm://`` / ``dameng://``）；
 2. 基线建表：按当前 ORM 模型 ``create_all(checkfirst=True)``，并确认模型表与必需索引
    齐全（必需索引 = ``Base.metadata`` 里除 PostgreSQL GIN 以外的全部命名索引，含
-   ``ix_prediction_result_proj_cand_metric_created``）；建表失败、缺表或缺索引时立即
-   中止，后续步骤（含 ``alembic stamp head``）一律不执行；
+   ``ix_prediction_result_proj_cand_metric_created``；普通列索引还要求有序字段与模型
+   一致，字段名按小写比较）；建表失败、缺表、缺索引或索引字段不符时立即中止，
+   后续步骤（含 ``alembic stamp head``）一律不执行；
 3. ``alembic stamp head`` + ``alembic current``：库内版本必须等于唯一 head。
    stamp 前再复核一次模型表与必需索引齐全，不齐全拒绝 stamp。
    库里已有**不同于 head** 的版本时拒绝 stamp（否则会跳过未执行的增量迁移），
@@ -239,24 +240,40 @@ def _is_pg_gin(index) -> bool:
     return str(using or "").lower() == "gin"
 
 
-def _required_model_indexes() -> dict[str, set[str]]:
-    """``{表名: {必需索引名}}``（统一小写）。
+def _model_index_columns(index) -> tuple[str, ...] | None:
+    """普通列索引 → 有序字段名元组（小写）；含表达式（如 ``lower(username)``）返回 None。"""
+    from sqlalchemy import Column
+
+    names: list[str] = []
+    for expr in index.expressions:
+        if isinstance(expr, str):
+            names.append(expr.lower())
+        elif isinstance(expr, Column):
+            names.append(str(expr.name).lower())
+        else:
+            return None
+    return tuple(names) or None
+
+
+def _required_model_indexes() -> dict[str, dict[str, tuple[str, ...] | None]]:
+    """``{表名: {必需索引名: 有序字段元组 | None}}``（统一小写）。
 
     取 ``Base.metadata`` 里全部命名索引，跳过 ``postgresql_using="gin"``：GIN 只在
-    PostgreSQL 上有意义，DM8 / SQLite 上不作为 stamp 的前置条件。
+    PostgreSQL 上有意义，DM8 / SQLite 上不作为 stamp 的前置条件。字段元组为 None
+    表示表达式索引，只核对存在、不核对字段。
     """
     import app.models  # noqa: F401  注册全部模型
     from app.database.base import Base
 
-    required: dict[str, set[str]] = {}
+    required: dict[str, dict[str, tuple[str, ...] | None]] = {}
     for table in Base.metadata.tables.values():
-        names = {
-            str(index.name).lower()
+        indexes = {
+            str(index.name).lower(): _model_index_columns(index)
             for index in table.indexes
             if index.name and not _is_pg_gin(index)
         }
-        if names:
-            required[table.name.lower()] = names
+        if indexes:
+            required[table.name.lower()] = indexes
     return required
 
 
@@ -295,7 +312,13 @@ def _catalog_index_names(engine, table: str) -> set[str]:
 
 
 def _missing_model_indexes(engine) -> list[str]:
-    """返回缺失的必需索引（``表名.索引名``），按名称排序；读不到索引视为失败。"""
+    """返回缺失或定义不符的必需索引，按名称排序；读不到索引视为失败。
+
+    - 缺失：``表名.索引名``；
+    - 普通列索引的有序字段与模型不一致（字段名小写归一化，兼容 DM8 大写元数据）：
+      ``表名.索引名（字段 (...) ≠ 期望 (...)）``。只在系统目录里找到、反射拿不到
+      字段的普通列索引同样算不符——宁可中止也不误 stamp。
+    """
     import warnings
 
     from sqlalchemy import inspect
@@ -304,26 +327,41 @@ def _missing_model_indexes(engine) -> list[str]:
     inspector = inspect(engine)
     actual_tables = {name.lower(): name for name in inspector.get_table_names()}
     missing: list[str] = []
-    for table, names in sorted(_required_model_indexes().items()):
+    for table, indexes in sorted(_required_model_indexes().items()):
         actual = actual_tables.get(table)
         if actual is None:
-            missing.extend(f"{table}.{name}" for name in sorted(names))
+            missing.extend(f"{table}.{name}" for name in sorted(indexes))
             continue
         try:
             with warnings.catch_warnings():
                 # 表达式索引反射被跳过的告警：下面会到系统目录复核，不必刷屏。
                 warnings.simplefilter("ignore", SAWarning)
-                existing = {
-                    str(index["name"]).lower()
+                reflected: dict[str, tuple[str | None, ...]] = {
+                    str(index["name"]).lower(): tuple(
+                        None if col is None else str(col).lower()
+                        for col in (index.get("column_names") or ())
+                    )
                     for index in inspector.get_indexes(actual)
                     if index.get("name")
                 }
         except Exception as exc:  # noqa: BLE001
             raise SmokeFailure(f"无法读取表 {actual} 的索引：{exc}") from exc
-        absent = names - existing
+        absent = set(indexes) - set(reflected)
         if absent:
             absent -= _catalog_index_names(engine, actual)
-        missing.extend(f"{table}.{name}" for name in sorted(absent))
+        for name in sorted(indexes):
+            if name in absent:
+                missing.append(f"{table}.{name}")
+                continue
+            expected_cols = indexes[name]
+            if expected_cols is None:
+                continue  # 表达式索引：只核对存在
+            actual_cols = reflected.get(name)
+            if actual_cols != expected_cols:
+                shown = "无法反射" if actual_cols is None else f"{actual_cols}"
+                missing.append(
+                    f"{table}.{name}（字段 {shown} ≠ 期望 {expected_cols}）"
+                )
     return missing
 
 
@@ -352,7 +390,7 @@ def step_schema(ctx: SmokeContext) -> str:
         missing_indexes = _missing_model_indexes(engine)
         if missing_indexes:
             raise SmokeFailure(
-                f"模型表齐全但缺 {len(missing_indexes)} 个必需索引，已中止"
+                f"模型表齐全但有 {len(missing_indexes)} 个必需索引缺失或字段不符，已中止"
                 f"（不会执行 alembic stamp head）：{missing_indexes[:20]}"
             )
         index_count = sum(len(v) for v in _required_model_indexes().values())
@@ -385,7 +423,7 @@ def _assert_schema_complete_before_stamp(ctx: SmokeContext) -> None:
         )
     if missing_indexes:
         raise SmokeFailure(
-            f"stamp 前复核仍缺 {len(missing_indexes)} 个必需索引，"
+            f"stamp 前复核仍有 {len(missing_indexes)} 个必需索引缺失或字段不符，"
             f"拒绝执行 alembic stamp head：{missing_indexes[:20]}"
         )
 
