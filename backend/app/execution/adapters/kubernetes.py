@@ -21,10 +21,6 @@ from app.execution.contracts import (
 )
 
 
-# Unconfined 会关闭系统调用过滤；Localhost 需要节点侧 profile 文件，均不对工具开放。
-_ALLOWED_SECCOMP_PROFILE_TYPES = frozenset({"RuntimeDefault"})
-
-
 class KubernetesCredentials(BaseModel):
     """Resolved credentials kept at the transport boundary only."""
 
@@ -64,10 +60,9 @@ class KubernetesJobExecutionConfig(BaseModel):
     # GPU 扩展资源名：NVIDIA 集群为 nvidia.com/gpu；海光 DCU 集群切换为
     # device plugin 暴露的资源名（如 hygon.com/dcu）。
     gpu_resource_name: str = Field(default="nvidia.com/gpu", min_length=1, max_length=63)
-    # 最小权限基线（附件 3 #3 / Issue #384）：全部为部署侧受控配置，经 K8S_ADAPTER_*
-    # 覆盖；工具 runtime 不能放宽或提权。
-    # 模型 Job 不访问 APIServer，默认不挂载 ServiceAccount 令牌。
-    automount_service_account_token: bool = False
+    # 最小权限基线（附件 3 #3 / Issue #384）：automountServiceAccountToken=false、
+    # seccompProfile=RuntimeDefault、禁止提权、丢弃全部 capabilities 由 manifest 无条件
+    # 注入，不提供配置开关；以下仅为按镜像改造进度开启的强化项，经 K8S_ADAPTER_* 覆盖。
     # 现有科学计算镜像多数未声明非 root USER，默认不强制，避免 Pod 因
     # CreateContainerConfigError 起不来；镜像完成非 root 改造后由部署侧开启。
     run_as_non_root: bool = False
@@ -76,26 +71,10 @@ class KubernetesJobExecutionConfig(BaseModel):
     fs_group: int | None = Field(default=None, ge=0, le=2147483647)
     # 模型常向 /tmp、工作目录写临时文件，默认不启用只读根文件系统。
     read_only_root_filesystem: bool = False
-    # 仅允许 RuntimeDefault；置空表示不注入（兼容不支持 seccomp 的老节点）。
-    seccomp_profile_type: str | None = Field(default="RuntimeDefault", max_length=63)
 
+    # extra="forbid"：传入 automount_service_account_token / seccomp_profile_type 等
+    # 试图关闭基线的字段会直接校验失败。
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("seccomp_profile_type", mode="before")
-    @classmethod
-    def _validate_seccomp_profile_type(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return None
-            if value not in _ALLOWED_SECCOMP_PROFILE_TYPES:
-                raise ValueError(
-                    "seccomp_profile_type only supports "
-                    + ", ".join(sorted(_ALLOWED_SECCOMP_PROFILE_TYPES))
-                )
-        return value
 
     @model_validator(mode="after")
     def _validate_non_root_identity(self) -> "KubernetesJobExecutionConfig":

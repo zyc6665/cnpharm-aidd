@@ -121,20 +121,18 @@ def _parse_json_list(raw: str | None, name: str) -> list[dict[str, Any]]:
 
 
 def _security_context_kwargs(settings: Any) -> dict[str, Any]:
-    """从部署侧 K8S_ADAPTER_* 配置读取 Job Pod 最小权限参数。"""
+    """从部署侧 K8S_ADAPTER_* 配置读取 Job Pod 可调强化项。
+
+    令牌隔离（automountServiceAccountToken=false）与 seccompProfile=RuntimeDefault
+    由 manifest 无条件强制，这里不读取也不传递任何可关闭它们的配置。
+    """
     return {
-        "automount_service_account_token": bool(
-            getattr(settings, "K8S_ADAPTER_AUTOMOUNT_SERVICE_ACCOUNT_TOKEN", False)
-        ),
         "run_as_non_root": bool(getattr(settings, "K8S_ADAPTER_RUN_AS_NON_ROOT", False)),
         "run_as_user": getattr(settings, "K8S_ADAPTER_RUN_AS_USER", None),
         "run_as_group": getattr(settings, "K8S_ADAPTER_RUN_AS_GROUP", None),
         "fs_group": getattr(settings, "K8S_ADAPTER_FS_GROUP", None),
         "read_only_root_filesystem": bool(
             getattr(settings, "K8S_ADAPTER_READ_ONLY_ROOT_FILESYSTEM", False)
-        ),
-        "seccomp_profile_type": getattr(
-            settings, "K8S_ADAPTER_SECCOMP_PROFILE_TYPE", "RuntimeDefault"
         ),
     }
 

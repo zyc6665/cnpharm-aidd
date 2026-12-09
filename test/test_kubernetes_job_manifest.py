@@ -317,11 +317,10 @@ def test_render_manifest_renders_hardened_non_root_security_context():
     }
 
 
-def test_render_manifest_injects_run_as_group_and_explicit_token_mount():
+def test_render_manifest_injects_run_as_group_without_fs_group():
     from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
 
     config = _security_config(
-        automount_service_account_token=True,
         run_as_non_root=True,
         run_as_user=1000,
         run_as_group=2000,
@@ -329,9 +328,13 @@ def test_render_manifest_injects_run_as_group_and_explicit_token_mount():
 
     pod_spec = build_kubernetes_job_manifest(_request(), config)["spec"]["template"]["spec"]
 
-    assert pod_spec["automountServiceAccountToken"] is True
-    assert pod_spec["securityContext"]["runAsGroup"] == 2000
-    assert "fsGroup" not in pod_spec["securityContext"]
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"] == {
+        "runAsNonRoot": True,
+        "runAsUser": 1000,
+        "runAsGroup": 2000,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
 
 
 def test_render_manifest_ignores_runtime_security_overrides():
@@ -354,24 +357,70 @@ def test_render_manifest_ignores_runtime_security_overrides():
     }
 
 
-@pytest.mark.parametrize("value", [None, "", "  "])
-def test_render_manifest_omits_pod_security_context_when_seccomp_disabled(value):
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {
+            "run_as_non_root": True,
+            "run_as_user": 1000,
+            "run_as_group": 1000,
+            "fs_group": 1000,
+            "read_only_root_filesystem": True,
+        },
+        {"run_as_user": 0},
+        {"run_as_group": 2000},
+        {"fs_group": 3000},
+        {"read_only_root_filesystem": True},
+    ],
+)
+def test_render_manifest_always_enforces_token_isolation_and_runtime_default_seccomp(overrides):
+    """任意部署配置组合下，令牌隔离与 seccomp=RuntimeDefault 都必须保留。"""
     from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
 
-    config = _security_config(seccomp_profile_type=value)
-    pod_spec = build_kubernetes_job_manifest(_request(), config)["spec"]["template"]["spec"]
+    pod_spec = build_kubernetes_job_manifest(_request(), _security_config(**overrides))["spec"]["template"]["spec"]
 
-    assert config.seccomp_profile_type is None
-    assert "securityContext" not in pod_spec
-    assert pod_spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    container_context = pod_spec["containers"][0]["securityContext"]
+    assert container_context["allowPrivilegeEscalation"] is False
+    assert container_context["capabilities"] == {"drop": ["ALL"]}
 
 
-@pytest.mark.parametrize("value", ["Unconfined", "Localhost", "runtimedefault"])
-def test_config_rejects_unsafe_seccomp_profile_types(value):
+def test_render_manifest_keeps_baseline_when_deployment_env_tries_to_disable_it(monkeypatch):
+    """部署侧即使设置旧的关闭开关，装配出的 Pod 仍强制令牌隔离与 RuntimeDefault。"""
+    from app.config import Settings
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+    from app.execution.transports.kubernetes_runtime import _security_context_kwargs
+
+    monkeypatch.setenv("K8S_ADAPTER_AUTOMOUNT_SERVICE_ACCOUNT_TOKEN", "true")
+    monkeypatch.setenv("K8S_ADAPTER_SECCOMP_PROFILE_TYPE", "")
+
+    kwargs = _security_context_kwargs(Settings(EXECUTOR_ENABLED_K8S=False))
+    pod_spec = build_kubernetes_job_manifest(_request(), _security_config(**kwargs))["spec"]["template"]["spec"]
+
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("automount_service_account_token", True),
+        ("automount_service_account_token", False),
+        ("seccomp_profile_type", None),
+        ("seccomp_profile_type", ""),
+        ("seccomp_profile_type", "RuntimeDefault"),
+        ("seccomp_profile_type", "Unconfined"),
+        ("seccomp_profile_type", "Localhost"),
+    ],
+)
+def test_config_rejects_fields_that_could_disable_baseline(field, value):
+    """配置层不提供令牌挂载与 seccomp 开关，传入即校验失败。"""
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="seccomp_profile_type"):
-        _security_config(seccomp_profile_type=value)
+    with pytest.raises(ValidationError, match=field):
+        _security_config(**{field: value})
 
 
 def test_config_rejects_root_uid_when_non_root_required():
