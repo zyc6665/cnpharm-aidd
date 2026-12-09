@@ -260,3 +260,124 @@ def test_render_manifest_injects_immutable_input_descriptors():
         {"name": "AIDD_INPUT_MANIFEST", "value": "/workspace/input/manifest.json"},
         {"name": "SCIMINER_INPUT_MANIFEST", "value": "/workspace/input/manifest.json"},
     ]
+
+
+def _security_config(**overrides):
+    from app.execution.adapters.kubernetes import KubernetesJobExecutionConfig
+
+    values = {
+        "cluster_alias": "platform",
+        "namespace": "model-jobs",
+        "credential_ref": "platform-k8s",
+        "service_account": "model-runner",
+    }
+    values.update(overrides)
+    return KubernetesJobExecutionConfig(**values)
+
+
+def test_render_manifest_applies_least_privilege_baseline_by_default():
+    """默认配置：不挂载 SA 令牌、seccomp=RuntimeDefault、禁止提权并丢弃全部 capabilities。"""
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+
+    manifest = build_kubernetes_job_manifest(_request(), _security_config())
+    pod_spec = manifest["spec"]["template"]["spec"]
+
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"] == {"seccompProfile": {"type": "RuntimeDefault"}}
+    assert pod_spec["containers"][0]["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+
+
+def test_render_manifest_renders_hardened_non_root_security_context():
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+
+    config = _security_config(
+        run_as_non_root=True,
+        run_as_user=1000,
+        fs_group=1000,
+        read_only_root_filesystem=True,
+    )
+
+    manifest = build_kubernetes_job_manifest(_request(), config)
+    pod_spec = manifest["spec"]["template"]["spec"]
+
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"] == {
+        "runAsNonRoot": True,
+        "runAsUser": 1000,
+        "fsGroup": 1000,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    assert pod_spec["containers"][0]["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+        "readOnlyRootFilesystem": True,
+    }
+
+
+def test_render_manifest_injects_run_as_group_and_explicit_token_mount():
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+
+    config = _security_config(
+        automount_service_account_token=True,
+        run_as_non_root=True,
+        run_as_user=1000,
+        run_as_group=2000,
+    )
+
+    pod_spec = build_kubernetes_job_manifest(_request(), config)["spec"]["template"]["spec"]
+
+    assert pod_spec["automountServiceAccountToken"] is True
+    assert pod_spec["securityContext"]["runAsGroup"] == 2000
+    assert "fsGroup" not in pod_spec["securityContext"]
+
+
+def test_render_manifest_ignores_runtime_security_overrides():
+    """工具 runtime 中的任何安全字段都不能放宽平台基线或提权。"""
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+
+    request = _request()
+    request.runtime["securityContext"] = {"privileged": True, "runAsUser": 0}
+    request.runtime["security_context"] = {"allowPrivilegeEscalation": True}
+    request.runtime["automountServiceAccountToken"] = True
+    request.runtime["capabilities"] = {"add": ["SYS_ADMIN"]}
+
+    pod_spec = build_kubernetes_job_manifest(request, _security_config())["spec"]["template"]["spec"]
+
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"] == {"seccompProfile": {"type": "RuntimeDefault"}}
+    assert pod_spec["containers"][0]["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_render_manifest_omits_pod_security_context_when_seccomp_disabled(value):
+    from app.execution.adapters.kubernetes_manifest import build_kubernetes_job_manifest
+
+    config = _security_config(seccomp_profile_type=value)
+    pod_spec = build_kubernetes_job_manifest(_request(), config)["spec"]["template"]["spec"]
+
+    assert config.seccomp_profile_type is None
+    assert "securityContext" not in pod_spec
+    assert pod_spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
+
+
+@pytest.mark.parametrize("value", ["Unconfined", "Localhost", "runtimedefault"])
+def test_config_rejects_unsafe_seccomp_profile_types(value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="seccomp_profile_type"):
+        _security_config(seccomp_profile_type=value)
+
+
+def test_config_rejects_root_uid_when_non_root_required():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="run_as_user"):
+        _security_config(run_as_non_root=True, run_as_user=0)
+    with pytest.raises(ValidationError):
+        _security_config(run_as_user=-1)

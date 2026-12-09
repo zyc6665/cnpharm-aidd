@@ -741,6 +741,17 @@ class Settings(BaseSettings):
     # GPU 扩展资源名：NVIDIA 集群为 nvidia.com/gpu；海光 DCU 集群切换为
     # device plugin 暴露的资源名（如 hygon.com/dcu）。
     K8S_ADAPTER_GPU_RESOURCE_NAME: str = "nvidia.com/gpu"
+    # 模型 Job Pod 最小权限基线（附件 3 #3 / Issue #384）。默认值兼顾现有科学计算镜像：
+    # 始终不挂载 SA 令牌、禁止提权、丢弃全部 capabilities、seccomp=RuntimeDefault；
+    # 非 root 与只读根文件系统需镜像改造完成后由部署侧显式开启。
+    K8S_ADAPTER_AUTOMOUNT_SERVICE_ACCOUNT_TOKEN: bool = False
+    K8S_ADAPTER_RUN_AS_NON_ROOT: bool = False
+    K8S_ADAPTER_RUN_AS_USER: Optional[int] = None
+    K8S_ADAPTER_RUN_AS_GROUP: Optional[int] = None
+    K8S_ADAPTER_FS_GROUP: Optional[int] = None
+    K8S_ADAPTER_READ_ONLY_ROOT_FILESYSTEM: bool = False
+    # 仅支持 RuntimeDefault；置空表示不注入 seccompProfile。
+    K8S_ADAPTER_SECCOMP_PROFILE_TYPE: Optional[str] = "RuntimeDefault"
 
     IMAGE_REGISTRY_ENDPOINT: str = "http://aidd-registry.aidd-storage.svc.cluster.local:5000"
     IMAGE_REGISTRY_IMAGE_PREFIX: str = "aidd-registry.aidd-storage.svc.cluster.local:5000"

@@ -87,11 +87,19 @@ def build_kubernetes_job_manifest(
     if weight_mounts:
         container["volumeMounts"] = weight_mounts
 
+    # 最小权限基线只由平台按部署配置渲染，不读取 runtime 中的任何安全字段，
+    # 工具无法借 runtime 提权或放宽限制（附件 3 #3）。
+    container["securityContext"] = _container_security_context(config)
+
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "serviceAccountName": config.service_account,
+        "automountServiceAccountToken": config.automount_service_account_token,
         "containers": [container],
     }
+    pod_security_context = _pod_security_context(config)
+    if pod_security_context:
+        pod_spec["securityContext"] = pod_security_context
     if weight_volumes:
         pod_spec["volumes"] = weight_volumes
     if config.image_pull_secret_ref:
@@ -123,6 +131,33 @@ def build_kubernetes_job_manifest(
         },
         "spec": job_spec,
     }
+
+
+def _pod_security_context(config: KubernetesJobExecutionConfig) -> dict[str, Any]:
+    """Pod 级安全上下文：seccomp 默认 RuntimeDefault，非 root 身份按部署配置开启。"""
+    context: dict[str, Any] = {}
+    if config.run_as_non_root:
+        context["runAsNonRoot"] = True
+    if config.run_as_user is not None:
+        context["runAsUser"] = config.run_as_user
+    if config.run_as_group is not None:
+        context["runAsGroup"] = config.run_as_group
+    if config.fs_group is not None:
+        context["fsGroup"] = config.fs_group
+    if config.seccomp_profile_type:
+        context["seccompProfile"] = {"type": config.seccomp_profile_type}
+    return context
+
+
+def _container_security_context(config: KubernetesJobExecutionConfig) -> dict[str, Any]:
+    """容器级安全上下文：始终禁止提权并丢弃全部 Linux capabilities。"""
+    context: dict[str, Any] = {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    if config.read_only_root_filesystem:
+        context["readOnlyRootFilesystem"] = True
+    return context
 
 
 def _weight_mounts(
