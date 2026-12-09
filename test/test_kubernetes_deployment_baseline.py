@@ -506,6 +506,84 @@ def test_dev_model_jobs_default_deny_and_minimal_egress():
     }
 
 
+def _selector_matches(selector: dict, labels: dict) -> bool:
+    """按 Kubernetes LabelSelector 语义判断 selector 是否匹配 labels。"""
+    for key, value in selector.get("matchLabels", {}).items():
+        if labels.get(key) != value:
+            return False
+    for expr in selector.get("matchExpressions", []):
+        key, operator = expr["key"], expr["operator"]
+        values = expr.get("values", [])
+        if operator == "In":
+            if key not in labels or labels[key] not in values:
+                return False
+        elif operator == "NotIn":
+            if key in labels and labels[key] in values:
+                return False
+        elif operator == "Exists":
+            if key not in labels:
+                return False
+        elif operator == "DoesNotExist":
+            if key in labels:
+                return False
+        else:
+            raise AssertionError(f"unsupported selector operator {operator}")
+    return True
+
+
+def _kustomized_workloads() -> list[dict]:
+    """默认 kustomization 实际会 apply 的工作负载。"""
+    kustomization = yaml.safe_load(
+        (DEPLOY_ROOT / "kustomization.yaml").read_text(encoding="utf-8")
+    )
+    # 若引入 commonLabels/labels 变换，下方基于源清单的匹配断言就不再等于渲染结果。
+    assert "commonLabels" not in kustomization
+    assert "labels" not in kustomization
+    return [
+        item
+        for filename in kustomization["resources"]
+        for item in _resources(filename)
+        if item.get("kind") in {"Deployment", "StatefulSet", "DaemonSet", "Job"}
+    ]
+
+
+def test_dev_data_plane_network_policies_select_real_workloads():
+    """数据面 NetworkPolicy 的 podSelector 必须真正选中对应 Pod，否则策略形同虚设。"""
+    data_workloads = {"aidd-postgres", "aidd-redis"}
+    storage_workloads = {"aidd-minio", "aidd-registry"}
+    expected = {
+        (PLATFORM_NAMESPACE, "aidd-default-deny-data"): data_workloads,
+        (PLATFORM_NAMESPACE, "aidd-allow-data-ingress"): data_workloads,
+        (PLATFORM_NAMESPACE, "aidd-allow-dns-egress"): data_workloads,
+        (STORAGE_NAMESPACE, "aidd-default-deny-storage"): storage_workloads,
+        (STORAGE_NAMESPACE, "aidd-allow-storage-ingress"): storage_workloads,
+        (STORAGE_NAMESPACE, "aidd-allow-dns-egress"): storage_workloads,
+    }
+    workloads = _kustomized_workloads()
+
+    for (namespace, name), workload_names in expected.items():
+        selector = _network_policy(name, namespace)["spec"]["podSelector"]
+        selected = {
+            workload["metadata"]["name"]
+            for workload in workloads
+            if workload["metadata"]["namespace"] == namespace
+            and _selector_matches(
+                selector,
+                workload["spec"]["template"]["metadata"].get("labels", {}),
+            )
+        }
+        assert selected == workload_names, f"{namespace}/{name} 选中 {selected}"
+
+    for workload in workloads:
+        template_labels = workload["spec"]["template"]["metadata"].get("labels", {})
+        # Deployment selector 必须仍能匹配自身 Pod template。
+        assert _selector_matches(workload["spec"]["selector"], template_labels)
+        # purpose 标签只加在 Pod template，不进入不可变的 spec.selector。
+        assert "aidd.io/purpose" not in workload["spec"]["selector"].get(
+            "matchLabels", {}
+        )
+
+
 # --- 4090 共享数据服务（deploy/k8s-dev/cnpharm-aidd） ---------------------------------
 #
 # 这组测试对应 #111：MinIO 集群里的 env / volumeMounts / command 曾经被一个只写了
