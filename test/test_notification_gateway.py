@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -337,7 +341,7 @@ async def test_notify_task_terminal_maps_timeout(gateway_on):
 
 
 # --------------------------------------------------------------------------- #
-# worker 终态钩子：只 apply_async 投递，主路径不 await 网络
+# worker 终态钩子：后台 daemon 线程 apply_async(retry=False)，主路径零阻塞
 # --------------------------------------------------------------------------- #
 
 
@@ -350,6 +354,13 @@ class EnqueueRecorder:
         self.calls.append({"args": args, **kwargs})
         if self.error is not None:
             raise self.error
+
+
+def _join_enqueue_threads(timeout: float = 5.0) -> None:
+    """等后台投递线程跑完再断言（投递在 daemon 线程里异步发生）。"""
+    for thread in threading.enumerate():
+        if thread.name == "business-notification-enqueue":
+            thread.join(timeout)
 
 
 @pytest.fixture
@@ -372,6 +383,7 @@ async def test_worker_helper_is_noop_when_disabled(worker_tasks, monkeypatch):
     await worker_tasks.notify_business_gateway(
         SimpleNamespace(id="t-1", user_id="u-1", project_id=None), "completed"
     )
+    _join_enqueue_threads()
     assert enqueue.calls == []
 
 
@@ -382,11 +394,13 @@ async def test_worker_helper_enqueues_to_monitoring_queue(gateway_on, worker_tas
     await worker_tasks.notify_business_gateway(
         SimpleNamespace(id="t-2", user_id="u-2", project_id="p-2"), "failed"
     )
+    _join_enqueue_threads()
     assert enqueue.calls == [
         {
             "args": ["t-2", "failed"],
             "kwargs": {"user_id": "u-2", "project_id": "p-2"},
             "queue": "monitoring",
+            "retry": False,
         }
     ]
 
@@ -403,7 +417,9 @@ async def test_worker_helper_returns_immediately_even_if_gateway_would_hang(
     await worker_tasks.notify_business_gateway(
         SimpleNamespace(id="t-3", user_id=None, project_id=None), "completed"
     )
-    assert time.monotonic() - started < 0.5
+    elapsed = time.monotonic() - started
+    _join_enqueue_threads()
+    assert elapsed < 0.5
 
 
 @pytest.mark.asyncio
@@ -415,6 +431,7 @@ async def test_worker_helper_swallows_enqueue_exceptions(gateway_on, worker_task
     await worker_tasks.notify_business_gateway(
         SimpleNamespace(id="t-4", user_id="u-4", project_id=None), "timeout"
     )
+    _join_enqueue_threads()
     assert len(enqueue.calls) == 1
     joined = "\n".join(log.messages)
     assert "RuntimeError" in joined
@@ -430,7 +447,67 @@ async def test_worker_helper_is_noop_in_direct_mode(gateway_on, worker_tasks, mo
     await worker_tasks.notify_business_gateway(
         SimpleNamespace(id="t-5", user_id="u-5", project_id=None), "completed"
     )
+    _join_enqueue_threads()
     assert enqueue.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_publishes_in_daemon_thread_without_blocking(
+    gateway_on, worker_tasks, monkeypatch
+):
+    """同步 broker publish 卡住（broker 抖动）时，终态钩子仍立即返回。"""
+    entered = threading.Event()
+    release = threading.Event()
+    seen: dict = {}
+
+    def slow_apply_async(*args, **kwargs):
+        seen.update(kwargs)
+        seen["thread"] = threading.current_thread()
+        entered.set()
+        release.wait(10)
+
+    monkeypatch.setattr(
+        worker_tasks.deliver_business_notification, "apply_async", slow_apply_async
+    )
+    try:
+        started = time.monotonic()
+        await worker_tasks.notify_business_gateway(
+            SimpleNamespace(id="t-6", user_id="u-6", project_id=None), "completed"
+        )
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.5
+        assert entered.wait(5)
+        assert seen["retry"] is False
+        assert seen["queue"] == "monitoring"
+        assert seen["args"] == ["t-6", "completed"]
+        assert seen["thread"] is not threading.main_thread()
+        assert seen["thread"].daemon is True
+        assert seen["thread"].name == worker_tasks.BUSINESS_NOTIFICATION_THREAD_NAME
+    finally:
+        release.set()
+        _join_enqueue_threads()
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_swallows_thread_start_failure(gateway_on, worker_tasks, monkeypatch):
+    log = RecordingLogger()
+    monkeypatch.setattr(worker_tasks, "logger", log)
+
+    class BrokenThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(worker_tasks, "threading", SimpleNamespace(Thread=BrokenThread))
+    enqueue = EnqueueRecorder(AssertionError("线程未启动时不应投递"))
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-7", user_id=None, project_id=None), "failed"
+    )
+    assert enqueue.calls == []
+    assert "RuntimeError" in "\n".join(log.messages)
 
 
 def test_deliver_task_is_routed_to_monitoring_queue():
@@ -534,6 +611,60 @@ def test_setup_logging_silences_httpx_url_logging(restore_logging, caplog):
     assert "portal-code-123" not in caplog.text
     assert API_TOKEN not in caplog.text
     assert "?code=" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "module_name", ["app.services.notification_gateway", "app.auth.oidc_provider"]
+)
+def test_importing_http_module_quiets_httpx_loggers(module_name):
+    """真实导入：API / worker 不经 setup_logging，模块加载本身就要把 httpx 压到 WARNING。"""
+    script = (
+        "import importlib, logging, sys\n"
+        "logging.getLogger('httpx').setLevel(logging.DEBUG)\n"
+        "logging.getLogger('httpcore').setLevel(logging.ERROR)\n"
+        "importlib.import_module(sys.argv[1])\n"
+        "print(logging.getLogger('httpx').level, logging.getLogger('httpcore').level)\n"
+    )
+    backend_dir = Path(__file__).resolve().parents[1] / "backend"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(backend_dir), env.get("PYTHONPATH")) if part
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, module_name],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    httpx_level, httpcore_level = (int(v) for v in result.stdout.split()[-2:])
+    assert httpx_level == logging.WARNING
+    # 已显式设为更高级别的不被降低
+    assert httpcore_level == logging.ERROR
+
+
+def test_quiet_http_client_loggers_never_lowers_explicit_level(restore_logging):
+    from app.common.redact import quiet_http_client_loggers
+
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+    logging.getLogger("httpcore").setLevel(logging.CRITICAL)
+    quiet_http_client_loggers()
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.CRITICAL
+
+
+def test_oidc_client_factory_reapplies_http_log_level(restore_logging):
+    from app.auth import oidc_provider
+
+    logging.getLogger("httpx").setLevel(logging.DEBUG)
+    client = oidc_provider._build_http_client()
+    try:
+        assert logging.getLogger("httpx").level == logging.WARNING
+    finally:
+        asyncio.run(client.aclose())
 
 
 @pytest.mark.asyncio

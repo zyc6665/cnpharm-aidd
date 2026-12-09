@@ -1,6 +1,7 @@
 # backend/app/worker/tasks.py
 """Celery 任务定义"""
 
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
@@ -94,14 +95,40 @@ def _optional_text(value: Any) -> Optional[str]:
     return str(value) if value else None
 
 
+BUSINESS_NOTIFICATION_THREAD_NAME = "business-notification-enqueue"
+
+
+def _enqueue_business_notification(
+    publish: Any, args: list, kwargs: Dict[str, Any]
+) -> None:
+    """后台线程体：同步 broker publish 只发生在这里，不占用终态主路径。
+
+    ``publish`` 必须是调用线程里解析好的 ``deliver_business_notification.apply_async``：
+    ``shared_task`` 返回按线程 ``current_app`` 解析的 Proxy，若在新线程里再解析可能落到
+    Celery 默认 app（错误 broker）。``retry=False`` 关闭 kombu 发布重试（默认按
+    retry_policy 退避重连，broker 不可达时会卡住数秒）；任何异常只记异常类名（broker URL
+    可能带口令），绝不外抛。
+    """
+    try:
+        publish(
+            args=args,
+            kwargs=kwargs,
+            queue=BUSINESS_NOTIFICATION_QUEUE,
+            retry=False,
+        )
+    except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
+        logger.warning("业务消息通知投递失败（已忽略）: %s", type(e).__name__)
+
+
 async def notify_business_gateway(task: Any, status: str) -> None:
-    """任务终态推送业务消息网关（附件1 §3.5.1）：只做一次非阻塞投递。
+    """任务终态推送业务消息网关（附件1 §3.5.1）：终态主路径零阻塞。
 
     * 默认关闭（``NOTIFY_GATEWAY_ENABLED=False``）时零开销直接返回；
-    * 启用后只调用 :func:`deliver_business_notification` 的 ``apply_async`` 投到
-      ``monitoring`` 队列，主路径绝不 await 网络请求或退避等待；
+    * 启用后只启动一个 daemon 线程执行 ``apply_async(..., retry=False)`` 投到
+      ``monitoring`` 队列：同步 broker publish（建连 / 发布）整体移出主路径，既不 await
+      网络，也不会在 broker 抖动时被同步 IO 卡住；
     * 直连 / 无 Celery broker 模式下没有消费者，安全 no-op；
-    * 投递本身的任何异常只记脱敏日志（异常类名），绝不影响任务结果。
+    * 投递与线程启动的任何异常只记脱敏日志（异常类名），绝不影响任务结果。
     """
     if not settings.NOTIFY_GATEWAY_ENABLED:
         return
@@ -109,14 +136,18 @@ async def notify_business_gateway(task: Any, status: str) -> None:
         if use_direct_task_execution():
             logger.debug("直连执行模式无 Celery 消费者，跳过业务消息通知投递")
             return
-        deliver_business_notification.apply_async(
-            args=[str(getattr(task, "id", "") or ""), str(status)],
-            kwargs={
-                "user_id": _optional_text(getattr(task, "user_id", None)),
-                "project_id": _optional_text(getattr(task, "project_id", None)),
-            },
-            queue=BUSINESS_NOTIFICATION_QUEUE,
-        )
+        args = [str(getattr(task, "id", "") or ""), str(status)]
+        kwargs = {
+            "user_id": _optional_text(getattr(task, "user_id", None)),
+            "project_id": _optional_text(getattr(task, "project_id", None)),
+        }
+        publish = deliver_business_notification.apply_async  # 在调用线程内解析 Proxy
+        threading.Thread(
+            target=_enqueue_business_notification,
+            args=(publish, args, kwargs),
+            name=BUSINESS_NOTIFICATION_THREAD_NAME,
+            daemon=True,
+        ).start()
     except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
         logger.warning("业务消息通知投递失败（已忽略）: %s", type(e).__name__)
 

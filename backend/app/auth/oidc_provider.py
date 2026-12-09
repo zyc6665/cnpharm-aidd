@@ -46,12 +46,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.cache import get_cache
-from app.common.redact import redact_url
+from app.common.redact import quiet_http_client_loggers, redact_url
 from app.common.time import utcnow
 from app.config import settings
 from app.models.users import User, UserRole, UserStatus
 
 logger = logging.getLogger(__name__)
+# 真实生效点：API（uvicorn）与 Celery worker 都不经 setup_logging，模块加载即把
+# httpx/httpcore 压到 WARNING，避免授权码、令牌随完整请求 URL 进日志。
+quiet_http_client_loggers()
 
 #: ``User.auth_source`` 取值（列为 String(16)，无需迁移）。
 AUTH_SOURCE_OIDC = "oidc"
@@ -282,6 +285,8 @@ def profile_from_claims(claims: dict[str, Any]) -> OidcUserProfile:
 # ---------------------------------------------------------------------------
 
 def _build_http_client() -> httpx.AsyncClient:
+    # 兜底：启动后若有人重新配置 logging 把级别调低，建客户端前再压一次。
+    quiet_http_client_loggers()
     return httpx.AsyncClient(timeout=settings.AUTH_OIDC_TIMEOUT_SECONDS)
 
 
@@ -367,7 +372,8 @@ def validate_id_token_claims(
     """逐项校验 id_token claims（OIDC Core §3.1.3.7），任一不符抛 :class:`OidcError`：
 
     * ``iss`` 必须等于 ``AUTH_OIDC_ISSUER``（启用 OIDC 时必填）；
-    * ``aud`` 必须包含 ``AUTH_OIDC_CLIENT_ID``；多受众时 ``azp`` 必须等于 client_id；
+    * ``aud`` 必须仅为 ``AUTH_OIDC_CLIENT_ID``（字符串，或只含 client_id 的列表）；列表里
+      夹带任何其他受众一律拒绝；存在 ``azp`` 时必须等于 client_id；
     * ``exp`` 必须是有限数值且晚于当前时间；
     * ``nonce`` 必须等于本次 authorize 下发值；
     * ``sub`` 必须等于 userinfo 的 sub。
@@ -380,10 +386,13 @@ def validate_id_token_claims(
     if (
         not client_id
         or audiences is None
-        or not any(_text_equals(aud, client_id) for aud in audiences)
+        or not all(_text_equals(aud, client_id) for aud in audiences)
     ):
-        raise OidcError("id_token aud 不包含本应用")
-    if len(audiences) > 1 and not _text_equals(claims.get("azp"), client_id):
+        # 只信任本应用：aud 列表里出现任何其他受众即拒绝（令牌可能同时签发给不受信任的
+        # RP），不再凭 azp 放行多受众令牌。
+        raise OidcError("id_token aud 含未信任受众或不包含本应用")
+    azp = claims.get("azp")
+    if azp is not None and not _text_equals(azp, client_id):
         raise OidcError("id_token azp 不匹配")
     exp = claims.get("exp")
     current = time.time() if now is None else now

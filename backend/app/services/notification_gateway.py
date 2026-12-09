@@ -25,11 +25,14 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
-from app.common.redact import redact_url
+from app.common.redact import quiet_http_client_loggers, redact_url
 from app.common.time import utcnow_iso
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+# 真实生效点：API（uvicorn）与 Celery worker 都不经 setup_logging，模块加载即把
+# httpx/httpcore 压到 WARNING，避免授权码、令牌随完整请求 URL 进日志。
+quiet_http_client_loggers()
 
 EVENT_SOURCE = "aidd-platform"
 

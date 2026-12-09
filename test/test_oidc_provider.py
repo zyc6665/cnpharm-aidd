@@ -638,11 +638,23 @@ async def test_signed_id_token_with_matching_claims_succeeds(api_client, oidc_on
 
 
 @pytest.mark.asyncio
-async def test_multi_audience_with_matching_azp_succeeds(api_client, oidc_on, portal):
-    portal.id_token_overrides = {"aud": [CLIENT_ID, "other-client"], "azp": CLIENT_ID}
+async def test_single_element_audience_list_succeeds(api_client, oidc_on, portal):
+    portal.id_token_overrides = {"aud": [CLIENT_ID], "azp": CLIENT_ID}
     state = await _start_login(api_client)
     resp = await _callback(api_client, code="c", state=state)
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_multi_audience_with_untrusted_extra_audience_is_rejected(
+    api_client, oidc_on, portal, db_session
+):
+    """aud 夹带未信任受众时，即使 azp 指向本应用也必须拒绝（令牌可能签发给别的 RP）。"""
+    portal.id_token_overrides = {"aud": [CLIENT_ID, "other-client"], "azp": CLIENT_ID}
+    state = await _start_login(api_client)
+    resp = await _callback(api_client, code="c", state=state)
+    assert resp.status_code == 401
+    assert await _oidc_user_count(db_session) == 0
 
 
 @pytest.mark.asyncio
@@ -668,7 +680,8 @@ async def test_missing_id_token_is_rejected(api_client, oidc_on, portal, db_sess
         {"aud": "other-client"},
         {"aud": ["other-client", "another-client"]},
         {"aud": None},
-        {"aud": [CLIENT_ID, "other-client"], "azp": "other-client"},
+        {"aud": [CLIENT_ID, "untrusted-client"]},
+        {"aud": CLIENT_ID, "azp": "other-client"},
         {"exp": "__past__"},
         {"exp": None},
         {"exp": "not-a-number"},
@@ -683,6 +696,7 @@ async def test_missing_id_token_is_rejected(api_client, oidc_on, portal, db_sess
         "aud-mismatch",
         "aud-list-without-client",
         "aud-missing",
+        "aud-list-with-untrusted-extra",
         "azp-mismatch",
         "exp-expired",
         "exp-missing",
@@ -994,3 +1008,89 @@ async def test_oidc_failure_logs_are_redacted(oidc_on, portal, monkeypatch):
     assert "svc" not in joined
     assert CLIENT_SECRET_VALUE not in joined
     assert "portal-at" not in joined
+
+
+# --------------------------------------------------------------------------- #
+# 框架级 422 / 意外 500：回调错误响应同样清除 state Cookie
+# --------------------------------------------------------------------------- #
+
+
+@pytest_asyncio.fixture
+async def lenient_client(db_session: AsyncSession):
+    """不把应用异常重新抛给测试的客户端，用来观察 ServerErrorMiddleware 产出的 500 响应。"""
+
+    async def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[oidc_provider.get_oidc_http_client] = lambda: None
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+def _assert_state_cookie_cleared(resp: httpx.Response) -> None:
+    header = _set_cookie_for(resp, OIDC_STATE_COOKIE_NAME).lower()
+    assert "max-age=0" in header
+    assert "path=/api/v1/auth/oidc" in header
+
+
+@pytest.mark.asyncio
+async def test_callback_validation_error_clears_state_cookie(lenient_client):
+    resp = await lenient_client.post(
+        CALLBACK,
+        json={"code": "c", "state": ["not", "a", "string"]},
+        headers={"Cookie": f"{OIDC_STATE_COOKIE_NAME}=bound-state"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == 422
+    _assert_state_cookie_cleared(resp)
+
+
+@pytest.mark.asyncio
+async def test_callback_unexpected_error_clears_state_cookie(lenient_client, monkeypatch):
+    from app.api.v1 import auth as auth_api
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("unexpected callback failure")
+
+    monkeypatch.setattr(auth_api, "_oidc_callback_impl", boom)
+    resp = await lenient_client.post(
+        CALLBACK,
+        json={"code": "c", "state": "s"},
+        headers={"Cookie": f"{OIDC_STATE_COOKIE_NAME}=bound-state"},
+    )
+    assert resp.status_code == 500, resp.text
+    assert resp.json()["code"] == 500
+    _assert_state_cookie_cleared(resp)
+
+
+@pytest.mark.asyncio
+async def test_callback_validation_error_without_state_cookie_sets_no_cookie(lenient_client):
+    resp = await lenient_client.post(CALLBACK, json={"code": "c", "state": ["x"]})
+    assert resp.status_code == 422, resp.text
+    assert not any(
+        header.startswith(f"{OIDC_STATE_COOKIE_NAME}=")
+        for header in resp.headers.get_list("set-cookie")
+    )
+
+
+def test_error_cookie_cleanup_is_scoped_to_callback_path():
+    from types import SimpleNamespace
+
+    from starlette.responses import Response
+
+    from app.main import _clear_oidc_state_on_callback_error
+
+    cookies = {OIDC_STATE_COOKIE_NAME: "bound-state"}
+    other = Response()
+    _clear_oidc_state_on_callback_error(
+        SimpleNamespace(url=SimpleNamespace(path="/api/v1/auth/login"), cookies=cookies), other
+    )
+    assert "set-cookie" not in other.headers
+    callback = Response()
+    _clear_oidc_state_on_callback_error(
+        SimpleNamespace(url=SimpleNamespace(path=CALLBACK), cookies=cookies), callback
+    )
+    assert callback.headers["set-cookie"].startswith(f"{OIDC_STATE_COOKIE_NAME}=")
