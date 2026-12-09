@@ -87,6 +87,26 @@ async def notify_task_error(task_id: str, error: str):
     _publish_task_event(task_id, "error", error=error)
 
 
+async def notify_business_gateway(task: Any, status: str) -> None:
+    """任务终态推送业务消息网关（附件1 §3.5.1）。
+
+    默认关闭时零开销直接返回；启用后任何异常都只记脱敏日志，绝不影响任务结果。
+    """
+    if not settings.NOTIFY_GATEWAY_ENABLED:
+        return
+    try:
+        from app.services.notification_gateway import notify_task_terminal
+
+        await notify_task_terminal(
+            str(getattr(task, "id", "") or ""),
+            status,
+            user_id=getattr(task, "user_id", None),
+            project_id=getattr(task, "project_id", None),
+        )
+    except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
+        logger.warning("业务消息通知异常（已忽略）: %s", type(e).__name__)
+
+
 # ==================== 工具任务执行 ====================
 
 def _json_safe_detail(value: Any) -> Any:
@@ -772,6 +792,8 @@ async def _execute_tool_task_impl_inner(
             # SSE 通知：任务完成
             await notify_task_log(task_id, "INFO", "任务执行成功")
             await notify_task_complete(task_id, output_result)
+            # 业务消息网关：默认关闭零开销；启用后失败只记脱敏日志，不影响返回值。
+            await notify_business_gateway(task, "completed")
 
             return output_result
 
@@ -1047,6 +1069,10 @@ async def _execute_tool_task_impl_inner(
             failure_notice = "任务执行超时" if task_timed_out else "任务执行失败"
             await notify_task_log(task_id, "ERROR", f"{failure_notice}: {str(e)}")
             await notify_task_error(task_id, str(e))
+            # 业务消息网关：只推送状态，不带原始异常；内部吞掉所有异常，原异常照常 raise。
+            await notify_business_gateway(
+                task, "timeout" if task_timed_out else "failed"
+            )
 
             raise
 
