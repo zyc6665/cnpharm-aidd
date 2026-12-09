@@ -716,6 +716,19 @@ async def test_id_token_claim_mismatch_is_rejected(
 
 
 @pytest.mark.asyncio
+async def test_id_token_explicit_null_azp_is_rejected(
+    api_client, oidc_on, portal, db_session
+):
+    """显式 JSON null 的 azp（{"azp": null}）不能被当作缺省字段放行。"""
+    state = await _start_login(api_client)
+    claims = {**portal.default_id_token_claims(), "azp": None}
+    portal.id_token = sign_id_token(claims)
+    resp = await _callback(api_client, code="c", state=state)
+    assert resp.status_code == 401
+    assert await _oidc_user_count(db_session) == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "forgery", ["rogue-key", "hs256-confusion", "alg-none", "tampered-payload"]
 )

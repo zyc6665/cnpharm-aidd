@@ -134,6 +134,8 @@ async def send_business_notification(
         if token:
             headers["Authorization"] = f"Bearer {token}"
         payload = event.to_payload()
+        if client is None:
+            quiet_http_client_loggers()
         http = client or httpx.AsyncClient(timeout=max(budget, _MIN_ATTEMPT_SECONDS))
 
         for attempt in range(max_retries + 1):

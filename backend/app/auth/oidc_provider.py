@@ -391,8 +391,7 @@ def validate_id_token_claims(
         # 只信任本应用：aud 列表里出现任何其他受众即拒绝（令牌可能同时签发给不受信任的
         # RP），不再凭 azp 放行多受众令牌。
         raise OidcError("id_token aud 含未信任受众或不包含本应用")
-    azp = claims.get("azp")
-    if azp is not None and not _text_equals(azp, client_id):
+    if "azp" in claims and not _text_equals(claims.get("azp"), client_id):
         raise OidcError("id_token azp 不匹配")
     exp = claims.get("exp")
     current = time.time() if now is None else now

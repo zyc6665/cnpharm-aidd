@@ -357,10 +357,14 @@ class EnqueueRecorder:
 
 
 def _join_enqueue_threads(timeout: float = 5.0) -> None:
-    """等后台投递线程跑完再断言（投递在 daemon 线程里异步发生）。"""
-    for thread in threading.enumerate():
-        if thread.name == "business-notification-enqueue":
-            thread.join(timeout)
+    """等待有界通知发布队列被常驻 daemon 线程排空。"""
+    from app.worker import tasks as worker_tasks
+
+    deadline = time.monotonic() + timeout
+    while worker_tasks._business_notification_queue.unfinished_tasks > 0:
+        if time.monotonic() >= deadline:
+            raise AssertionError("business notification queue did not drain in time")
+        time.sleep(0.01)
 
 
 @pytest.fixture
@@ -500,7 +504,12 @@ async def test_worker_helper_swallows_thread_start_failure(gateway_on, worker_ta
         def start(self):
             raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(worker_tasks, "threading", SimpleNamespace(Thread=BrokenThread))
+    monkeypatch.setattr(worker_tasks, "_business_notification_worker_thread", None)
+    monkeypatch.setattr(
+        worker_tasks,
+        "threading",
+        SimpleNamespace(Thread=BrokenThread, Lock=threading.Lock),
+    )
     enqueue = EnqueueRecorder(AssertionError("线程未启动时不应投递"))
     monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
     await worker_tasks.notify_business_gateway(
@@ -508,6 +517,29 @@ async def test_worker_helper_swallows_thread_start_failure(gateway_on, worker_ta
     )
     assert enqueue.calls == []
     assert "RuntimeError" in "\n".join(log.messages)
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_drops_when_bounded_queue_is_full(
+    gateway_on, worker_tasks, monkeypatch
+):
+    """队列满时直接丢弃并记 warning，绝不堆积无界线程。"""
+    import queue
+
+    log = RecordingLogger()
+    monkeypatch.setattr(worker_tasks, "logger", log)
+    full_queue: queue.Queue = queue.Queue(maxsize=1)
+    full_queue.put_nowait(("placeholder", [], {}))
+    monkeypatch.setattr(worker_tasks, "_business_notification_queue", full_queue)
+    monkeypatch.setattr(worker_tasks, "_ensure_business_notification_worker", lambda: None)
+
+    enqueue = EnqueueRecorder()
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-full", user_id="u-1", project_id=None), "completed"
+    )
+    assert enqueue.calls == []
+    assert any("队列已满" in msg for msg in log.messages)
 
 
 def test_deliver_task_is_routed_to_monitoring_queue():
@@ -665,6 +697,26 @@ def test_oidc_client_factory_reapplies_http_log_level(restore_logging):
         assert logging.getLogger("httpx").level == logging.WARNING
     finally:
         asyncio.run(client.aclose())
+
+
+@pytest.mark.asyncio
+async def test_gateway_client_creation_reapplies_http_log_level(
+    gateway_on, restore_logging, monkeypatch
+):
+    logging.getLogger("httpx").setLevel(logging.DEBUG)
+    logging.getLogger("httpcore").setLevel(logging.DEBUG)
+    recorder = Recorder([200])
+    real_async_client = httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(recorder.handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(gateway.httpx, "AsyncClient", fake_async_client)
+    res = await gateway.notify_task_terminal("t-log-guard", "completed")
+    assert res.delivered is True
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
 
 
 @pytest.mark.asyncio

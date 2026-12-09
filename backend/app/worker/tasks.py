@@ -1,6 +1,7 @@
 # backend/app/worker/tasks.py
 """Celery 任务定义"""
 
+import queue
 import threading
 import time
 from datetime import datetime, timedelta
@@ -96,6 +97,45 @@ def _optional_text(value: Any) -> Optional[str]:
 
 
 BUSINESS_NOTIFICATION_THREAD_NAME = "business-notification-enqueue"
+BUSINESS_NOTIFICATION_QUEUE_MAXSIZE = 64
+
+_business_notification_queue: "queue.Queue[tuple[Any, list, Dict[str, Any]]]" = (
+    queue.Queue(maxsize=BUSINESS_NOTIFICATION_QUEUE_MAXSIZE)
+)
+_business_notification_worker_lock = threading.Lock()
+_business_notification_worker_thread: Optional[threading.Thread] = None
+
+
+def _business_notification_worker_loop() -> None:
+    """常驻单 daemon 消费线程：串行排空有界通知队列，绝不无限新建线程。"""
+    while True:
+        publish, args, kwargs = _business_notification_queue.get()
+        try:
+            _enqueue_business_notification(publish, args, kwargs)
+        finally:
+            _business_notification_queue.task_done()
+
+
+def _ensure_business_notification_worker() -> None:
+    global _business_notification_worker_thread
+    if (
+        _business_notification_worker_thread is not None
+        and _business_notification_worker_thread.is_alive()
+    ):
+        return
+    with _business_notification_worker_lock:
+        if (
+            _business_notification_worker_thread is not None
+            and _business_notification_worker_thread.is_alive()
+        ):
+            return
+        thread = threading.Thread(
+            target=_business_notification_worker_loop,
+            name=BUSINESS_NOTIFICATION_THREAD_NAME,
+            daemon=True,
+        )
+        thread.start()
+        _business_notification_worker_thread = thread
 
 
 def _enqueue_business_notification(
@@ -121,14 +161,15 @@ def _enqueue_business_notification(
 
 
 async def notify_business_gateway(task: Any, status: str) -> None:
-    """任务终态推送业务消息网关（附件1 §3.5.1）：终态主路径零阻塞。
+    """任务终态推送业务消息网关（附件1 §3.5.1）：终态主路径零阻塞、发布队列有界。
 
     * 默认关闭（``NOTIFY_GATEWAY_ENABLED=False``）时零开销直接返回；
-    * 启用后只启动一个 daemon 线程执行 ``apply_async(..., retry=False)`` 投到
-      ``monitoring`` 队列：同步 broker publish（建连 / 发布）整体移出主路径，既不 await
-      网络，也不会在 broker 抖动时被同步 IO 卡住；
+    * 启用后将 ``(apply_async, args, kwargs)`` 放入有界队列（上限
+      ``BUSINESS_NOTIFICATION_QUEUE_MAXSIZE``），由单一常驻 daemon 线程异步执行
+      ``apply_async(..., retry=False)`` 投到 ``monitoring`` 队列；队列满时立即丢弃并记
+      warning，避免 broker 抖动导致线程或内存无限堆积；
     * 直连 / 无 Celery broker 模式下没有消费者，安全 no-op；
-    * 投递与线程启动的任何异常只记脱敏日志（异常类名），绝不影响任务结果。
+    * 投递的任何异常只记脱敏日志（异常类名），绝不影响任务结果。
     """
     if not settings.NOTIFY_GATEWAY_ENABLED:
         return
@@ -142,12 +183,14 @@ async def notify_business_gateway(task: Any, status: str) -> None:
             "project_id": _optional_text(getattr(task, "project_id", None)),
         }
         publish = deliver_business_notification.apply_async  # 在调用线程内解析 Proxy
-        threading.Thread(
-            target=_enqueue_business_notification,
-            args=(publish, args, kwargs),
-            name=BUSINESS_NOTIFICATION_THREAD_NAME,
-            daemon=True,
-        ).start()
+        _ensure_business_notification_worker()
+        try:
+            _business_notification_queue.put_nowait((publish, args, kwargs))
+        except queue.Full:
+            logger.warning(
+                "业务消息通知发布队列已满（maxsize=%d），已丢弃本次终态通知",
+                BUSINESS_NOTIFICATION_QUEUE_MAXSIZE,
+            )
     except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
         logger.warning("业务消息通知投递失败（已忽略）: %s", type(e).__name__)
 
