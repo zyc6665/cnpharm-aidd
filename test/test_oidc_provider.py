@@ -8,13 +8,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sys
+import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 import pytest_asyncio
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jose import jwk, jws
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -38,6 +44,32 @@ PORTAL = "http://portal.internal.local"
 CLIENT_SECRET_VALUE = "portal-client-secret-value"
 AUTHORIZE = "/api/v1/auth/oidc/authorize"
 CALLBACK = "/api/v1/auth/oidc/callback"
+CLIENT_ID = "aidd-platform"
+SIGNING_KID = "portal-key-1"
+
+
+def _rsa_private_pem() -> str:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+
+
+#: 本地生成的门户签名密钥（测试进程内存中，不落盘、不触网）。
+SIGNING_KEY_PEM = _rsa_private_pem()
+#: 不在 JWKS 中的「伪造者」密钥。
+ROGUE_KEY_PEM = _rsa_private_pem()
+JWKS = {
+    "keys": [
+        {
+            **jwk.construct(SIGNING_KEY_PEM, "RS256").public_key().to_dict(),
+            "kid": SIGNING_KID,
+            "use": "sig",
+        }
+    ]
+}
 OIDC_SETTINGS = {
     "AUTH_OIDC_ENABLED": True,
     "AUTH_OIDC_AUTHORIZE_URL": f"{PORTAL}/oauth2/authorize",
@@ -49,7 +81,9 @@ OIDC_SETTINGS = {
     "AUTH_OIDC_ROLE_CLAIM": "roles",
     "AUTH_OIDC_ADMIN_ROLES": "admin,aidd_admin",
     "AUTH_OIDC_ORG_CLAIM": "department",
-    "AUTH_OIDC_ISSUER": "",
+    "AUTH_OIDC_ISSUER": PORTAL,
+    "AUTH_OIDC_JWKS_URL": "",
+    "AUTH_OIDC_JWKS_JSON": json.dumps(JWKS),
     "COOKIE_SECURE": False,
     "COOKIE_SAMESITE": "lax",
 }
@@ -74,8 +108,13 @@ def _b64(obj: dict) -> str:
 
 
 def make_id_token(claims: dict) -> str:
-    """构造 header.payload.sig 形式的 id_token（签名段为占位）。"""
+    """构造 header.payload.sig 形式的**未签名** id_token（签名段为占位）。"""
     return f"{_b64({'alg': 'RS256', 'typ': 'JWT'})}.{_b64(claims)}.c2lnbmF0dXJl"
+
+
+def sign_id_token(claims: dict, key_pem: str = SIGNING_KEY_PEM) -> str:
+    """用本地 RSA 私钥签发 RS256 id_token。"""
+    return jws.sign(claims, key_pem, headers={"kid": SIGNING_KID}, algorithm="RS256")
 
 
 class FakePortal:
@@ -93,8 +132,35 @@ class FakePortal:
         self.token_status = 200
         self.token_forms: list[dict] = []
         self.userinfo_auth: list[str] = []
-        #: 非 None 时令牌端点响应附带该 id_token。
-        self.id_token: str | None = None
+        #: 非 None 时令牌端点原样返回该 id_token（畸形 / 伪造用例）；None 时默认签发合法令牌。
+        self.id_token: Any = None
+        #: True 时令牌端点不返回 id_token。
+        self.omit_id_token = False
+        #: 默认 id_token 的 claim 覆盖项；值为 None 表示删除该 claim。
+        self.id_token_overrides: dict = {}
+        self.issuer = PORTAL
+        self.signing_key = SIGNING_KEY_PEM
+        #: 最近一次 authorize 下发的 nonce（由 api_client 的响应钩子记录）。
+        self.nonce: str | None = None
+        self.jwks_status = 200
+        self.jwks_requests = 0
+
+    def default_id_token_claims(self) -> dict:
+        now = int(time.time())
+        claims = {
+            "iss": self.issuer,
+            "aud": CLIENT_ID,
+            "sub": self.claims.get("sub"),
+            "nonce": self.nonce,
+            "iat": now,
+            "exp": now + 300,
+        }
+        for key, value in self.id_token_overrides.items():
+            if value is None:
+                claims.pop(key, None)
+            else:
+                claims[key] = value
+        return claims
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/token":
@@ -102,9 +168,16 @@ class FakePortal:
             if self.token_status != 200:
                 return httpx.Response(self.token_status, json={"error": "server_error"})
             body = {"access_token": "portal-at", "token_type": "Bearer"}
-            if self.id_token is not None:
-                body["id_token"] = self.id_token
+            if not self.omit_id_token:
+                body["id_token"] = (
+                    self.id_token
+                    if self.id_token is not None
+                    else sign_id_token(self.default_id_token_claims(), self.signing_key)
+                )
             return httpx.Response(200, json=body)
+        if request.url.path == "/oauth2/jwks":
+            self.jwks_requests += 1
+            return httpx.Response(self.jwks_status, json=JWKS)
         if request.url.path == "/oauth2/userinfo":
             self.userinfo_auth.append(request.headers.get("Authorization", ""))
             return httpx.Response(200, json=self.claims)
@@ -158,8 +231,19 @@ async def api_client(db_session: AsyncSession, portal: FakePortal):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[oidc_provider.get_oidc_http_client] = lambda: portal_client
+    async def remember_nonce(response: httpx.Response) -> None:
+        # 模拟门户：记住本次 authorize 下发的 nonce，令牌端点据此签发 id_token。
+        if response.request.url.path == AUTHORIZE and response.status_code == 200:
+            await response.aread()
+            url = response.json()["data"]["authorize_url"]
+            portal.nonce = parse_qs(urlsplit(url).query)["nonce"][0]
+
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        event_hooks={"response": [remember_nonce]},
+    ) as client:
         yield client
     app.dependency_overrides.clear()
     await portal_client.aclose()
@@ -213,6 +297,8 @@ async def _oidc_user_count(db_session: AsyncSession) -> int:
 def test_oidc_disabled_by_default():
     assert settings.AUTH_OIDC_ENABLED is False
     assert settings.AUTH_OIDC_ISSUER == ""
+    assert settings.AUTH_OIDC_JWKS_URL == ""
+    assert settings.AUTH_OIDC_JWKS_JSON == ""
     assert oidc_provider.oidc_public_config() == {"enabled": False}
 
 
@@ -321,17 +407,22 @@ async def test_callback_rejects_cookie_body_state_mismatch(
     # 攻击者自己发起的、在服务端有效的 state（登录 CSRF：诱导受害者浏览器提交）。
     attacker_state, _ = await oidc_provider.create_oidc_state()
 
-    forged = await _callback(api_client, code="attacker-code", state=attacker_state)
+    forged = await _callback(
+        api_client, code="attacker-code", state=attacker_state, cookie=victim_state
+    )
     assert forged.status_code == 400
     other_browser = await _callback(
         api_client, code="good-code", state=victim_state, cookie=attacker_state
     )
     assert other_browser.status_code == 400
+    # 失败路径一律清除 state Cookie。
+    for failed in (forged, other_browser):
+        assert "max-age=0" in _set_cookie_for(failed, OIDC_STATE_COOKIE_NAME).lower()
     assert portal.token_forms == []
     assert await _oidc_user_count(db_session) == 0
 
-    # 比对失败不消费 state：同一浏览器的合法回调仍可成功。
-    ok = await _callback(api_client, code="good-code", state=victim_state)
+    # 比对失败不消费服务端 state：携带原绑定 Cookie 的合法回调仍可成功。
+    ok = await _callback(api_client, code="good-code", state=victim_state, cookie=victim_state)
     assert ok.status_code == 200, ok.text
 
 
@@ -398,7 +489,8 @@ async def test_callback_creates_admin_user_and_issues_session(
     ).scalar_one()
     assert user.password_hash is None
     assert user.last_login_at is not None
-    assert user.ldap_dn == "oidc:portal-001"
+    assert user.ldap_dn == oidc_provider.oidc_subject_key("portal-001", PORTAL)
+    assert re.fullmatch(r"oidc:[0-9a-f]{16}:portal-001", user.ldap_dn)
 
 
 @pytest.mark.asyncio
@@ -443,7 +535,7 @@ async def test_different_subjects_never_share_an_account(
     original = (
         await db_session.execute(select(User).where(User.username == "zhangsan"))
     ).scalar_one()
-    assert original.ldap_dn == "oidc:portal-001"
+    assert original.ldap_dn == oidc_provider.oidc_subject_key("portal-001", PORTAL)
     assert original.role == UserRole.ADMIN.value
     assert original.email == "zhangsan@portal.internal.local"
 
@@ -507,7 +599,7 @@ async def test_callback_refuses_disabled_oidc_user(api_client, oidc_on, portal, 
         User(
             username="zhangsan",
             auth_source="oidc",
-            ldap_dn="oidc:portal-001",
+            ldap_dn=oidc_provider.oidc_subject_key("portal-001", PORTAL),
             role=UserRole.USER.value,
             status=UserStatus.DISABLED.value,
         )
@@ -532,18 +624,35 @@ async def test_callback_token_endpoint_failure_is_sanitized(
 
 
 # --------------------------------------------------------------------------- #
-# id_token：nonce / sub / iss 绑定
+# id_token：验签 + iss / aud / exp / nonce / sub 逐项校验
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
-async def test_id_token_with_matching_nonce_succeeds(api_client, oidc_on, portal, monkeypatch):
-    monkeypatch.setattr(settings, "AUTH_OIDC_ISSUER", PORTAL)
+async def test_signed_id_token_with_matching_claims_succeeds(api_client, oidc_on, portal):
     state, nonce, _ = await _authorize(api_client)
-    portal.id_token = make_id_token({"iss": PORTAL, "sub": "portal-001", "nonce": nonce})
+    assert portal.nonce == nonce
     resp = await _callback(api_client, code="c", state=state)
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["user"]["username"] == "zhangsan"
+
+
+@pytest.mark.asyncio
+async def test_multi_audience_with_matching_azp_succeeds(api_client, oidc_on, portal):
+    portal.id_token_overrides = {"aud": [CLIENT_ID, "other-client"], "azp": CLIENT_ID}
+    state = await _start_login(api_client)
+    resp = await _callback(api_client, code="c", state=state)
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_missing_id_token_is_rejected(api_client, oidc_on, portal, db_session):
+    portal.omit_id_token = True
+    state = await _start_login(api_client)
+    resp = await _callback(api_client, code="c", state=state)
+    assert resp.status_code == 401
+    assert portal.userinfo_auth == []
+    assert await _oidc_user_count(db_session) == 0
 
 
 @pytest.mark.asyncio
@@ -554,37 +663,249 @@ async def test_id_token_with_matching_nonce_succeeds(api_client, oidc_on, portal
         {"nonce": None},
         {"sub": "portal-999"},
         {"sub": None},
+        {"iss": "http://rogue.internal.local"},
+        {"iss": None},
+        {"aud": "other-client"},
+        {"aud": ["other-client", "another-client"]},
+        {"aud": None},
+        {"aud": [CLIENT_ID, "other-client"], "azp": "other-client"},
+        {"exp": "__past__"},
+        {"exp": None},
+        {"exp": "not-a-number"},
     ],
-    ids=["nonce-mismatch", "nonce-missing", "sub-mismatch", "sub-missing"],
+    ids=[
+        "nonce-mismatch",
+        "nonce-missing",
+        "sub-mismatch",
+        "sub-missing",
+        "iss-mismatch",
+        "iss-missing",
+        "aud-mismatch",
+        "aud-list-without-client",
+        "aud-missing",
+        "azp-mismatch",
+        "exp-expired",
+        "exp-missing",
+        "exp-not-number",
+    ],
 )
 async def test_id_token_claim_mismatch_is_rejected(
     api_client, oidc_on, portal, db_session, overrides
 ):
-    state, nonce, _ = await _authorize(api_client)
-    claims = {"sub": "portal-001", "nonce": nonce}
-    for key, value in overrides.items():
-        if value is None:
-            claims.pop(key)
-        else:
-            claims[key] = value
-    portal.id_token = make_id_token(claims)
+    if overrides.get("exp") == "__past__":
+        overrides = {**overrides, "exp": int(time.time()) - 60}
+    portal.id_token_overrides = overrides
+    state = await _start_login(api_client)
     resp = await _callback(api_client, code="c", state=state)
     assert resp.status_code == 401
     assert await _oidc_user_count(db_session) == 0
 
 
 @pytest.mark.asyncio
-async def test_id_token_issuer_mismatch_is_rejected(
-    api_client, oidc_on, portal, db_session, monkeypatch
+@pytest.mark.parametrize(
+    "forgery", ["rogue-key", "hs256-confusion", "alg-none", "tampered-payload"]
+)
+async def test_id_token_bad_signature_is_rejected(
+    api_client, oidc_on, portal, db_session, forgery
 ):
-    monkeypatch.setattr(settings, "AUTH_OIDC_ISSUER", PORTAL)
-    state, nonce, _ = await _authorize(api_client)
-    portal.id_token = make_id_token(
-        {"iss": "http://rogue.internal.local", "sub": "portal-001", "nonce": nonce}
-    )
+    state = await _start_login(api_client)
+    claims = portal.default_id_token_claims()
+    if forgery == "rogue-key":
+        token = sign_id_token(claims, ROGUE_KEY_PEM)
+    elif forgery == "hs256-confusion":
+        token = jws.sign(claims, "shared-secret", algorithm="HS256")
+    elif forgery == "alg-none":
+        token = f"{_b64({'alg': 'none', 'typ': 'JWT'})}.{_b64(claims)}."
+    else:
+        header, _, signature = sign_id_token(claims).split(".")
+        token = f"{header}.{_b64({**claims, 'iat': claims['iat'] + 1})}.{signature}"
+    portal.id_token = token
     resp = await _callback(api_client, code="c", state=state)
     assert resp.status_code == 401
     assert await _oidc_user_count(db_session) == 0
+
+
+def test_verify_id_token_signature_reasons():
+    claims = {"sub": "s-1"}
+    oidc_provider.verify_id_token_signature(sign_id_token(claims), JWKS)
+    with pytest.raises(oidc_provider.OidcError) as rogue:
+        oidc_provider.verify_id_token_signature(sign_id_token(claims, ROGUE_KEY_PEM), JWKS)
+    assert "签名校验失败" in rogue.value.reason
+    with pytest.raises(oidc_provider.OidcError) as hmac:
+        oidc_provider.verify_id_token_signature(
+            jws.sign(claims, "shared-secret", algorithm="HS256"), JWKS
+        )
+    assert "不受支持" in hmac.value.reason
+
+
+@pytest.mark.asyncio
+async def test_dev_without_jwks_validates_claims_only_and_warns(
+    api_client, oidc_on, portal, monkeypatch
+):
+    assert settings.ENVIRONMENT != "production"
+    log = RecordingLogger()
+    monkeypatch.setattr(oidc_provider, "logger", log)
+    monkeypatch.setattr(settings, "AUTH_OIDC_JWKS_JSON", "")
+
+    # 占位签名但 claims 合法：非生产环境放行，并打明确告警。
+    state = await _start_login(api_client)
+    portal.id_token = make_id_token(portal.default_id_token_claims())
+    resp = await _callback(api_client, code="c1", state=state)
+    assert resp.status_code == 200, resp.text
+    assert any("未验签" in message for message in log.messages)
+
+    # claims 校验仍然生效。
+    state = await _start_login(api_client)
+    portal.id_token = make_id_token(
+        {**portal.default_id_token_claims(), "exp": int(time.time()) - 60}
+    )
+    expired = await _callback(api_client, code="c2", state=state)
+    assert expired.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_production_without_jwks_refuses_unverified_id_token(
+    oidc_on, portal, monkeypatch
+):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "AUTH_OIDC_JWKS_JSON", "")
+    portal.nonce = "n-1"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(portal.handler)) as client:
+        with pytest.raises(oidc_provider.OidcError) as excinfo:
+            await oidc_provider.exchange_oidc_code_and_fetch_profile(
+                "c", client=client, expected_nonce="n-1"
+            )
+    assert "验签公钥" in excinfo.value.reason
+    assert portal.userinfo_auth == []
+
+
+@pytest.mark.asyncio
+async def test_jwks_url_is_fetched_from_intranet_portal(
+    api_client, oidc_on, portal, monkeypatch
+):
+    monkeypatch.setattr(settings, "AUTH_OIDC_JWKS_JSON", "")
+    monkeypatch.setattr(settings, "AUTH_OIDC_JWKS_URL", f"{PORTAL}/oauth2/jwks")
+    state = await _start_login(api_client)
+    ok = await _callback(api_client, code="c1", state=state)
+    assert ok.status_code == 200, ok.text
+    assert portal.jwks_requests == 1
+
+    portal.signing_key = ROGUE_KEY_PEM
+    state = await _start_login(api_client)
+    forged = await _callback(api_client, code="c2", state=state)
+    assert forged.status_code == 401
+
+    portal.signing_key = SIGNING_KEY_PEM
+    portal.jwks_status = 503
+    state = await _start_login(api_client)
+    unavailable = await _callback(api_client, code="c3", state=state)
+    assert unavailable.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# 外部键：issuer 命名空间
+# --------------------------------------------------------------------------- #
+
+
+def test_oidc_subject_key_is_namespaced_by_issuer(oidc_on):
+    key = oidc_provider.oidc_subject_key("portal-001", PORTAL)
+    digest = hashlib.sha256(PORTAL.encode("utf-8")).hexdigest()[:16]
+    assert key == f"oidc:{digest}:portal-001"
+    assert oidc_provider.oidc_subject_key("portal-001") == key
+    assert key != oidc_provider.oidc_subject_key("portal-001", "http://portal-b.internal.local")
+
+
+@pytest.mark.asyncio
+async def test_same_subject_from_another_issuer_never_shares_an_account(
+    api_client, oidc_on, portal, db_session, monkeypatch
+):
+    first_state = await _start_login(api_client)
+    first = await _callback(api_client, code="c1", state=first_state)
+    assert first.status_code == 200, first.text
+    first_user = first.json()["data"]["user"]
+
+    # 另一个门户签发者下的同一 sub：绝不能落到第一个账号上。
+    other_issuer = "http://portal-b.internal.local"
+    monkeypatch.setattr(settings, "AUTH_OIDC_ISSUER", other_issuer)
+    portal.issuer = other_issuer
+    second_state = await _start_login(api_client)
+    second = await _callback(api_client, code="c2", state=second_state)
+    assert second.status_code == 200, second.text
+    second_user = second.json()["data"]["user"]
+    assert second_user["id"] != first_user["id"]
+    assert second_user["username"] == "zhangsan_" + hashlib.sha256(b"portal-001").hexdigest()[:8]
+
+    stored = set(
+        (
+            await db_session.execute(
+                select(User.ldap_dn).where(User.auth_source == "oidc")
+            )
+        ).scalars()
+    )
+    assert stored == {
+        oidc_provider.oidc_subject_key("portal-001", PORTAL),
+        oidc_provider.oidc_subject_key("portal-001", other_issuer),
+    }
+
+    # 切回原签发者，仍回到原账号。
+    monkeypatch.setattr(settings, "AUTH_OIDC_ISSUER", PORTAL)
+    portal.issuer = PORTAL
+    third_state = await _start_login(api_client)
+    third = await _callback(api_client, code="c3", state=third_state)
+    assert third.status_code == 200, third.text
+    assert third.json()["data"]["user"]["id"] == first_user["id"]
+    assert await _oidc_user_count(db_session) == 2
+
+
+# --------------------------------------------------------------------------- #
+# callback 失败路径：清除 state Cookie，状态码不变
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario, status, code",
+    [
+        ("cookie-mismatch", 400, 40001),
+        ("unknown-state", 400, 40001),
+        ("misconfigured", 503, 50300),
+        ("token-endpoint-error", 401, 40101),
+        ("missing-id-token", 401, 40101),
+        ("bad-signature", 401, 40101),
+        ("expired-id-token", 401, 40101),
+    ],
+)
+async def test_callback_failures_clear_state_cookie(
+    api_client, oidc_on, portal, monkeypatch, scenario, status, code
+):
+    state = await _start_login(api_client)
+    cookie = None
+    if scenario == "cookie-mismatch":
+        cookie = "other-browser-state"
+    elif scenario == "unknown-state":
+        state = cookie = "forged-state"
+    elif scenario == "misconfigured":
+        monkeypatch.setattr(settings, "AUTH_OIDC_TOKEN_URL", "")
+    elif scenario == "token-endpoint-error":
+        portal.token_status = 500
+    elif scenario == "missing-id-token":
+        portal.omit_id_token = True
+    elif scenario == "bad-signature":
+        portal.signing_key = ROGUE_KEY_PEM
+    else:
+        portal.id_token_overrides = {"exp": int(time.time()) - 60}
+
+    resp = await _callback(api_client, code="c", state=state, cookie=cookie)
+    assert resp.status_code == status, resp.text
+    body = resp.json()
+    assert body["code"] == code
+    assert body["data"] is None
+    assert body["message"]
+    assert {"requestId", "timestamp"} <= body.keys()
+    cleared = _set_cookie_for(resp, OIDC_STATE_COOKIE_NAME).lower()
+    assert "max-age=0" in cleared
+    assert f"path={OIDC_STATE_COOKIE_PATH}" in cleared
+    assert CLIENT_SECRET_VALUE not in resp.text
 
 
 @pytest.mark.asyncio

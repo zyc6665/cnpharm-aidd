@@ -336,39 +336,154 @@ async def test_notify_task_terminal_maps_timeout(gateway_on):
     assert body["project_id"] is None
 
 
+# --------------------------------------------------------------------------- #
+# worker 终态钩子：只 apply_async 投递，主路径不 await 网络
+# --------------------------------------------------------------------------- #
+
+
+class EnqueueRecorder:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.calls: list[dict] = []
+        self.error = error
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append({"args": args, **kwargs})
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.fixture
+def worker_tasks(monkeypatch):
+    from app.worker import tasks as module
+
+    async def must_not_be_awaited(*args, **kwargs):
+        raise AssertionError("主路径不应直接调用通知网关")
+
+    monkeypatch.setattr(gateway, "notify_task_terminal", must_not_be_awaited)
+    monkeypatch.setattr(module, "use_direct_task_execution", lambda: False)
+    return module
+
+
 @pytest.mark.asyncio
-async def test_worker_helper_is_noop_when_disabled(monkeypatch):
+async def test_worker_helper_is_noop_when_disabled(worker_tasks, monkeypatch):
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_ENABLED", False)
+    enqueue = EnqueueRecorder(AssertionError("关闭时不应投递"))
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-1", user_id="u-1", project_id=None), "completed"
+    )
+    assert enqueue.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_enqueues_to_monitoring_queue(gateway_on, worker_tasks, monkeypatch):
+    enqueue = EnqueueRecorder()
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-2", user_id="u-2", project_id="p-2"), "failed"
+    )
+    assert enqueue.calls == [
+        {
+            "args": ["t-2", "failed"],
+            "kwargs": {"user_id": "u-2", "project_id": "p-2"},
+            "queue": "monitoring",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_returns_immediately_even_if_gateway_would_hang(
+    gateway_on, worker_tasks, monkeypatch
+):
+    """投递不 await 网关：即便网关会挂 30s，钩子也立即返回。"""
+    monkeypatch.setattr(
+        worker_tasks.deliver_business_notification, "apply_async", EnqueueRecorder()
+    )
+    started = time.monotonic()
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-3", user_id=None, project_id=None), "completed"
+    )
+    assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_swallows_enqueue_exceptions(gateway_on, worker_tasks, monkeypatch):
+    log = RecordingLogger()
+    monkeypatch.setattr(worker_tasks, "logger", log)
+    enqueue = EnqueueRecorder(RuntimeError(f"broker down {GATEWAY_URL}?token={API_TOKEN}"))
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-4", user_id="u-4", project_id=None), "timeout"
+    )
+    assert len(enqueue.calls) == 1
+    joined = "\n".join(log.messages)
+    assert "RuntimeError" in joined
+    assert API_TOKEN not in joined
+    assert "?" not in joined
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_is_noop_in_direct_mode(gateway_on, worker_tasks, monkeypatch):
+    monkeypatch.setattr(worker_tasks, "use_direct_task_execution", lambda: True)
+    enqueue = EnqueueRecorder(AssertionError("直连模式不应投递"))
+    monkeypatch.setattr(worker_tasks.deliver_business_notification, "apply_async", enqueue)
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-5", user_id="u-5", project_id=None), "completed"
+    )
+    assert enqueue.calls == []
+
+
+def test_deliver_task_is_routed_to_monitoring_queue():
+    from app.worker.celery_app import celery_app
+
+    routes = celery_app.conf.task_routes
+    assert routes["app.worker.tasks.deliver_business_notification"] == {"queue": "monitoring"}
+
+
+def test_deliver_task_runs_gateway(gateway_on, monkeypatch):
     from app.worker import tasks as worker_tasks
+
+    calls: list[tuple] = []
+
+    async def fake_notify(task_id, status, **kwargs):
+        calls.append((task_id, status, kwargs))
+        return SimpleNamespace(delivered=True, skipped=False, attempts=2, error=None)
+
+    monkeypatch.setattr(gateway, "notify_task_terminal", fake_notify)
+    result = worker_tasks.deliver_business_notification(
+        "t-6", "completed", user_id="u-6", project_id="p-6"
+    )
+    assert calls == [("t-6", "completed", {"user_id": "u-6", "project_id": "p-6"})]
+    assert result == {"delivered": True, "skipped": False, "attempts": 2, "error": None}
+
+
+def test_deliver_task_is_noop_when_disabled(monkeypatch):
+    from app.worker import tasks as worker_tasks
+
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_ENABLED", False)
 
     async def must_not_be_called(*args, **kwargs):
         raise AssertionError("关闭时不应调用通知网关")
 
     monkeypatch.setattr(gateway, "notify_task_terminal", must_not_be_called)
-    await worker_tasks.notify_business_gateway(
-        SimpleNamespace(id="t-1", user_id="u-1", project_id=None), "completed"
-    )
+    result = worker_tasks.deliver_business_notification("t-7", "completed")
+    assert result["skipped"] is True
 
 
-@pytest.mark.asyncio
-async def test_worker_helper_swallows_gateway_exceptions(gateway_on, monkeypatch):
+def test_deliver_task_swallows_gateway_exceptions(gateway_on, monkeypatch):
     from app.worker import tasks as worker_tasks
 
-    called: list[tuple] = []
-
     async def exploding(*args, **kwargs):
-        called.append((args, kwargs))
         raise RuntimeError("gateway exploded")
 
     monkeypatch.setattr(gateway, "notify_task_terminal", exploding)
-    await worker_tasks.notify_business_gateway(
-        SimpleNamespace(id="t-2", user_id="u-2", project_id="p-2"), "failed"
-    )
-    assert called and called[0][0] == ("t-2", "failed")
+    result = worker_tasks.deliver_business_notification("t-8", "failed")
+    assert result["delivered"] is False
+    assert result["error"] == "unexpected:RuntimeError"
 
 
-@pytest.mark.asyncio
-async def test_worker_helper_bounds_hanging_notification(gateway_on, monkeypatch):
-    """即便通知协程整体挂起，worker 也在「预算 + 0.5s」内放行终态返回。"""
+def test_deliver_task_bounds_hanging_notification(gateway_on, monkeypatch):
+    """即便通知协程整体挂起，monitoring worker 也在「预算 + 0.5s」内放行。"""
     from app.worker import tasks as worker_tasks
 
     monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 0.2)
@@ -378,11 +493,66 @@ async def test_worker_helper_bounds_hanging_notification(gateway_on, monkeypatch
 
     monkeypatch.setattr(gateway, "notify_task_terminal", hanging)
     started = time.monotonic()
-    await worker_tasks.notify_business_gateway(
-        SimpleNamespace(id="t-3", user_id="u-3", project_id=None), "completed"
-    )
+    result = worker_tasks.deliver_business_notification("t-9", "completed")
     elapsed = time.monotonic() - started
     assert elapsed < 0.2 + 0.5 + 0.5
+    assert result["delivered"] is False
+
+
+# --------------------------------------------------------------------------- #
+# 日志：httpx / httpcore 不得打印带 query 的完整 URL
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def restore_logging():
+    import logging
+
+    root = logging.getLogger()
+    saved_root = (root.level, list(root.handlers))
+    saved = {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
+    yield
+    root.handlers[:] = saved_root[1]
+    root.setLevel(saved_root[0])
+    for name, level in saved.items():
+        logging.getLogger(name).setLevel(level)
+
+
+def test_setup_logging_silences_httpx_url_logging(restore_logging, caplog):
+    import logging
+
+    from app.logging.config import LogConfig, setup_logging
+
+    setup_logging(LogConfig(format="text"))
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+
+    caplog.set_level(logging.DEBUG)
+    secret_url = f"{GATEWAY_URL}?code=portal-code-123&token={API_TOKEN}"
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
+        client.get(secret_url)
+    assert "portal-code-123" not in caplog.text
+    assert API_TOKEN not in caplog.text
+    assert "?code=" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gateway_delivery_logs_never_contain_query_urls(
+    gateway_on, restore_logging, caplog, monkeypatch
+):
+    import logging
+
+    from app.logging.config import LogConfig, setup_logging
+
+    setup_logging(LogConfig(format="text"))
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_URL", f"{GATEWAY_URL}?token={API_TOKEN}")
+    recorder = Recorder([500, httpx.ConnectError("boom"), 200])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recorder.handler)) as client:
+        await gateway.notify_task_terminal("t-10", "completed", client=client)
+    assert recorder.requests, "应实际发出请求"
+    assert API_TOKEN not in caplog.text
+    assert "?token=" not in caplog.text
 
 
 # --------------------------------------------------------------------------- #

@@ -87,35 +87,88 @@ async def notify_task_error(task_id: str, error: str):
     _publish_task_event(task_id, "error", error=error)
 
 
-async def notify_business_gateway(task: Any, status: str) -> None:
-    """任务终态推送业务消息网关（附件1 §3.5.1）。
+BUSINESS_NOTIFICATION_QUEUE = "monitoring"
 
-    默认关闭时零开销直接返回；启用后任何异常都只记脱敏日志，绝不影响任务结果。
+
+def _optional_text(value: Any) -> Optional[str]:
+    return str(value) if value else None
+
+
+async def notify_business_gateway(task: Any, status: str) -> None:
+    """任务终态推送业务消息网关（附件1 §3.5.1）：只做一次非阻塞投递。
+
+    * 默认关闭（``NOTIFY_GATEWAY_ENABLED=False``）时零开销直接返回；
+    * 启用后只调用 :func:`deliver_business_notification` 的 ``apply_async`` 投到
+      ``monitoring`` 队列，主路径绝不 await 网络请求或退避等待；
+    * 直连 / 无 Celery broker 模式下没有消费者，安全 no-op；
+    * 投递本身的任何异常只记脱敏日志（异常类名），绝不影响任务结果。
     """
     if not settings.NOTIFY_GATEWAY_ENABLED:
         return
+    try:
+        if use_direct_task_execution():
+            logger.debug("直连执行模式无 Celery 消费者，跳过业务消息通知投递")
+            return
+        deliver_business_notification.apply_async(
+            args=[str(getattr(task, "id", "") or ""), str(status)],
+            kwargs={
+                "user_id": _optional_text(getattr(task, "user_id", None)),
+                "project_id": _optional_text(getattr(task, "project_id", None)),
+            },
+            queue=BUSINESS_NOTIFICATION_QUEUE,
+        )
+    except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
+        logger.warning("业务消息通知投递失败（已忽略）: %s", type(e).__name__)
+
+
+async def _deliver_business_notification_impl(
+    task_id: str,
+    status: str,
+    user_id: Optional[str],
+    project_id: Optional[str],
+) -> Dict[str, Any]:
     import asyncio
 
-    try:
-        from app.services.notification_gateway import (
-            notification_budget_seconds,
-            notify_task_terminal,
-        )
+    from app.services.notification_gateway import (
+        notification_budget_seconds,
+        notify_task_terminal,
+    )
 
-        # 兜底：即便网关客户端挂起，也在总预算 + 0.5s 内放行，绝不拖慢终态返回。
-        await asyncio.wait_for(
-            notify_task_terminal(
-                str(getattr(task, "id", "") or ""),
-                status,
-                user_id=getattr(task, "user_id", None),
-                project_id=getattr(task, "project_id", None),
-            ),
-            timeout=notification_budget_seconds() + 0.5,
+    # 总超时与重试/退避全部复用网关实现；这里只再加一层硬兜底，防止客户端挂起占住 worker。
+    result = await asyncio.wait_for(
+        notify_task_terminal(task_id, status, user_id=user_id, project_id=project_id),
+        timeout=notification_budget_seconds() + 0.5,
+    )
+    return {
+        "delivered": bool(result.delivered),
+        "skipped": bool(result.skipped),
+        "attempts": result.attempts,
+        "error": result.error,
+    }
+
+
+@shared_task(name="app.worker.tasks.deliver_business_notification", ignore_result=True)
+def deliver_business_notification(
+    task_id: str,
+    status: str,
+    user_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """在 monitoring 队列 worker 中投递任务终态业务消息；任何异常只记脱敏日志、不抛出。"""
+    if not settings.NOTIFY_GATEWAY_ENABLED:
+        return {"delivered": False, "skipped": True, "attempts": 0, "error": "disabled"}
+    try:
+        return run_coro_sync(
+            _deliver_business_notification_impl(task_id, status, user_id, project_id)
         )
-    except asyncio.TimeoutError:
-        logger.warning("业务消息通知超时（已忽略）")
-    except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
+    except Exception as e:  # noqa: BLE001  含 asyncio.TimeoutError
         logger.warning("业务消息通知异常（已忽略）: %s", type(e).__name__)
+        return {
+            "delivered": False,
+            "skipped": False,
+            "attempts": 0,
+            "error": f"unexpected:{type(e).__name__}",
+        }
 
 
 # ==================== 工具任务执行 ====================

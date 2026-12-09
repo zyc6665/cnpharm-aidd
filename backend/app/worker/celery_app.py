@@ -112,6 +112,7 @@ def create_celery_app() -> Celery:
             "app.worker.tasks.collect_celery_queue_lengths": {"queue": "monitoring"},
             "app.worker.tasks.collect_gpu_stats": {"queue": "monitoring"},
             "app.worker.tasks.run_alert_checks": {"queue": "monitoring"},
+            "app.worker.tasks.deliver_business_notification": {"queue": "monitoring"},
         },
 
         # 默认队列

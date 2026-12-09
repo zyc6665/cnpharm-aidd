@@ -65,9 +65,10 @@ from app.services.refresh_token_store import (
     store_refresh_token,
 )
 from app.common.responses import error_response, success_response
-from app.common.exceptions import BusinessException, UnauthorizedException
+from app.common.exceptions import AppException, BusinessException, UnauthorizedException
 from app.common.request_meta import client_meta
-from app.common.time import utcnow
+from app.common.time import isoformat_utc, utcnow
+from app.common.trace import get_trace_id
 from app.logging.audit import AuditResult, get_audit_logger
 
 router = APIRouter()
@@ -433,6 +434,25 @@ async def oidc_authorize(response: Response):
     )
 
 
+def _oidc_callback_failure(exc: AppException) -> JSONResponse:
+    """回调失败：返回与全局 ``app_exception_handler`` 同结构的错误信封（状态码不变），
+    并在这条错误响应上删除 OIDC state Cookie——全局处理器不带 Cookie 头，失败后若不清除，
+    残留的绑定 Cookie 会一直挂到 TTL 过期。"""
+    failure = JSONResponse(
+        status_code=getattr(exc, "http_status", None) or exc.code,
+        content={
+            "code": exc.code,
+            "message": exc.message,
+            "data": None,
+            "detail": exc.detail,
+            "requestId": get_trace_id(),
+            "timestamp": isoformat_utc(utcnow()),
+        },
+    )
+    clear_oidc_state_cookie(failure)
+    return failure
+
+
 @router.post("/oidc/callback", response_model=dict)
 async def oidc_callback(
     payload: OidcCallbackRequest,
@@ -441,8 +461,23 @@ async def oidc_callback(
     db: AsyncSession = Depends(get_db),
     oidc_client=Depends(get_oidc_http_client),
 ):
-    """门户回调：浏览器绑定校验 -> 消费一次性 state -> 换令牌（校验 id_token nonce/sub/iss）
-    -> 按 sub 同步用户 -> 签发与本地登录一致的会话。"""
+    """门户回调：浏览器绑定校验 -> 消费一次性 state -> 换令牌（id_token 验签 + iss/aud/
+    exp/nonce/sub 校验）-> 按 issuer+sub 同步用户 -> 签发与本地登录一致的会话。
+
+    任一失败路径都返回统一错误信封并清除 OIDC state Cookie，状态码保持不变。"""
+    try:
+        return await _oidc_callback_impl(payload, request, response, db, oidc_client)
+    except AppException as exc:
+        return _oidc_callback_failure(exc)
+
+
+async def _oidc_callback_impl(
+    payload: OidcCallbackRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession,
+    oidc_client,
+):
     _ensure_oidc_available()
     client_ip, user_agent = _client_meta(request)
     audit = get_audit_logger()
