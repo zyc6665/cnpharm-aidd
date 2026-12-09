@@ -27,10 +27,13 @@ from app.auth.jwt_handler import JWTHandler
 from app.auth.password import verify_password
 from app.auth.dependencies import get_current_user
 from app.auth.cookies import (
+    OIDC_STATE_COOKIE_NAME,
     REFRESH_COOKIE_NAME,
     clear_auth_cookies,
+    clear_oidc_state_cookie,
     generate_csrf_token,
     set_auth_cookies,
+    set_oidc_state_cookie,
 )
 from app.auth.ldap_provider import LdapAuthenticator, get_ldap_authenticator
 from app.auth.oidc_provider import (
@@ -44,6 +47,8 @@ from app.auth.oidc_provider import (
     missing_oidc_settings,
     oidc_enabled,
     oidc_public_config,
+    oidc_state_matches,
+    oidc_state_ttl_seconds,
     sync_oidc_user,
 )
 from app.schemas.users import UserLogin, UserResponse
@@ -77,6 +82,13 @@ class RefreshTokenRequest(BaseModel):
     """刷新请求体：字段可选，兼容 Cookie 模式下的空 body。"""
 
     refresh_token: str | None = None
+
+
+class OidcCallbackRequest(BaseModel):
+    """统一门户回调：前端把门户回跳带回的 code/state 以 JSON 提交（不放 query，避免进访问日志）。"""
+
+    code: str | None = None
+    state: str | None = None
 
 
 def _client_meta(request: Request | None) -> tuple[str | None, str | None]:
@@ -402,8 +414,12 @@ async def oidc_config():
 
 
 @router.get("/oidc/authorize", response_model=dict)
-async def oidc_authorize():
-    """生成一次性 state 并返回门户授权地址，由前端整页跳转。"""
+async def oidc_authorize(response: Response):
+    """生成一次性 state 并返回门户授权地址，由前端整页跳转。
+
+    同时下发 HttpOnly 短期 Cookie 绑定本次 state：回调必须由发起登录的同一浏览器
+    提交，防止登录 CSRF（攻击者诱导受害者用攻击者的 code/state 完成登录）。
+    """
     _ensure_oidc_available()
     try:
         state, nonce = await create_oidc_state()
@@ -411,21 +427,22 @@ async def oidc_authorize():
         raise BusinessException(
             "统一门户登录暂不可用，请稍后重试", http_status=503, code=50300
         ) from None
+    set_oidc_state_cookie(response, state, max_age=oidc_state_ttl_seconds())
     return success_response(
         data={"authorize_url": build_oidc_authorize_url(state, nonce), "state": state}
     )
 
 
-@router.get("/oidc/callback", response_model=dict)
+@router.post("/oidc/callback", response_model=dict)
 async def oidc_callback(
+    payload: OidcCallbackRequest,
     request: Request,
     response: Response,
-    code: str | None = None,
-    state: str | None = None,
     db: AsyncSession = Depends(get_db),
     oidc_client=Depends(get_oidc_http_client),
 ):
-    """门户回调：校验 state -> 换令牌 -> 同步用户 -> 签发与本地登录一致的会话。"""
+    """门户回调：浏览器绑定校验 -> 消费一次性 state -> 换令牌（校验 id_token nonce/sub/iss）
+    -> 按 sub 同步用户 -> 签发与本地登录一致的会话。"""
     _ensure_oidc_available()
     client_ip, user_agent = _client_meta(request)
     audit = get_audit_logger()
@@ -442,15 +459,27 @@ async def oidc_callback(
             auth_source=AUTH_SOURCE_OIDC,
         )
 
-    if await consume_oidc_state(state) is None:
+    state = payload.state
+    # 先做浏览器绑定（常量时间比对 Cookie 与 body 的 state），通过后才消费一次性 state。
+    if not oidc_state_matches(request.cookies.get(OIDC_STATE_COOKIE_NAME), state):
+        _audit_failure("state 与发起登录的浏览器不匹配")
+        raise BusinessException(
+            "登录状态已失效，请重新发起统一门户登录", http_status=400, code=40001
+        )
+    nonce = await consume_oidc_state(state)
+    if nonce is None:
         _audit_failure("state 校验失败")
         raise BusinessException(
             "登录状态已失效，请重新发起统一门户登录", http_status=400, code=40001
         )
+    # 绑定 Cookie 已完成使命，随本次响应清除。
+    clear_oidc_state_cookie(response)
 
     profile = None
     try:
-        profile = await exchange_oidc_code_and_fetch_profile(code, client=oidc_client)
+        profile = await exchange_oidc_code_and_fetch_profile(
+            payload.code, client=oidc_client, expected_nonce=nonce
+        )
         user = await sync_oidc_user(db, profile)
     except OidcError as exc:
         await db.rollback()

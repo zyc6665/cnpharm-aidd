@@ -346,6 +346,8 @@ class Settings(BaseSettings):
     AUTH_OIDC_ORG_CLAIM: str = "department"
     # state（防 CSRF）在缓存中的有效期，一次性使用。
     AUTH_OIDC_STATE_TTL_SECONDS: int = 600
+    # 可选：配置后校验 id_token 的 iss 必须与之相等（内网门户签发者标识）。
+    AUTH_OIDC_ISSUER: str = ""
 
     # ==================== 业务消息通知网关（附件1 §3.5.1）====================
     # 默认关闭；关闭时任务终态不发起任何外呼。失败只记脱敏日志，绝不阻断任务主流程。

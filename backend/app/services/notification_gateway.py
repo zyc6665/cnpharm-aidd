@@ -5,22 +5,27 @@
 消息网关。约束：
 
 * 默认关闭（``NOTIFY_GATEWAY_ENABLED=False``），关闭时不创建任何 HTTP 客户端；
-* 网络错误与 5xx 按指数退避重试，4xx 不重试；``X-Event-Id`` 作幂等键；
-* **绝不抛异常**：失败只记脱敏日志（只记网关主机名，不记 token / 完整 URL /
-  响应体），返回 :class:`NotificationDeliveryResult` 供调用方按需观察。
+* 网络错误、超时与 5xx 按指数退避重试，4xx 不重试；``X-Event-Id`` 作幂等键；
+* **硬总截止**：``NOTIFY_GATEWAY_TIMEOUT_SECONDS``（默认 2s）是一次投递的总预算。
+  所有尝试与退避等待都按 ``time.monotonic()`` 计算的剩余预算执行：单次请求超时取
+  ``min(总预算, 剩余预算)`` 并以 ``asyncio.wait_for`` 硬性截断；剩余预算不足以
+  「退避 + 再试一次」时直接放弃重试；
+* **绝不抛异常**：失败只记脱敏日志（URL 只记 ``scheme://host/path``，不记 query /
+  userinfo / token / 响应体），返回 :class:`NotificationDeliveryResult`。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable, Optional
-from urllib.parse import urlsplit
 
 import httpx
 
+from app.common.redact import redact_url
 from app.common.time import utcnow_iso
 from app.config import settings
 
@@ -37,8 +42,11 @@ TASK_TERMINAL_EVENTS: dict[str, tuple[str, str]] = {
 
 _BACKOFF_BASE_SECONDS = 0.5
 _BACKOFF_MAX_SECONDS = 4.0
+#: 剩余预算低于该值时不再发起新的尝试（发出去也来不及收到响应）。
+_MIN_ATTEMPT_SECONDS = 0.05
 
 SleepFn = Callable[[float], Awaitable[Any]]
+ClockFn = Callable[[], float]
 
 
 @dataclass(frozen=True)
@@ -73,11 +81,12 @@ class NotificationDeliveryResult:
     error: Optional[str] = None
 
 
-def _gateway_host(url: str) -> str:
+def notification_budget_seconds() -> float:
+    """一次投递（含全部重试与退避）的硬总预算。"""
     try:
-        return urlsplit(url).hostname or "<invalid>"
-    except ValueError:
-        return "<invalid>"
+        return max(0.0, float(settings.NOTIFY_GATEWAY_TIMEOUT_SECONDS))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _backoff_delay(attempt: int) -> float:
@@ -89,8 +98,9 @@ async def send_business_notification(
     *,
     client: Optional[httpx.AsyncClient] = None,
     sleep: Optional[SleepFn] = None,
+    clock: Optional[ClockFn] = None,
 ) -> NotificationDeliveryResult:
-    """投递一条业务事件；任何情况下都不抛异常。"""
+    """在硬总预算内投递一条业务事件；任何情况下都不抛异常。"""
     if not settings.NOTIFY_GATEWAY_ENABLED:
         return NotificationDeliveryResult(delivered=False, skipped=True, error="disabled")
 
@@ -101,7 +111,7 @@ async def send_business_notification(
             delivered=False, skipped=True, error="not_configured"
         )
 
-    host = _gateway_host(url)
+    safe_url = redact_url(url)
     owns_client = client is None
     http: Optional[httpx.AsyncClient] = None
     attempts = 0
@@ -109,7 +119,9 @@ async def send_business_notification(
     last_error: Optional[str] = None
     try:
         sleep_fn = sleep or asyncio.sleep
-        timeout = float(settings.NOTIFY_GATEWAY_TIMEOUT_SECONDS)
+        now = clock or time.monotonic
+        budget = notification_budget_seconds()
+        deadline = now() + budget
         max_retries = max(0, int(settings.NOTIFY_GATEWAY_MAX_RETRIES))
         headers = {
             "Content-Type": "application/json",
@@ -119,14 +131,23 @@ async def send_business_notification(
         if token:
             headers["Authorization"] = f"Bearer {token}"
         payload = event.to_payload()
-        http = client or httpx.AsyncClient(timeout=timeout)
+        http = client or httpx.AsyncClient(timeout=max(budget, _MIN_ATTEMPT_SECONDS))
 
         for attempt in range(max_retries + 1):
+            remaining = deadline - now()
+            if remaining <= _MIN_ATTEMPT_SECONDS:
+                last_error = last_error or "deadline_exceeded"
+                break
             attempts = attempt + 1
+            per_attempt = min(budget, remaining)
             try:
-                response = await http.post(
-                    url, json=payload, headers=headers, timeout=timeout
+                response = await asyncio.wait_for(
+                    http.post(url, json=payload, headers=headers, timeout=per_attempt),
+                    timeout=per_attempt,
                 )
+            except asyncio.TimeoutError:
+                last_status = None
+                last_error = "timeout"
             except httpx.HTTPError as exc:
                 last_status = None
                 last_error = f"network:{type(exc).__name__}"
@@ -140,8 +161,13 @@ async def send_business_notification(
                 if response.status_code < 500:
                     # 4xx（及非预期的 1xx/3xx）是请求本身的问题，重试无意义。
                     break
-            if attempt < max_retries:
-                await sleep_fn(_backoff_delay(attempt))
+            if attempt >= max_retries:
+                break
+            delay = _backoff_delay(attempt)
+            if delay + _MIN_ATTEMPT_SECONDS >= deadline - now():
+                # 剩余预算不够「退避 + 再试一次」，立即放弃，绝不超出总截止时间。
+                break
+            await sleep_fn(delay)
     except Exception as exc:  # noqa: BLE001  兜底：通知绝不阻断业务主流程
         last_error = f"unexpected:{type(exc).__name__}"
     finally:
@@ -152,10 +178,10 @@ async def send_business_notification(
                 pass
 
     logger.warning(
-        "业务消息通知投递失败 event_id=%s event_type=%s gateway_host=%s attempts=%s error=%s",
+        "业务消息通知投递失败 event_id=%s event_type=%s gateway=%s attempts=%s error=%s",
         event.event_id,
         event.event_type,
-        host,
+        safe_url,
         attempts,
         last_error,
     )
@@ -172,6 +198,7 @@ async def notify_task_terminal(
     project_id: Optional[str] = None,
     client: Optional[httpx.AsyncClient] = None,
     sleep: Optional[SleepFn] = None,
+    clock: Optional[ClockFn] = None,
 ) -> NotificationDeliveryResult:
     """任务终态通知。消息体只带状态文案，不带原始异常（避免泄露路径/参数）。"""
     if not settings.NOTIFY_GATEWAY_ENABLED:
@@ -195,4 +222,6 @@ async def notify_task_terminal(
         return NotificationDeliveryResult(
             delivered=False, error=f"unexpected:{type(exc).__name__}"
         )
-    return await send_business_notification(event, client=client, sleep=sleep)
+    return await send_business_notification(
+        event, client=client, sleep=sleep, clock=clock
+    )

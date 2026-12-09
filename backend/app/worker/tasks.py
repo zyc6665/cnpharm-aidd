@@ -94,15 +94,26 @@ async def notify_business_gateway(task: Any, status: str) -> None:
     """
     if not settings.NOTIFY_GATEWAY_ENABLED:
         return
-    try:
-        from app.services.notification_gateway import notify_task_terminal
+    import asyncio
 
-        await notify_task_terminal(
-            str(getattr(task, "id", "") or ""),
-            status,
-            user_id=getattr(task, "user_id", None),
-            project_id=getattr(task, "project_id", None),
+    try:
+        from app.services.notification_gateway import (
+            notification_budget_seconds,
+            notify_task_terminal,
         )
+
+        # 兜底：即便网关客户端挂起，也在总预算 + 0.5s 内放行，绝不拖慢终态返回。
+        await asyncio.wait_for(
+            notify_task_terminal(
+                str(getattr(task, "id", "") or ""),
+                status,
+                user_id=getattr(task, "user_id", None),
+                project_id=getattr(task, "project_id", None),
+            ),
+            timeout=notification_budget_seconds() + 0.5,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("业务消息通知超时（已忽略）")
     except Exception as e:  # noqa: BLE001  通知绝不阻断任务主流程
         logger.warning("业务消息通知异常（已忽略）: %s", type(e).__name__)
 

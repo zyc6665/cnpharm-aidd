@@ -1,12 +1,15 @@
 """业务消息通知网关测试（Issue #386，附件1 §3.5.1）。
 
-网关用 httpx.MockTransport 模拟；sleep 注入为记录函数，测试不真实等待。
+网关用 httpx.MockTransport 模拟；sleep / clock 注入为假实现，重试类测试不真实等待。
+只有「硬截止」类用例用真实时间验证 wait_for 截断。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,11 +21,12 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.common.redact import INVALID_URL, redact_url  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.services import notification_gateway as gateway  # noqa: E402
 
 GATEWAY_URL = "http://notify.internal.local/api/v1/events"
-API_TOKEN = "notify-test-token-7d1e"
+API_TOKEN = "notify-gateway-token-value"
 
 
 class RecordingLogger:
@@ -49,6 +53,21 @@ class Recorder:
         if isinstance(item, Exception):
             raise item
         return httpx.Response(item, json={"ok": item < 400})
+
+
+class FakeClock:
+    """单调时钟替身：sleep 时推进时间，不真实等待。"""
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
 
 
 @pytest.fixture
@@ -87,6 +106,11 @@ def _sleeps():
         calls.append(seconds)
 
     return calls, fake_sleep
+
+
+# --------------------------------------------------------------------------- #
+# 开关 / 基本投递
+# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -135,16 +159,18 @@ async def test_success_sends_payload_and_idempotency_headers(gateway_on):
 
 
 @pytest.mark.asyncio
-async def test_5xx_is_retried_with_backoff_and_same_event_id(gateway_on):
+async def test_5xx_is_retried_with_backoff_and_same_event_id(gateway_on, monkeypatch):
+    # 预算足够容纳两次退避时才完整重试。
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 10.0)
     recorder = Recorder([503, 502, 200])
-    calls, fake_sleep = _sleeps()
+    clock = FakeClock()
     async with httpx.AsyncClient(transport=httpx.MockTransport(recorder.handler)) as client:
         result = await gateway.send_business_notification(
-            _event(), client=client, sleep=fake_sleep
+            _event(), client=client, sleep=clock.sleep, clock=clock
         )
     assert result.delivered is True
     assert result.attempts == 3
-    assert calls == [0.5, 1.0]
+    assert clock.sleeps == [0.5, 1.0]
     event_ids = {req.headers["X-Event-Id"] for req in recorder.requests}
     assert len(event_ids) == 1
 
@@ -166,24 +192,46 @@ async def test_4xx_is_not_retried(gateway_on, log):
 
 
 @pytest.mark.asyncio
-async def test_network_errors_exhaust_retries_without_raising(gateway_on, log):
+async def test_network_errors_exhaust_retries_without_raising(gateway_on, log, monkeypatch):
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 10.0)
     recorder = Recorder([httpx.ConnectError("refused")] * 3)
-    calls, fake_sleep = _sleeps()
+    clock = FakeClock()
     async with httpx.AsyncClient(transport=httpx.MockTransport(recorder.handler)) as client:
         result = await gateway.send_business_notification(
-            _event(), client=client, sleep=fake_sleep
+            _event(), client=client, sleep=clock.sleep, clock=clock
         )
     assert result.delivered is False
     assert result.attempts == 3
     assert result.error == "network:ConnectError"
-    assert calls == [0.5, 1.0]
+    assert clock.sleeps == [0.5, 1.0]
 
-    # 脱敏日志：只有网关主机名，不含 token、完整路径或用户数据。
     joined = "\n".join(log.messages)
-    assert "notify.internal.local" in joined
+    assert "http://notify.internal.local/api/v1/events" in joined
     assert API_TOKEN not in joined
-    assert "/api/v1/events" not in joined
     assert "user-1" not in joined
+
+
+@pytest.mark.asyncio
+async def test_failure_log_strips_query_and_userinfo(gateway_on, log, monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "NOTIFY_GATEWAY_URL",
+        "http://svc:pw-SHOULD-NOT-LOG@notify.internal.local/api/v1/events?sig=sig-SHOULD-NOT-LOG",
+    )
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_MAX_RETRIES", 0)
+    recorder = Recorder([500])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recorder.handler)) as client:
+        result = await gateway.send_business_notification(
+            _event(), client=client, sleep=_sleeps()[1]
+        )
+    assert result.delivered is False
+    assert result.error == "http_500"
+    joined = "\n".join(log.messages)
+    assert "gateway=http://notify.internal.local/api/v1/events " in joined
+    assert "SHOULD-NOT-LOG" not in joined
+    assert "svc" not in joined
+    assert "?" not in joined
+    assert API_TOKEN not in joined
 
 
 @pytest.mark.asyncio
@@ -198,6 +246,79 @@ async def test_unexpected_client_error_never_raises(gateway_on, log):
     assert result.delivered is False
     assert result.error == "unexpected:RuntimeError"
     assert "/etc/x" not in "\n".join(log.messages)
+
+
+# --------------------------------------------------------------------------- #
+# 硬总截止时间
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_total_deadline_caps_attempts_and_backoff(gateway_on, log, monkeypatch):
+    """每次尝试的超时都不越过总截止；预算不够「退避 + 再试」时停止重试。"""
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_MAX_RETRIES", 5)
+    clock = FakeClock()
+    deadline = clock.now + 1.0
+    calls: list[tuple[float, float]] = []
+
+    class SlowClient:
+        async def post(self, url, *, json, headers, timeout):
+            calls.append((clock.now, timeout))
+            clock.now += min(0.3, timeout)  # 模拟每次请求耗时 0.3s
+            return httpx.Response(503)
+
+    result = await gateway.send_business_notification(
+        _event(), client=SlowClient(), sleep=clock.sleep, clock=clock
+    )
+    assert result.delivered is False
+    assert result.attempts == 2 < 6
+    assert clock.sleeps == [0.5]
+    for started, timeout in calls:
+        assert started + timeout <= deadline + 1e-9
+    assert clock.now <= deadline + 1e-9
+
+
+@pytest.mark.asyncio
+async def test_zero_budget_makes_no_attempt(gateway_on, log, monkeypatch):
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 0)
+    recorder = Recorder([200])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recorder.handler)) as client:
+        result = await gateway.send_business_notification(_event(), client=client)
+    assert result.delivered is False
+    assert result.attempts == 0
+    assert result.error == "deadline_exceeded"
+    assert recorder.requests == []
+
+
+@pytest.mark.asyncio
+async def test_hanging_gateway_is_cut_off_at_total_deadline(gateway_on, log, monkeypatch):
+    """真实时间：网关挂起时 wait_for 硬截断，总耗时不超过预算。"""
+    budget = 0.3
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", budget)
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_MAX_RETRIES", 3)
+
+    class HangingClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def post(self, *args, **kwargs):
+            self.calls += 1
+            await asyncio.sleep(30)
+
+    client = HangingClient()
+    started = time.monotonic()
+    result = await gateway.send_business_notification(_event(), client=client)
+    elapsed = time.monotonic() - started
+    assert result.delivered is False
+    assert result.error == "timeout"
+    assert client.calls == 1
+    assert elapsed < budget + 0.4
+
+
+# --------------------------------------------------------------------------- #
+# 任务终态 / worker 集成
+# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -243,3 +364,44 @@ async def test_worker_helper_swallows_gateway_exceptions(gateway_on, monkeypatch
         SimpleNamespace(id="t-2", user_id="u-2", project_id="p-2"), "failed"
     )
     assert called and called[0][0] == ("t-2", "failed")
+
+
+@pytest.mark.asyncio
+async def test_worker_helper_bounds_hanging_notification(gateway_on, monkeypatch):
+    """即便通知协程整体挂起，worker 也在「预算 + 0.5s」内放行终态返回。"""
+    from app.worker import tasks as worker_tasks
+
+    monkeypatch.setattr(settings, "NOTIFY_GATEWAY_TIMEOUT_SECONDS", 0.2)
+
+    async def hanging(*args, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(gateway, "notify_task_terminal", hanging)
+    started = time.monotonic()
+    await worker_tasks.notify_business_gateway(
+        SimpleNamespace(id="t-3", user_id="u-3", project_id=None), "completed"
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.2 + 0.5 + 0.5
+
+
+# --------------------------------------------------------------------------- #
+# redact_url
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("http://u:p@host.internal.local:8080/a/b?x=1#frag", "http://host.internal.local:8080/a/b"),
+        ("https://notify.internal.local/api?token=abc", "https://notify.internal.local/api"),
+        ("http://[::1]:9000/p?q=1", "http://[::1]:9000/p"),
+        ("http://127.0.0.1", "http://127.0.0.1"),
+        ("", INVALID_URL),
+        (None, INVALID_URL),
+        ("not a url", INVALID_URL),
+        ("http://host.internal.local:badport/x", INVALID_URL),
+    ],
+)
+def test_redact_url(raw, expected):
+    assert redact_url(raw) == expected
