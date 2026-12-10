@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -160,3 +163,75 @@ async def test_deleting_creator_keeps_example_without_owner(
     remaining = await db_session.get(ToolExampleInput, example_id)
     assert remaining is not None
     assert remaining.created_by is None
+
+
+def test_migration_recreates_expected_schema_from_revision(tmp_path: Path) -> None:
+    """降级到 _01 会让表消失，再升级必须由迁移（而不是 create_all）建出表。
+
+    基线迁移按当前模型 ``create_all``，新库升级时本表已存在，迁移的建表分支
+    永远不会执行。先降到 ``20261210_01`` 把表删掉，再升回来，才真正验证迁移
+    DDL 的列、外键动作与唯一约束。
+    """
+    db_path = tmp_path / "tool_example_inputs_migration.db"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    def _run_alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
+            cwd=PROJECT_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
+        )
+
+    upgrade = _run_alembic("upgrade", "head")
+    assert upgrade.returncode == 0, upgrade.stderr or upgrade.stdout
+
+    downgrade = _run_alembic("downgrade", "20261210_01")
+    assert downgrade.returncode == 0, downgrade.stderr or downgrade.stdout
+    with sqlite3.connect(db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    assert "tool_example_inputs" not in tables
+
+    upgrade_again = _run_alembic("upgrade", "head")
+    assert upgrade_again.returncode == 0, upgrade_again.stderr or upgrade_again.stdout
+
+    with sqlite3.connect(db_path) as conn:
+        columns = [
+            row[1] for row in conn.execute("PRAGMA table_info('tool_example_inputs')")
+        ]
+        foreign_keys = {
+            row[3]: (row[2], row[6])
+            for row in conn.execute("PRAGMA foreign_key_list('tool_example_inputs')")
+        }
+        unique_columns = {
+            tuple(
+                info[2]
+                for info in conn.execute(f"PRAGMA index_info('{index[1]}')")
+            )
+            for index in conn.execute("PRAGMA index_list('tool_example_inputs')")
+            if index[2]
+        }
+
+    assert columns == [
+        "id",
+        "tool_version_id",
+        "name",
+        "description",
+        "params",
+        "files",
+        "created_by",
+        "created_at",
+        "updated_at",
+    ]
+    assert foreign_keys["tool_version_id"] == ("tool_versions", "CASCADE")
+    assert foreign_keys["created_by"] == ("users", "SET NULL")
+    assert ("tool_version_id", "name") in unique_columns
