@@ -169,6 +169,10 @@
                       <AppstoreOutlined />
                       {{ t('admin.toolPackages') }}
                     </a-menu-item>
+                    <a-menu-item key="examples">
+                      <BookOutlined />
+                      示例输入
+                    </a-menu-item>
                     <a-menu-divider />
                     <a-menu-item key="delete" danger>
                       <DeleteOutlined />
@@ -182,6 +186,20 @@
         </template>
       </a-table>
     </a-card>
+
+    <a-modal
+      v-model:open="exampleModalOpen"
+      title="工具示例输入"
+      :footer="null"
+      width="860px"
+      destroy-on-close
+    >
+      <ToolExampleManager
+        v-if="exampleTool"
+        :tool-id="exampleTool.id"
+        :default-version-id="exampleTool.current_version_id ?? null"
+      />
+    </a-modal>
   </div>
 </template>
 
@@ -195,6 +213,7 @@ import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
 import AppInlineError from '@/components/common/AppInlineError.vue'
 import SkeletonList from '@/components/common/SkeletonList.vue'
+import ToolExampleManager from '@/components/admin/ToolExampleManager.vue'
 import {
   AppstoreOutlined,
   BookOutlined,
@@ -377,10 +396,18 @@ const handleAction = (key: string, tool: Tool) => {
     openToolPackages()
     return
   }
+  if (key === 'examples') {
+    exampleTool.value = tool
+    exampleModalOpen.value = true
+    return
+  }
   if (key === 'delete') {
     handleDelete(tool)
   }
 }
+
+const exampleModalOpen = ref(false)
+const exampleTool = ref<Tool | null>(null)
 
 const handleMenuClick = (info: { key: string | number }, tool: Tool) => {
   handleAction(String(info.key), tool)
