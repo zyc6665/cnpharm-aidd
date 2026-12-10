@@ -33,6 +33,7 @@ from app.models.tool_example_inputs import ToolExampleInput  # noqa: E402
 from app.models.tools import Tool, ToolVersion  # noqa: E402
 from app.models.users import User  # noqa: E402
 from app.services import tool_example_inputs as service  # noqa: E402
+from app.services.run_input_validation import require_existing_file_id  # noqa: E402
 from app.storage.factory import get_storage_backend  # noqa: E402
 
 
@@ -157,7 +158,7 @@ async def test_upload_rejects_unknown_field_and_makes_example_usable(
     )
 
     with pytest.raises(ValidationException):
-        example = await service.upload_example_file(
+        await service.upload_example_file(
             db_session,
             tool,
             version,
@@ -168,7 +169,7 @@ async def test_upload_rejects_unknown_field_and_makes_example_usable(
             content=b"ATOM",
         )
 
-    example = await service.upload_example_file(
+    upload = await service.upload_example_file(
         db_session,
         tool,
         version,
@@ -178,6 +179,7 @@ async def test_upload_rejects_unknown_field_and_makes_example_usable(
         content_type="chemical/x-pdb",
         content=b"ATOM      1  N   ALA A   1\n",
     )
+    example = upload.example
     await db_session.flush()
 
     assert service.example_is_usable(tool, example, version)
@@ -201,7 +203,7 @@ async def test_apply_copies_example_file_to_user(db_session: AsyncSession) -> No
         params={"ph": 7.4},
         created_by=owner.id,
     )
-    example = await service.upload_example_file(
+    upload = await service.upload_example_file(
         db_session,
         tool,
         version,
@@ -211,6 +213,7 @@ async def test_apply_copies_example_file_to_user(db_session: AsyncSession) -> No
         content_type="chemical/x-pdb",
         content=b"ATOM      1  N   ALA A   1\n",
     )
+    example = upload.example
     await db_session.flush()
 
     payload = await service.apply_storage_example(db_session, owner, example)
@@ -235,7 +238,7 @@ async def test_delete_example_removes_files_and_reference_guard(
         params={"ph": 7.4},
         created_by=owner.id,
     )
-    example = await service.upload_example_file(
+    upload = await service.upload_example_file(
         db_session,
         tool,
         version,
@@ -245,6 +248,7 @@ async def test_delete_example_removes_files_and_reference_guard(
         content_type="chemical/x-pdb",
         content=b"ATOM      1  N   ALA A   1\n",
     )
+    example = upload.example
     await db_session.flush()
     file_id = example.files[0]["file_id"]
 
@@ -263,3 +267,100 @@ async def test_delete_example_removes_files_and_reference_guard(
         )
     ).scalar_one_or_none()
     assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_example_original_cannot_be_bound_as_task_input(
+    db_session: AsyncSession,
+) -> None:
+    owner, tool, version = await _create_tool(db_session)
+    example = await service.create_example(
+        db_session,
+        tool,
+        version,
+        name="default",
+        description=None,
+        params={"ph": 7.4},
+        created_by=owner.id,
+    )
+    upload = await service.upload_example_file(
+        db_session,
+        tool,
+        version,
+        example,
+        field="protein_pdb",
+        filename="protein.pdb",
+        content_type="chemical/x-pdb",
+        content=b"ATOM      1  N   ALA A   1\n",
+    )
+    original_id = upload.example.files[0]["file_id"]
+
+    with pytest.raises(ValidationException):
+        await require_existing_file_id(
+            db_session, file_id=original_id, project_id=None
+        )
+
+    applied = await service.apply_storage_example(db_session, owner, upload.example)
+    copied_id = applied.files["protein_pdb"].id
+    await require_existing_file_id(db_session, file_id=copied_id, project_id=None)
+
+
+@pytest.mark.asyncio
+async def test_params_follow_version_config_schema_over_manifest(
+    db_session: AsyncSession,
+) -> None:
+    owner, tool, version = await _create_tool(db_session)
+    # 任务侧以 config.parameters_schema 为准（含严格空 schema）。
+    version.config = {
+        "type": "k8s_job",
+        "tool_package_manifest": MANIFEST,
+        "parameters_schema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    }
+    await db_session.flush()
+
+    with pytest.raises(ValidationException):
+        await service.create_example(
+            db_session,
+            tool,
+            version,
+            name="default",
+            description=None,
+            params={"ph": 7.4},
+            created_by=owner.id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_purge_retired_files_removes_unreferenced_row(
+    db_session: AsyncSession,
+) -> None:
+    owner, tool, version = await _create_tool(db_session)
+    example = await service.create_example(
+        db_session,
+        tool,
+        version,
+        name="default",
+        description=None,
+        params={"ph": 7.4},
+        created_by=owner.id,
+    )
+    upload = await service.upload_example_file(
+        db_session,
+        tool,
+        version,
+        example,
+        field="protein_pdb",
+        filename="protein.pdb",
+        content_type="chemical/x-pdb",
+        content=b"ATOM      1  N   ALA A   1\n",
+    )
+    file_id = upload.created_file_id
+    retired = await service.delete_example(db_session, upload.example)
+    await db_session.commit()
+
+    await service.purge_retired_files(db_session, retired)
+    assert await db_session.get(FileModel, file_id) is None
