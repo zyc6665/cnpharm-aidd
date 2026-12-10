@@ -33,12 +33,12 @@ def _spec_by_slug() -> dict:
 
 def test_seeded_configs_pin_the_rebuilt_digests() -> None:
     mmpbsa_mod = _load_migration_module("20261110_01_gromacs_image_refresh.py")
-    gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
+    refresh_mod = _load_migration_module("20261210_01_refresh_gromacs_and_vina_digests.py")
     specs = _spec_by_slug()
 
     expected = {
         "gmx-mmpbsa": mmpbsa_mod.NEW_DIGESTS["gmx-mmpbsa"][1],
-        "gromacs-md": gromacs_mod.NEW_DIGEST,
+        "gromacs-md": refresh_mod.UPDATES["gromacs-md"]["new_digest"],
     }
     for slug, new_digest in expected.items():
         config = specs[slug].config

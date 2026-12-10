@@ -161,7 +161,8 @@ async def test_outdated_tool_is_updated_not_duplicated(seed_db, monkeypatch):
 @pytest.mark.parametrize(
     ("slug", "expected_version"),
     [
-        ("autodock-vina-docking", "1.1.0"),
+        # 20261210_01：Vina 1.2.0（支持参考配体 3D 药效团过滤）
+        ("autodock-vina-docking", "1.2.0"),
         # 20261127_01：镜像 1.1.0（蛋白-小分子复合物 MD + ProLIF/MDTraj 相互作用分析）
         ("gromacs-md", "1.1.0"),
         ("boltz2-affinity-prediction", "1.0.0"),
