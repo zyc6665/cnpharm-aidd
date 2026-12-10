@@ -28,6 +28,8 @@ from app.schemas.tools import (
     ToolExampleInputCreate,
     ToolExampleInputFileResponse,
     ToolExampleInputResponse,
+    ToolExampleSchemaResponse,
+    ToolExampleSlotResponse,
     ToolUpdate,
 )
 from app.services import tool_example_inputs as example_inputs
@@ -141,6 +143,31 @@ async def _serialize_example(
         usable=await example_inputs.example_is_ready(db, tool, example, version),
         created_at=example.created_at,
     ).model_dump()
+
+
+@router.get("/{tool_id}/versions/{version_id}/examples/schema", response_model=dict)
+async def get_version_example_schema(
+    tool_id: str,
+    version_id: str,
+    current_user: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """按目标版本返回示例输入槽位与参数 schema。"""
+    tool = await load_tool_for_response(db, tool_id)
+    version = await example_inputs.get_tool_version(db, tool, version_id)
+    slots = example_inputs.tool_input_slots(tool, version)
+    return success_response(
+        data=ToolExampleSchemaResponse(
+            slots=[
+                ToolExampleSlotResponse(
+                    name=str(slot["name"]),
+                    required=bool(slot.get("required", True)),
+                )
+                for slot in slots
+            ],
+            parameters_schema=example_inputs.tool_parameter_schema(tool, version),
+        ).model_dump()
+    )
 
 
 @router.get("/{tool_id}/versions/{version_id}/examples", response_model=dict)
