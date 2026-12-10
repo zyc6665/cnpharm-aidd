@@ -47,6 +47,7 @@ from app.models.exclusions import ExclusionItem, ExclusionList
 from app.models.project_data_grants import CompoundProjectRef, ProjectDataGrant
 from app.models.prediction_results import PredictionResult
 from app.models.activities import ActivityRecord, ImportBatch, ImportError
+from app.models.tool_example_inputs import ToolExampleInput
 
 __all__ = [
     "User",
@@ -78,4 +79,5 @@ __all__ = [
     "ProjectDataGrant", "CompoundProjectRef",
     "PredictionResult",
     "ActivityRecord", "ImportBatch", "ImportError",
+    "ToolExampleInput",
 ]
