@@ -31,6 +31,12 @@ from app.services.tool_example_defaults import (
     select_default_tool_example,
     tool_package_parameter_config,
 )
+from app.services.tool_example_inputs import (
+    apply_storage_example,
+    build_storage_example_response,
+    preview_storage_example_file,
+    select_usable_example,
+)
 from app.services.tool_example_paths import (
     EXAMPLE_PREVIEW_MAX_BYTES,
     PROJECT_ROOT as DEFAULT_PROJECT_ROOT,
@@ -132,8 +138,14 @@ def build_example_file_response(field: str, relative_path: str, base_dir: Path) 
     )
 
 
-def build_tool_example_response(tool: Tool) -> Optional[ToolExampleResponse]:
-    """构造工具默认示例响应。"""
+async def build_tool_example_response(
+    db: AsyncSession, tool: Tool
+) -> Optional[ToolExampleResponse]:
+    """构造工具默认示例响应：版本上传示例优先，其次本地 config 兜底。"""
+    stored_example = await select_usable_example(db, tool)
+    if stored_example is not None:
+        return await build_storage_example_response(db, stored_example)
+
     config = tool.current_version.config
     example = get_tool_default_example(tool)
     if not example:
@@ -186,6 +198,10 @@ async def apply_tool_example_to_user(
     tool: Tool,
 ) -> ToolExampleApplyResponse:
     """将工具默认示例应用到当前用户文件空间。"""
+    stored_example = await select_usable_example(db, tool)
+    if stored_example is not None:
+        return await apply_storage_example(db, current_user, stored_example)
+
     config = tool.current_version.config
     example = get_tool_default_example(tool)
     if not example:
@@ -213,8 +229,14 @@ async def apply_tool_example_to_user(
     )
 
 
-def build_tool_example_file_preview(tool: Tool, field: str) -> ToolExampleFilePreviewResponse:
+async def build_tool_example_file_preview(
+    db: AsyncSession, tool: Tool, field: str
+) -> ToolExampleFilePreviewResponse:
     """构造工具示例文件预览响应。"""
+    stored_example = await select_usable_example(db, tool)
+    if stored_example is not None:
+        return await preview_storage_example_file(db, stored_example, field)
+
     config = tool.current_version.config
     example = get_tool_default_example(tool)
     if not example:

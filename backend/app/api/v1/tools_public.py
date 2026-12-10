@@ -318,9 +318,8 @@ async def get_tool_example(
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    example = build_tool_example_response(
-        await load_readable_tool_with_current_version(db, tool_id, current_user)
-    )
+    tool = await load_readable_tool_with_current_version(db, tool_id, current_user)
+    example = await build_tool_example_response(db, tool)
     return success_response(data=example.model_dump() if example else None)
 
 
@@ -371,10 +370,8 @@ async def preview_tool_example_file(
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    payload = build_tool_example_file_preview(
-        await load_readable_tool_with_current_version(db, tool_id, current_user),
-        field,
-    )
+    tool = await load_readable_tool_with_current_version(db, tool_id, current_user)
+    payload = await build_tool_example_file_preview(db, tool, field)
     return success_response(data=payload.model_dump())
 
 

@@ -19,6 +19,7 @@ from app.models.activities import ImportBatch
 from app.models.artifacts import ArtifactVersionFile
 from app.models.files import File, FileAccessLog
 from app.models.tasks import TaskInput, TaskOutput
+from app.models.tool_example_inputs import ToolExampleInput
 from app.models.traceability import TaskInputSnapshot
 
 logger = logging.getLogger(__name__)
@@ -52,10 +53,11 @@ async def collect_file_reference_sources(
 ) -> Dict[str, List[str]]:
     """返回每个 ``file_id`` 仍被哪些表引用。
 
-    覆盖五张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
-    ``TaskOutput.file_ids``、``TaskInputSnapshot.file_id`` 与
-    ``ImportBatch.file_id``。其中 ``TaskInput`` / ``TaskOutput`` 是 JSON 数组、
-    ``TaskInputSnapshot`` 是裸 ``String(36)``，数据库拦不住删除。JSON 列先用
+    覆盖六张表：``ArtifactVersionFile``、``TaskInput.file_ids``、
+    ``TaskOutput.file_ids``、``TaskInputSnapshot.file_id``、
+    ``ImportBatch.file_id`` 与 ``ToolExampleInput.files``。其中 ``TaskInput`` /
+    ``TaskOutput`` 是 JSON 数组、``TaskInputSnapshot`` 是裸 ``String(36)``，
+    数据库拦不住删除。JSON 列先用
     ``CAST(json AS TEXT) LIKE`` 预筛，再在 Python 里按数组成员精确判定，避免
     ``file-1`` 误命中 ``file-10`` 之类的子串；快照列与导入批次列则直接按列
     等值查询。
@@ -114,6 +116,33 @@ async def collect_file_reference_sources(
         key = str(file_id)
         if key in sources and "ImportBatch" not in sources[key]:
             sources[key].append("ImportBatch")
+
+    # 工具示例引用存在 ``tool_example_inputs.files`` JSON 里，没有文件外键。
+    # 漏掉它会让通用删除/过期清理回收掉仍在用的示例原件。
+    example_predicates = [
+        cast(ToolExampleInput.files, Text).like(f'%"{file_id}"%')
+        for file_id in file_ids
+    ]
+    example_rows = await db.execute(
+        select(ToolExampleInput.files).where(or_(*example_predicates))
+    )
+    example_file_ids: set[str] = set()
+    for (value,) in example_rows.all():
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(value, list):
+            continue
+        example_file_ids.update(
+            str(item.get("file_id"))
+            for item in value
+            if isinstance(item, dict) and item.get("file_id")
+        )
+    for file_id in file_ids:
+        if file_id in example_file_ids and "ToolExampleInput" not in sources[file_id]:
+            sources[file_id].append("ToolExampleInput")
 
     return sources
 

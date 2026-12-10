@@ -366,6 +366,33 @@ class ToolExampleFilePreviewResponse(BaseModel):
     previewable: bool = False
 
 
+class ToolExampleInputCreate(BaseModel):
+    """创建工具版本示例（参数）；文件随后按槽位上传。"""
+    name: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolExampleInputFileResponse(BaseModel):
+    """示例文件引用。"""
+    field: str
+    file_id: str
+    filename: str
+    size_bytes: Optional[int] = None
+    content_type: Optional[str] = None
+
+
+class ToolExampleInputResponse(BaseModel):
+    """管理端示例响应。"""
+    id: str
+    name: str
+    description: Optional[str] = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+    files: List[ToolExampleInputFileResponse] = Field(default_factory=list)
+    usable: bool = False
+    created_at: datetime
+
+
 class ToolResponse(TimestampMixin):
     """工具响应"""
     id: str
