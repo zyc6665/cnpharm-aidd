@@ -319,16 +319,15 @@ async def upload_example_file(
         locked.files = remaining
         await db.flush()
     except Exception:
-        await discard_uncommitted_file(
-            stored.id, stored.storage_backend or "local", stored.storage_path
+        await _compensate_absent_file(
+            db, stored.id, stored.storage_backend or "local", stored.storage_path
         )
         raise
     try:
         await db.commit()
     except Exception:
-        await db.rollback()
-        await discard_uncommitted_file(
-            stored.id, stored.storage_backend or "local", stored.storage_path
+        await _compensate_absent_file(
+            db, stored.id, stored.storage_backend or "local", stored.storage_path
         )
         raise
     return ExampleUploadResult(
@@ -338,6 +337,26 @@ async def upload_example_file(
         created_storage_path=stored.storage_path,
         retired_file_ids=retired,
     )
+
+
+async def _compensate_absent_file(
+    db: AsyncSession, file_id: str, storage_backend: str, storage_path: str
+) -> None:
+    """提交结果不明时先确认数据库里没有该行，再删对象。
+
+    PostgreSQL 可能在客户端收到确认前完成 COMMIT；此时行已存在，不能删 blob。
+    无法确认（连接已坏）时保守保留对象，交给后续清理。
+    """
+    try:
+        await db.rollback()
+        record = await db.get(FileModel, file_id)
+    except Exception:  # noqa: BLE001 - 无法确认，保守保留
+        logger.warning(
+            "tool example commit state unknown, keeping blob: %s", file_id, exc_info=True
+        )
+        return
+    if record is None:
+        await discard_uncommitted_file(file_id, storage_backend, storage_path)
 
 
 async def discard_uncommitted_file(
@@ -375,8 +394,10 @@ async def delete_example(db: AsyncSession, example: ToolExampleInput) -> list[st
 
 async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[str]:
     """工具删除前退役其所有版本的示例文件，返回待回收 file_id。"""
-    # 与硬删用户路径保持同一锁序：先版本、后示例。不要再锁 Tool 行，
-    # 否则会与 users.py 的「先删版本、后删工具」形成反向取锁。
+    # 版本提升（version_manager）按 Tool → ToolVersion 取锁；删除工具必须
+    # 先锁 Tool，否则提交级联删除 Tool 时会与提升形成等待环。
+    # 与硬删用户（Version → Tool）的反向顺序属 users.py 红区遗留，另行处理。
+    await db.execute(select(Tool.id).where(Tool.id == tool_id).with_for_update())
     version_ids = list(
         (
             await db.execute(
@@ -612,17 +633,15 @@ async def apply_storage_example(
                 sha256=stored.sha256,
             )
     except Exception:
-        # 事务边界在这里：失败只补偿对象存储，数据库由 rollback 处理。
-        await db.rollback()
+        # 事务边界在这里：逐个确认数据库无行后再补偿对象存储。
         for _file_id, backend, path in created:
-            await discard_uncommitted_file(_file_id, backend, path)
+            await _compensate_absent_file(db, _file_id, backend, path)
         raise
     try:
         await db.commit()
     except Exception:
-        await db.rollback()
         for _file_id, backend, path in created:
-            await discard_uncommitted_file(_file_id, backend, path)
+            await _compensate_absent_file(db, _file_id, backend, path)
         raise
     return ToolExampleApplyResponse(
         params=example.params if isinstance(example.params, dict) else {},
