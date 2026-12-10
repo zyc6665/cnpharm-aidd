@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import select
@@ -364,9 +366,44 @@ async def discard_uncommitted_file(
 ) -> None:
     """上传事务失败后的补偿：删掉已写 blob（DB 行随回滚消失）。"""
     try:
-        await get_storage_backend(storage_backend).delete(storage_path)
+        if storage_backend == "local":
+            await asyncio.to_thread(Path(storage_path).unlink, missing_ok=True)
+        else:
+            await get_storage_backend(storage_backend).delete(storage_path)
     except Exception:  # noqa: BLE001 - 补偿失败只记日志
         logger.warning("tool example upload compensation failed", exc_info=True)
+
+
+def _local_path(record: FileModel) -> Path | None:
+    """本地后端直接按文件系统路径读写。
+
+    ``store_file_bytes`` 在 local 分支保存的是 ``STORAGE_PATH/...`` 的相对
+    路径（默认 ``./storage/uploads``）；若再交给本地存储后端当对象键，会被
+    二次拼接成 ``storage/uploads/st/storage/uploads/...``。这里直接使用记录
+    里的路径，MinIO 仍走存储后端。
+    """
+    if (record.storage_backend or "local") != "local":
+        return None
+    return Path(record.storage_path)
+
+
+async def _download_record(record: FileModel) -> bytes:
+    local_path = _local_path(record)
+    if local_path is not None:
+        return await asyncio.to_thread(local_path.read_bytes)
+    return await get_storage_backend(record.storage_backend or "local").download(
+        record.storage_path
+    )
+
+
+async def _delete_record_blob(record: FileModel) -> None:
+    local_path = _local_path(record)
+    if local_path is not None:
+        await asyncio.to_thread(local_path.unlink, missing_ok=True)
+        return
+    await get_storage_backend(record.storage_backend or "local").delete(
+        record.storage_path
+    )
 
 
 async def _retire_stored_file(db: AsyncSession, file_id: str) -> None:
@@ -445,9 +482,7 @@ async def purge_retired_files(db: AsyncSession, file_ids: Iterable[str]) -> None
                 if sources.get(file_id):
                     continue
                 try:
-                    await get_storage_backend(record.storage_backend or "local").delete(
-                        record.storage_path
-                    )
+                    await _delete_record_blob(record)
                 except Exception:  # noqa: BLE001 - 回收失败留给生命周期任务
                     logger.warning(
                         "tool example file purge failed: %s", file_id, exc_info=True
@@ -513,6 +548,9 @@ async def _load_file_records(
 
 async def _storage_exists(record: FileModel) -> bool:
     try:
+        local_path = _local_path(record)
+        if local_path is not None:
+            return await asyncio.to_thread(local_path.is_file)
         return await get_storage_backend(record.storage_backend or "local").exists(
             record.storage_path
         )
@@ -605,9 +643,7 @@ async def apply_storage_example(
                     raise NotFoundException(f"示例文件不存在: {item['filename']}")
                 continue
             try:
-                content = await get_storage_backend(
-                    record.storage_backend or "local"
-                ).download(record.storage_path)
+                content = await _download_record(record)
             except Exception as exc:
                 if not is_missing_object_error(exc):
                     raise
@@ -666,9 +702,7 @@ async def preview_storage_example_file(
     truncated = False
     if previewable:
         try:
-            raw = await get_storage_backend(record.storage_backend or "local").download(
-                record.storage_path
-            )
+            raw = await _download_record(record)
         except Exception as exc:
             if not is_missing_object_error(exc):
                 raise

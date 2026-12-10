@@ -365,3 +365,45 @@ async def test_purge_retired_files_removes_unreferenced_row(
     await service.purge_retired_files(db_session, retired)
     db_session.expire_all()
     assert await db_session.get(FileModel, file_id) is None
+
+
+@pytest.mark.asyncio
+async def test_relative_local_storage_path_roundtrip(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认 `./storage/uploads` 相对路径不能被本地后端二次拼接。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(storage_path_module, "STORAGE_PATH", Path("storage/uploads"))
+    monkeypatch.setattr(settings, "STORAGE_PATH", "storage/uploads")
+
+    owner, tool, version = await _create_tool(db_session)
+    example = await service.create_example(
+        db_session,
+        tool,
+        version,
+        name="default",
+        description=None,
+        params={"ph": 7.4},
+        created_by=owner.id,
+    )
+    upload = await service.upload_example_file(
+        db_session,
+        tool,
+        version,
+        example,
+        field="protein_pdb",
+        filename="protein.pdb",
+        content_type="chemical/x-pdb",
+        content=b"ATOM      1  N   ALA A   1\n",
+    )
+    example = upload.example
+
+    response = await service.build_storage_example_response(db_session, example)
+    assert response.input_files[0].exists is True
+
+    applied = await service.apply_storage_example(db_session, owner, tool, example)
+    copied = await db_session.get(FileModel, applied.files["protein_pdb"].id)
+    assert copied is not None
+    assert Path(copied.storage_path).is_file()
