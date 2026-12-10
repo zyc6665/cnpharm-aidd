@@ -226,3 +226,19 @@ async def test_admin_example_writes_require_admin_and_valid_slot(
         headers=auth,
     )
     assert bad_slot.status_code == 422, bad_slot.text
+
+
+@pytest.mark.asyncio
+async def test_example_schema_is_resolved_for_target_version(
+    api_client: httpx.AsyncClient,
+    tool: Tool,
+) -> None:
+    auth = {"Authorization": "Bearer admin-token"}
+    response = await api_client.get(
+        f"/api/v1/tools/{tool.id}/versions/{tool.current_version_id}/examples/schema",
+        headers=auth,
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["slots"] == [{"name": "protein_pdb", "required": True}]
+    assert data["parameters_schema"]["properties"]["ph"]["type"] == "number"

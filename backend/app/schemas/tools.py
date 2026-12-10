@@ -366,6 +366,18 @@ class ToolExampleFilePreviewResponse(BaseModel):
     previewable: bool = False
 
 
+class ToolExampleSlotResponse(BaseModel):
+    """示例可用的输入槽位（按目标工具版本解析）。"""
+    name: str
+    required: bool = True
+
+
+class ToolExampleSchemaResponse(BaseModel):
+    """示例管理所需的版本级 schema。"""
+    slots: List[ToolExampleSlotResponse] = Field(default_factory=list)
+    parameters_schema: Optional[Dict[str, Any]] = None
+
+
 class ToolExampleInputCreate(BaseModel):
     """创建工具版本示例（参数）；文件随后按槽位上传。"""
     name: str = Field(..., min_length=1, max_length=120)

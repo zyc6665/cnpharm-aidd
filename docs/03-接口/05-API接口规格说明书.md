@@ -736,6 +736,7 @@
 | POST | `/api/v1/tools/{toolId}/example/apply` | 将示例文件复制为调用者私有文件，返回 `params` 与按槽位的 `files` |
 | GET | `/api/v1/tools/{toolId}/example/files/{field}/preview` | 文本预览（截断，需工具读权限） |
 | GET | `/api/v1/tools/{toolId}/versions/{versionId}/examples` | 管理员：示例列表（含 `usable`） |
+| GET | `/api/v1/tools/{toolId}/versions/{versionId}/examples/schema` | 管理员：该版本的输入槽位与 `parameters_schema`（示例表单用） |
 | POST | `/api/v1/tools/{toolId}/versions/{versionId}/examples` | 管理员：创建示例（`name`、`description`、`params`） |
 | POST | `/api/v1/tools/{toolId}/versions/{versionId}/examples/{exampleId}/files?field=<槽位>` | 管理员：按输入槽位上传示例文件（multipart） |
 | DELETE | `/api/v1/tools/{toolId}/versions/{versionId}/examples/{exampleId}` | 管理员：删除示例并回收其文件 |
