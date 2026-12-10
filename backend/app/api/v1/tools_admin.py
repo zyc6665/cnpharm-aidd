@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -176,7 +177,11 @@ async def create_version_example(
         params=payload.params,
         created_by=str(current_user.id),
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictException("该工具版本下已存在同名示例") from exc
     await db.refresh(example)
     return success_response(
         data=_serialize_example(tool, example, version), message="示例已创建"
@@ -200,7 +205,7 @@ async def upload_version_example_file(
     version = await example_inputs.get_tool_version(db, tool, version_id)
     example = await example_inputs.get_example(db, version, example_id)
     content = await file.read(example_inputs.MAX_EXAMPLE_FILE_BYTES + 1)
-    updated = await example_inputs.upload_example_file(
+    result = await example_inputs.upload_example_file(
         db,
         tool,
         version,
@@ -210,8 +215,19 @@ async def upload_version_example_file(
         content_type=file.content_type,
         content=content,
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        await example_inputs.discard_uncommitted_file(
+            result.created_file_id,
+            result.created_storage_backend,
+            result.created_storage_path,
+        )
+        raise
+    updated = result.example
     await db.refresh(updated)
+    await example_inputs.purge_retired_files(db, result.retired_file_ids)
     return success_response(
         data=_serialize_example(tool, updated, version), message="示例文件已上传"
     )
@@ -230,8 +246,9 @@ async def delete_version_example(
     tool = await load_tool_for_response(db, tool_id)
     version = await example_inputs.get_tool_version(db, tool, version_id)
     example = await example_inputs.get_example(db, version, example_id)
-    await example_inputs.delete_example(db, example)
+    retired = await example_inputs.delete_example(db, example)
     await db.commit()
+    await example_inputs.purge_retired_files(db, retired)
     return success_response(message="示例已删除")
 
 
@@ -247,9 +264,10 @@ async def delete_tool(
     if not tool:
         raise NotFoundException("工具不存在")
     tool_slug = tool.slug
-    await example_inputs.purge_example_files_for_tool(db, tool_id)
+    retired = await example_inputs.purge_example_files_for_tool(db, tool_id)
     await db.delete(tool)
     await db.commit()
+    await example_inputs.purge_retired_files(db, retired)
     get_audit_logger().log_admin_operation(
         admin_id=str(current_user.id),
         action=AuditAction.DELETE,

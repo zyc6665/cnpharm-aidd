@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.exceptions import NotFoundException, ValidationException
 from app.common.time import utcnow
 from app.files.file_records import is_file_usable
+from app.files.source_guards import is_tool_example_source
 from app.models.artifacts import Artifact, ArtifactVersion
 from app.models.files import File as FileModel
 
@@ -102,6 +103,11 @@ async def require_existing_file_id(
         raise ValidationException(
             "标准 Artifact 上传文件不存在",
             detail={"missing_file_id": file_id},
+        )
+    if is_tool_example_source(file_record):
+        raise ValidationException(
+            "工具示例原件不能直接作为任务输入，请先使用示例或上传副本",
+            detail={"tool_example_file_ids": [file_id]},
         )
     if not is_file_usable(file_record):
         raise ValidationException(

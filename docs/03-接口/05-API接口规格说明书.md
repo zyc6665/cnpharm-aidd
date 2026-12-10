@@ -726,6 +726,30 @@
 
 ---
 
+## 10.2 工具示例输入
+
+工具详情页「使用示例」读取**当前工具版本**上传的示例（`tool_example_inputs`），无可用示例时回退到版本 config 的 `examples` / `example_params` / schema 默认。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/tools/{toolId}/example` | 默认示例（params + input_files 元数据）；匿名可读已发布公开工具 |
+| POST | `/api/v1/tools/{toolId}/example/apply` | 将示例文件复制为调用者私有文件，返回 `params` 与按槽位的 `files` |
+| GET | `/api/v1/tools/{toolId}/example/files/{field}/preview` | 文本预览（截断，需工具读权限） |
+| GET | `/api/v1/tools/{toolId}/versions/{versionId}/examples` | 管理员：示例列表（含 `usable`） |
+| POST | `/api/v1/tools/{toolId}/versions/{versionId}/examples` | 管理员：创建示例（`name`、`description`、`params`） |
+| POST | `/api/v1/tools/{toolId}/versions/{versionId}/examples/{exampleId}/files?field=<槽位>` | 管理员：按输入槽位上传示例文件（multipart） |
+| DELETE | `/api/v1/tools/{toolId}/versions/{versionId}/examples/{exampleId}` | 管理员：删除示例并回收其文件 |
+
+规则：
+
+1. **权限**：示例原件 `is_public=false`、无 owner，只能经工具读权限访问；通用 `/files/{id}/download` 与任务输入绑定均拒绝原件，`apply` 复制出的副本才可提交任务。
+2. **校验**：`params` 与该工具版本的任务侧 `parameters_schema` 同一套校验（含严格空 schema）；文件槽位必须属于该版本契约输入，单文件 ≤ 20 MB。
+3. **可用性**：`usable=true` 需 `params` 合法、必填文件槽位均有存活文件引用；两阶段上传未完成时 `usable=false`，详情/预览/apply 不会选中该示例。
+4. **错误**：同版本重名返回 `409`；`params`/槽位/文件不合法返回 `422`；跨工具或跨版本的版本/示例 id 返回 `404`。
+5. **回收**：删除示例、替换槽位、删除工具会将示例文件软删（`deleted_at`），无其他引用时由生命周期清理回收 blob。
+
+---
+
 ## 11. 管理与运维接口
 
 | 方法 | 路径 | 说明 |
