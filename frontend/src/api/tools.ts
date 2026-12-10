@@ -10,7 +10,8 @@ import type {
   KubernetesToolVersionSmokeInput,
   KubernetesToolVersionSmokeResult,
   ToolExampleInput,
-  ToolExampleInputCreatePayload
+  ToolExampleInputCreatePayload,
+  ToolExampleSchema
 } from '@/types/tool-packages'
 
 export interface ToolListParams extends PaginationParams {
@@ -319,6 +320,13 @@ export const adminDeleteToolCategory = (id: string): Promise<ApiResponse<null>> 
 }
 
 const TOOL_EXAMPLE_UPLOAD_TIMEOUT_MS = 5 * 60_000
+
+export const getToolVersionExampleSchema = (toolId: string, versionId: string) =>
+  get<ToolExampleSchema>(
+    `/tools/${toolId}/versions/${versionId}/examples/schema`,
+    undefined,
+    { silent: true }
+  )
 
 export const listToolVersionExamples = (toolId: string, versionId: string) =>
   get<ToolExampleInput[]>(

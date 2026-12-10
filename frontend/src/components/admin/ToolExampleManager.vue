@@ -24,7 +24,7 @@
         placeholder="选择工具版本"
         @change="handleVersionChange"
       />
-      <a-button :loading="loading" :disabled="!versionId" @click="loadExamples()">
+      <a-button :loading="loading" :disabled="!versionId" @click="loadVersionData()">
         刷新
       </a-button>
       <a-button
@@ -44,7 +44,7 @@
       :description="loadError"
     >
       <template #action>
-        <a-button size="small" :disabled="!versionId" @click="loadExamples()">
+        <a-button size="small" :disabled="!versionId" @click="loadVersionData()">
           重试
         </a-button>
       </template>
@@ -163,17 +163,16 @@
   import {
     createToolVersionExample,
     deleteToolVersionExample,
+    getToolVersionExampleSchema,
     getToolVersions,
     listToolVersionExamples,
     uploadToolVersionExampleFile
   } from '@/api/tools'
   import {
     extractToolExampleErrorMessage,
-    getToolExampleSlotsFromVersion,
-    parseToolExampleParams,
-    type ToolExampleSlot
+    parseToolExampleParams
   } from '@/domain/tool-packages/example-inputs'
-  import type { ToolExampleInput } from '@/types/tool-packages'
+  import type { ToolExampleInput, ToolExampleSlot } from '@/types/tool-packages'
   import type { ToolVersion } from '@/types/models'
 
   const props = defineProps<{
@@ -200,11 +199,7 @@
   const versionOptions = computed(() =>
     versions.value.map(item => ({ value: item.id, label: item.version }))
   )
-  const slots = computed<ToolExampleSlot[]>(() =>
-    getToolExampleSlotsFromVersion(
-      versions.value.find(item => item.id === versionId.value) ?? null
-    )
-  )
+  const slots = ref<ToolExampleSlot[]>([])
   const createVersionLabel = computed(
     () =>
       versions.value.find(item => item.id === createVersionId.value)?.version ?? '-'
@@ -235,7 +230,7 @@
         versions.value.find(item => item.is_active) ??
         versions.value[0]
       versionId.value = preferred?.id
-      await loadExamples()
+      await loadVersionData()
     } catch (error) {
       if (axiosStatus(error) === 403) forbidden.value = true
       loadError.value = extractToolExampleErrorMessage(error, '工具版本加载失败')
@@ -244,21 +239,26 @@
     }
   }
 
-  async function loadExamples() {
+  async function loadVersionData() {
     const targetVersion = versionId.value
     const seq = ++loadSeq
     examples.value = []
+    slots.value = []
     loadError.value = ''
     if (!props.toolId || !targetVersion) return
     loading.value = true
     try {
-      const res = await listToolVersionExamples(props.toolId, targetVersion)
+      const [schemaRes, listRes] = await Promise.all([
+        getToolVersionExampleSchema(props.toolId, targetVersion),
+        listToolVersionExamples(props.toolId, targetVersion)
+      ])
       if (seq !== loadSeq || targetVersion !== versionId.value) return
-      examples.value = res.data ?? []
+      slots.value = schemaRes.data?.slots ?? []
+      examples.value = listRes.data ?? []
     } catch (error) {
       if (seq !== loadSeq || targetVersion !== versionId.value) return
       if (axiosStatus(error) === 403) forbidden.value = true
-      loadError.value = extractToolExampleErrorMessage(error, '示例列表加载失败')
+      loadError.value = extractToolExampleErrorMessage(error, '示例数据加载失败')
     } finally {
       if (seq === loadSeq) loading.value = false
     }
@@ -267,7 +267,7 @@
   function handleVersionChange(value: unknown) {
     if (creating.value) return
     versionId.value = String(value)
-    void loadExamples()
+    void loadVersionData()
   }
 
   function openCreate() {
@@ -304,7 +304,7 @@
       message.success('示例已创建')
       createOpen.value = false
       if (createVersionId.value === versionId.value) {
-        await loadExamples()
+        await loadVersionData()
       }
     } catch (error) {
       if (axiosStatus(error) === 403) forbidden.value = true
@@ -352,7 +352,7 @@
       await deleteToolVersionExample(props.toolId, targetVersion, record.id)
       message.success('示例已删除')
       if (targetVersion === versionId.value) {
-        await loadExamples()
+        await loadVersionData()
       }
     } catch (error) {
       if (axiosStatus(error) === 403) forbidden.value = true
