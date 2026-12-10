@@ -334,7 +334,6 @@ async def apply_tool_example(
         current_user,
         await load_readable_tool_with_current_version(db, tool_id, current_user),
     )
-    await db.commit()
     return success_response(data=payload.model_dump(), message="示例已应用")
 
 

@@ -135,3 +135,22 @@ class StorageBackend(ABC):
             StorageFile: 文件信息，不存在返回None
         """
         pass
+
+
+def is_missing_object_error(exc: BaseException) -> bool:
+    """存储对象不存在（local 的 FileNotFoundError / MinIO 的 NoSuchKey 等）。"""
+    if isinstance(exc, FileNotFoundError):
+        return True
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code.lower() in {
+        "nosuchkey",
+        "nosuchobject",
+        "notfound",
+        "404",
+    }:
+        return True
+    message = str(exc).lower()
+    return any(
+        marker in message
+        for marker in ("nosuchkey", "no such key", "not found", "no such file")
+    )

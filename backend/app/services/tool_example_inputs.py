@@ -38,6 +38,7 @@ from app.schemas.tools import (
     ToolExampleFileResponse,
     ToolExampleResponse,
 )
+from app.storage.base import is_missing_object_error
 from app.services.run_preparation import (
     parameters_schema_for_version,
     validate_parameters_schema,
@@ -48,6 +49,7 @@ from app.services.tool_example_paths import (
     TEXT_PREVIEW_EXTENSIONS,
 )
 from app.storage.factory import get_storage_backend
+from app.tools.schema_validator import SchemaValidationError, ToolSchemaValidator
 
 
 logger = logging.getLogger(__name__)
@@ -146,7 +148,20 @@ def normalize_example_params(
         raise ValidationException("示例参数必须是对象")
     target = version or tool.current_version
     working = dict(params)
-    validate_parameters_schema(target, working)
+    if parameters_schema_for_version(target) is not None:
+        validate_parameters_schema(target, working)
+        return working
+    # 旧版只有 input_schema 时任务侧不校验，但示例保持更严格的原有行为。
+    legacy = tool_parameter_schema(tool, target)
+    if legacy and legacy.get("properties"):
+        try:
+            ToolSchemaValidator.validate_input_params(
+                working, legacy, raise_exception=True
+            )
+        except SchemaValidationError as exc:
+            raise ValidationException(
+                f"示例参数不符合工具参数 schema: {exc.message}"
+            ) from exc
     return working
 
 
@@ -360,9 +375,8 @@ async def delete_example(db: AsyncSession, example: ToolExampleInput) -> list[st
 
 async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[str]:
     """工具删除前退役其所有版本的示例文件，返回待回收 file_id。"""
-    # 统一锁序 Tool → ToolVersion → ToolExampleInput，避免与硬删用户的级联
-    # 删除形成 PG 锁等待环。
-    await db.execute(select(Tool.id).where(Tool.id == tool_id).with_for_update())
+    # 与硬删用户路径保持同一锁序：先版本、后示例。不要再锁 Tool 行，
+    # 否则会与 users.py 的「先删版本、后删工具」形成反向取锁。
     version_ids = list(
         (
             await db.execute(
@@ -395,37 +409,41 @@ async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[s
 
 
 async def purge_retired_files(db: AsyncSession, file_ids: Iterable[str]) -> None:
-    """提交后回收：锁内复查引用，无引用时删 blob + File 行（含统计行）。
+    """提交后回收：savepoint 内锁行复查引用，无引用时删 blob + File 行。
 
-    回收是主操作之后的尽力而为动作：任何失败只记日志，不影响接口响应。
+    回收是主操作之后的尽力而为动作：单个文件失败只回滚该 savepoint 并记日志，
+    不整体 rollback（避免调用方 ORM 对象过期），也不影响接口响应。
     """
+    for file_id in dict.fromkeys(file_ids):
+        try:
+            async with db.begin_nested():
+                record = await db.get(FileModel, file_id, with_for_update=True)
+                if record is None or record.deleted_at is None:
+                    continue
+                sources = await collect_file_reference_sources(db, [file_id])
+                if sources.get(file_id):
+                    continue
+                try:
+                    await get_storage_backend(record.storage_backend or "local").delete(
+                        record.storage_path
+                    )
+                except Exception:  # noqa: BLE001 - 回收失败留给生命周期任务
+                    logger.warning(
+                        "tool example file purge failed: %s", file_id, exc_info=True
+                    )
+                    continue
+                statistics = await db.get(FileStatistics, file_id)
+                if statistics is not None:
+                    await db.delete(statistics)
+                    await db.flush()
+                db.expire(record, ["statistics"])
+                await db.delete(record)
+        except Exception:  # noqa: BLE001 - 单文件失败不影响其余回收
+            logger.warning("tool example purge skipped: %s", file_id, exc_info=True)
     try:
-        for file_id in dict.fromkeys(file_ids):
-            record = await db.get(FileModel, file_id, with_for_update=True)
-            if record is None or record.deleted_at is None:
-                continue
-            sources = await collect_file_reference_sources(db, [file_id])
-            if sources.get(file_id):
-                continue
-            try:
-                await get_storage_backend(record.storage_backend or "local").delete(
-                    record.storage_path
-                )
-            except Exception:  # noqa: BLE001 - 回收失败留给生命周期任务
-                logger.warning(
-                    "tool example file purge failed: %s", file_id, exc_info=True
-                )
-                continue
-            statistics = await db.get(FileStatistics, file_id)
-            if statistics is not None:
-                await db.delete(statistics)
-                await db.flush()
-            db.expire(record, ["statistics"])
-            await db.delete(record)
         await db.commit()
     except Exception:  # noqa: BLE001 - 回收失败不回传 500
-        await db.rollback()
-        logger.warning("tool example purge aborted", exc_info=True)
+        logger.warning("tool example purge commit failed", exc_info=True)
 
 
 def _required_slots(tool: Tool, version: ToolVersion | None = None) -> set[str]:
@@ -482,18 +500,25 @@ async def _storage_exists(record: FileModel) -> bool:
 
 
 async def example_is_ready(
-    db: AsyncSession, tool: Tool, example: ToolExampleInput
+    db: AsyncSession,
+    tool: Tool,
+    example: ToolExampleInput,
+    version: ToolVersion | None = None,
 ) -> bool:
     """管理端与公开端共用的可用性：JSON 合法 + 必填文件在存储中真实存在。"""
-    if not example_is_usable(tool, example, tool.current_version):
+    target = version or tool.current_version
+    if not example_is_usable(tool, example, target):
         return False
-    return await _example_files_available(db, tool, example)
+    return await _example_files_available(db, tool, example, target)
 
 
 async def _example_files_available(
-    db: AsyncSession, tool: Tool, example: ToolExampleInput
+    db: AsyncSession,
+    tool: Tool,
+    example: ToolExampleInput,
+    version: ToolVersion | None = None,
 ) -> bool:
-    required = _required_slots(tool, tool.current_version)
+    required = _required_slots(tool, version or tool.current_version)
     files = [item for item in example_files(example) if item["field"] in required]
     records = await _load_file_records(db, files)
     if len(records) != len(files):
@@ -562,7 +587,9 @@ async def apply_storage_example(
                 content = await get_storage_backend(
                     record.storage_backend or "local"
                 ).download(record.storage_path)
-            except FileNotFoundError as exc:
+            except Exception as exc:
+                if not is_missing_object_error(exc):
+                    raise
                 if item["field"] in required:
                     raise NotFoundException("示例文件已更新，请刷新后重试") from exc
                 continue
@@ -623,7 +650,9 @@ async def preview_storage_example_file(
             raw = await get_storage_backend(record.storage_backend or "local").download(
                 record.storage_path
             )
-        except FileNotFoundError as exc:
+        except Exception as exc:
+            if not is_missing_object_error(exc):
+                raise
             raise NotFoundException("示例文件已更新，请刷新后重试") from exc
         truncated = len(raw) > EXAMPLE_PREVIEW_MAX_BYTES
         content = raw[:EXAMPLE_PREVIEW_MAX_BYTES].decode("utf-8", errors="replace")

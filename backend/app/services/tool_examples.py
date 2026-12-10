@@ -223,6 +223,7 @@ async def apply_tool_example_to_user(
             source_path,
         )
 
+    await db.commit()
     return ToolExampleApplyResponse(
         params=example.get("params") or {},
         files=registered_files,

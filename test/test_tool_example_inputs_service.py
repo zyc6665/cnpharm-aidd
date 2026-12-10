@@ -363,4 +363,5 @@ async def test_purge_retired_files_removes_unreferenced_row(
     await db_session.commit()
 
     await service.purge_retired_files(db_session, retired)
+    db_session.expire_all()
     assert await db_session.get(FileModel, file_id) is None

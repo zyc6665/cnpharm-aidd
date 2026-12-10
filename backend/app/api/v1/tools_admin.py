@@ -138,7 +138,7 @@ async def _serialize_example(
             )
             for item in example_inputs.example_files(example)
         ],
-        usable=await example_inputs.example_is_ready(db, tool, example),
+        usable=await example_inputs.example_is_ready(db, tool, example, version),
         created_at=example.created_at,
     ).model_dump()
 
@@ -215,16 +215,7 @@ async def upload_version_example_file(
         content_type=file.content_type,
         content=content,
     )
-    try:
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        await example_inputs.discard_uncommitted_file(
-            result.created_file_id,
-            result.created_storage_backend,
-            result.created_storage_path,
-        )
-        raise
+    # upload_example_file 已在其事务边界内提交并负责失败补偿。
     updated = result.example
     await db.refresh(updated)
     await example_inputs.purge_retired_files(db, result.retired_file_ids)
