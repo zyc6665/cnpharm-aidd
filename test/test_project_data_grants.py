@@ -38,6 +38,8 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from alembic_helpers import single_head  # noqa: E402
+
 from app.auth.dependencies import get_current_user  # noqa: E402
 from app.common.exceptions import NotFoundException  # noqa: E402
 from app.common.time import utcnow  # noqa: E402
@@ -1466,7 +1468,7 @@ def test_project_data_grant_migration_upgrade_downgrade(tmp_path: Path) -> None:
         }
     assert "project_data_grant" in tables
     assert "compound_project_ref" in tables
-    assert version == ("20261210_01",)
+    assert version == (single_head(),)
     assert "ix_project_data_grant_source_created" in indexes
     assert "ix_project_data_grant_target_created" in indexes
     assert "ix_project_data_grant_target_resource" in indexes
@@ -1495,7 +1497,7 @@ def test_project_data_grant_migration_upgrade_downgrade(tmp_path: Path) -> None:
         version_final = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version_final == ("20261210_01",)
+    assert version_final == (single_head(),)
 
 
 def test_project_data_grant_migration_offline_sql(tmp_path: Path) -> None:

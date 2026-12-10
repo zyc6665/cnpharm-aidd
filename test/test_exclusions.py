@@ -35,6 +35,8 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from alembic_helpers import single_head  # noqa: E402
+
 from app.auth.dependencies import get_current_user  # noqa: E402
 from app.common.exceptions import NotFoundException  # noqa: E402
 from app.database.base import Base  # noqa: E402
@@ -1442,7 +1444,7 @@ def test_exclusion_migration_upgrade_downgrade(tmp_path: Path) -> None:
         }
 
     assert {"exclusion_list", "exclusion_item"}.issubset(tables)
-    assert version is not None and version[0] == "20261210_01"
+    assert version is not None and version[0] == single_head()
     assert {
         "ix_exclusion_list_project_created",
         "ix_exclusion_item_list_created",
@@ -1476,7 +1478,7 @@ def test_exclusion_migration_upgrade_downgrade(tmp_path: Path) -> None:
         version_again = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version_again is not None and version_again[0] == "20261210_01"
+    assert version_again is not None and version_again[0] == single_head()
 
 
 def test_exclusion_migration_offline_sql(tmp_path: Path) -> None:

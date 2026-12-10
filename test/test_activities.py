@@ -8,7 +8,7 @@
 3. **可见性**：同项目里别人 ``PRIVATE`` 引用遮住的分子，其活性记录不出现；
 4. **删除**：活性记录软删除；删项目清三张表；删靶点 / 数据集只置空外键；
 5. **方言与迁移**：达梦 8 异步会话适配器往返；Alembic 升级 / 回滚 / 离线
-   ``--sql``，单头 ``20261210_01``。
+   ``--sql``，单头与迁移链一致。
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
+
+from alembic_helpers import single_head  # noqa: E402
 
 import app.models  # noqa: E402,F401  确保所有模型注册进 Base.metadata
 from app.auth.dependencies import get_current_user  # noqa: E402
@@ -1384,7 +1386,7 @@ def test_alembic_activity_tables_upgrade_downgrade_and_sql(tmp_path: Path) -> No
         }
 
     assert {"activity_record", "import_batch", "import_error"}.issubset(tables)
-    assert version == ("20261210_01",)
+    assert version == (single_head(),)
     assert {
         "ix_activity_record_project_created",
         "ix_activity_record_candidate_metric",
@@ -1418,7 +1420,7 @@ def test_alembic_activity_tables_upgrade_downgrade_and_sql(tmp_path: Path) -> No
         version_final = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version_final == ("20261210_01",)
+    assert version_final == (single_head(),)
 
     offline = _run_alembic("upgrade", "20261207_04:20261207_05", "--sql", env=env)
     assert offline.returncode == 0, offline.stderr or offline.stdout
