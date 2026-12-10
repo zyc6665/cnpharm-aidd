@@ -457,6 +457,7 @@ def _load_head_models() -> dict[str, dict]:
     # 20261210_01：将 gromacs-md（multi-step PBC + 3D movie rot+trans）与 autodock-vina-docking（1.2.0 药效团过滤）
     # 的默认镜像摘要升级到内网 registry 最新稳定版，防止启动期 seeding 将数据库回退到旧摘要。
     refresh_mod = _load_migration_module("20261210_01_refresh_gromacs_and_vina_digests.py")
+    assert set(refresh_mod.UPDATES) <= set(models), "20261210_01 UPDATES contains unknown tool slug"
     for slug, spec in refresh_mod.UPDATES.items():
         model = models[slug]
         updated_cfg_text, changed = refresh_mod._replace_digest_in_config(
@@ -466,10 +467,10 @@ def _load_head_models() -> dict[str, dict]:
         )
         if changed:
             model["config"] = json.loads(updated_cfg_text)
-        if spec.get("new_version"):
-            model["version"] = spec["new_version"]
-        if spec.get("new_changelog") is not None:
-            model["changelog"] = spec["new_changelog"]
+            if spec.get("new_version"):
+                model["version"] = spec["new_version"]
+            if spec.get("new_changelog") is not None:
+                model["changelog"] = spec["new_changelog"]
 
     return models
 

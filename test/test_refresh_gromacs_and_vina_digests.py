@@ -117,3 +117,30 @@ def test_refresh_digests_migration_round_trip() -> None:
                 assert row[1] == info["old_changelog"]
             assert str(info["old_digest"]) in row[2]
             assert str(info["new_digest"]) not in row[2]
+
+
+def test_seeding_skips_version_update_when_digest_already_customized() -> None:
+    mod = _load_migration()
+    custom_digest = "sha256:" + "f" * 64
+    model = {
+        "version": "1.1.0",
+        "changelog": "custom changelog",
+        "config": {
+            "image": f"10.202.2.228:30500/aidd/compute-vina@{custom_digest}",
+        },
+    }
+    spec = mod.UPDATES["autodock-vina-docking"]
+    updated_cfg_text, changed = mod._replace_digest_in_config(
+        json.dumps(model["config"], ensure_ascii=False),
+        str(spec["old_digest"]),
+        str(spec["new_digest"]),
+    )
+    assert changed is False
+    if changed:
+        model["config"] = json.loads(updated_cfg_text)
+        if spec.get("new_version"):
+            model["version"] = spec["new_version"]
+        if spec.get("new_changelog") is not None:
+            model["changelog"] = spec["new_changelog"]
+    assert model["version"] == "1.1.0"
+    assert model["changelog"] == "custom changelog"

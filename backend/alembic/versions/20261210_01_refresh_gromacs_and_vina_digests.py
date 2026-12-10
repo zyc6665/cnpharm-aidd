@@ -37,8 +37,13 @@ UPDATES: dict[str, dict[str, str | None]] = {
         "new_version": "1.1.0",
         "old_digest": "sha256:24ebbfdd094a08f00f02bfca1147f3430ebf6e0a146b82e62b7943095794ae68",
         "new_digest": "sha256:1da55480a19a8ceec127b3456156d10cd0032b92ea454f49a63a27d5c32c73d5",
-        "old_changelog": None,
-        "new_changelog": None,
+        "old_changelog": (
+            "镜像 1.1.0：内置 AmberTools/acpype 与 ProLIF/MDAnalysis/MDTraj，"
+            "支持蛋白-小分子复合物 MD 与轨迹相互作用分析（contacts.csv / interactions.json）"
+        ),
+        "new_changelog": (
+            "1.1.0 镜像重建：多步 PBC（whole→nojump→center）+ 3D 轨迹 rot+trans 叠合及 MDTraj n_atoms 修复"
+        ),
     },
     "autodock-vina-docking": {
         "old_version": "1.1.0",
