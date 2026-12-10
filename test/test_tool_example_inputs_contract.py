@@ -1,0 +1,162 @@
+"""Contract tests for ``tool_example_inputs`` (#312).
+
+覆盖 A 批表结构真正要保证的四件事：同版本内名称唯一、跨版本可同名、删除工具版本
+级联清理示例、删除上传者只清空归属不丢示例。SQLite 默认不启外键，fixture 里显式
+``PRAGMA foreign_keys=ON``，否则级联与 SET NULL 都不会生效。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_ROOT = PROJECT_ROOT / "backend"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.database.base import Base  # noqa: E402
+from app.models.tool_example_inputs import ToolExampleInput  # noqa: E402
+from app.models.tools import Tool, ToolVersion  # noqa: E402
+from app.models.users import User  # noqa: E402
+
+
+@pytest_asyncio.fixture
+async def db_session() -> AsyncSession:
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    session_factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        yield session
+    await engine.dispose()
+
+
+async def _create_tool_version(
+    db_session: AsyncSession,
+    *,
+    slug: str = "example-tool",
+    version: str = "1.0.0",
+    username: str = "owner",
+) -> tuple[User, Tool, ToolVersion]:
+    owner = User(
+        email=f"{username}@example.com",
+        password_hash="hashed-password",
+        username=username,
+    )
+    db_session.add(owner)
+    await db_session.flush()
+    tool = Tool(owner_id=owner.id, name=slug, slug=slug)
+    db_session.add(tool)
+    await db_session.flush()
+    tool_version = ToolVersion(tool_id=tool.id, version=version, config={})
+    db_session.add(tool_version)
+    await db_session.flush()
+    return owner, tool, tool_version
+
+
+def _example(tool_version: ToolVersion, name: str, *, created_by: str | None = None) -> ToolExampleInput:
+    return ToolExampleInput(
+        tool_version_id=tool_version.id,
+        name=name,
+        description=f"{name} example",
+        params={"threshold": 0.8},
+        files=[
+            {
+                "field": "protein_pdb",
+                "file_id": "file-1",
+                "filename": "protein.pdb",
+                "size_bytes": 1024,
+                "sha256": "0" * 64,
+                "content_type": "chemical/x-pdb",
+            }
+        ],
+        created_by=created_by,
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_name_in_same_version_is_rejected(db_session: AsyncSession) -> None:
+    owner, _tool, tool_version = await _create_tool_version(db_session)
+    db_session.add(_example(tool_version, "default", created_by=owner.id))
+    await db_session.flush()
+
+    db_session.add(_example(tool_version, "default", created_by=owner.id))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_same_name_allowed_across_versions(db_session: AsyncSession) -> None:
+    owner, tool, first_version = await _create_tool_version(db_session)
+    second_version = ToolVersion(tool_id=tool.id, version="2.0.0", config={})
+    db_session.add(second_version)
+    await db_session.flush()
+
+    db_session.add(_example(first_version, "default", created_by=owner.id))
+    db_session.add(_example(second_version, "default", created_by=owner.id))
+    await db_session.flush()
+
+    names = (
+        await db_session.execute(
+            select(ToolExampleInput.name).where(ToolExampleInput.name == "default")
+        )
+    ).scalars().all()
+    assert names == ["default", "default"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_version_cascades_examples(db_session: AsyncSession) -> None:
+    owner, _tool, tool_version = await _create_tool_version(db_session)
+    example = _example(tool_version, "default", created_by=owner.id)
+    db_session.add(example)
+    await db_session.flush()
+    example_id = example.id
+
+    await db_session.execute(
+        delete(ToolVersion).where(ToolVersion.id == tool_version.id)
+    )
+    await db_session.flush()
+    db_session.expire_all()
+
+    remaining = await db_session.get(ToolExampleInput, example_id)
+    assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_deleting_creator_keeps_example_without_owner(
+    db_session: AsyncSession,
+) -> None:
+    _owner, _tool, tool_version = await _create_tool_version(db_session)
+    creator = User(
+        email="creator@example.com",
+        password_hash="hashed-password",
+        username="creator",
+    )
+    db_session.add(creator)
+    await db_session.flush()
+    example = _example(tool_version, "default", created_by=creator.id)
+    db_session.add(example)
+    await db_session.flush()
+    example_id = example.id
+
+    await db_session.execute(delete(User).where(User.id == creator.id))
+    await db_session.flush()
+    db_session.expire_all()
+
+    remaining = await db_session.get(ToolExampleInput, example_id)
+    assert remaining is not None
+    assert remaining.created_by is None

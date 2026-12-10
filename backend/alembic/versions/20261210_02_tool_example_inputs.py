@@ -12,9 +12,8 @@ metadata table; file bytes stay in ``files`` and the API piece lands separately.
 幂等判断
 --------
 基线迁移 ``20260624_01`` 用 ``Base.metadata.create_all()`` 从**当前模型**建表，因此
-新库在跑到本迁移前就已经有 ``tool_example_inputs``。``_existing_tables()`` /
-``_index_names()`` 保证表/索引已存在时跳过，与 ``20261028_03`` 等迁移同一口径。
-downgrade 逆序 drop 索引再 drop 表。
+新库在跑到本迁移前就已经有 ``tool_example_inputs``。在线执行时先探测表是否存在，
+存在则跳过；离线 ``--sql``（DM8 交付要求）拿不到可 inspect 的连接，直接生成 DDL。
 """
 
 from __future__ import annotations
@@ -30,17 +29,17 @@ depends_on = None
 
 
 TABLE_NAME = "tool_example_inputs"
-TOOL_INDEX = "ix_tool_example_inputs_tool_id"
+
+
+def _is_offline() -> bool:
+    """``--sql`` 模式下 ``op.get_bind()`` 是 MockConnection，不能 inspect。"""
+    return bool(op.get_context().as_sql)
 
 
 def _existing_tables() -> set[str]:
-    return set(sa.inspect(op.get_bind()).get_table_names())
-
-
-def _index_names(table_name: str) -> set[str]:
-    if table_name not in _existing_tables():
+    if _is_offline():
         return set()
-    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(table_name)}
+    return set(sa.inspect(op.get_bind()).get_table_names())
 
 
 def _create_table() -> None:
@@ -49,30 +48,21 @@ def _create_table() -> None:
     op.create_table(
         TABLE_NAME,
         sa.Column("id", sa.String(length=36), nullable=False),
-        sa.Column("tool_id", sa.String(length=36), nullable=False),
         sa.Column("tool_version_id", sa.String(length=36), nullable=False),
         sa.Column("name", sa.String(length=120), nullable=False),
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("params", sa.JSON(), nullable=False),
         sa.Column("files", sa.JSON(), nullable=False),
         sa.Column("created_by", sa.String(length=36), nullable=True),
-        sa.Column(
-            "created_at",
-            sa.DateTime(),
-            nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP"),
-        ),
-        sa.Column(
-            "updated_at",
-            sa.DateTime(),
-            nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP"),
-        ),
-        sa.ForeignKeyConstraint(["tool_id"], ["tools.id"], ondelete="CASCADE"),
+        # 与 TimestampMixin 保持一致：不写 server_default，时间戳由 ORM 写入。
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.Column("updated_at", sa.DateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["tool_version_id"], ["tool_versions.id"], ondelete="CASCADE"
         ),
-        sa.ForeignKeyConstraint(["created_by"], ["users.id"]),
+        sa.ForeignKeyConstraint(
+            ["created_by"], ["users.id"], ondelete="SET NULL"
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
             "tool_version_id",
@@ -84,13 +74,9 @@ def _create_table() -> None:
 
 def upgrade() -> None:
     _create_table()
-    if TOOL_INDEX not in _index_names(TABLE_NAME):
-        op.create_index(TOOL_INDEX, TABLE_NAME, ["tool_id"], unique=False)
 
 
 def downgrade() -> None:
-    if TABLE_NAME not in _existing_tables():
+    if not _is_offline() and TABLE_NAME not in _existing_tables():
         return
-    if TOOL_INDEX in _index_names(TABLE_NAME):
-        op.drop_index(TOOL_INDEX, table_name=TABLE_NAME)
     op.drop_table(TABLE_NAME)
