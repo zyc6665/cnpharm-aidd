@@ -13,8 +13,9 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 # Node 22 基线的下界：jsdom@29.1.1 要求 ^22.13.0，低于 22.13 会装不上。
 NODE_BASELINE = (22, 13, 0)
 
-# 三个前端 job 必须显式用 Node 22 构建，按 job id 核对，避免靠全文计数。
-FRONTEND_NODE_JOBS = ("frontend-build", "frontend-test", "frontend-e2e")
+# 所有使用 Node 的 CI job 必须显式用 Node 22，按 job id 核对，避免靠全文计数。
+# dependency-audit 也要跑 npm audit，不能依赖 runner 默认 Node 版本。
+NODE_JOBS = ("frontend-build", "frontend-test", "frontend-e2e", "dependency-audit")
 
 
 def _node_version_tuple(value: str) -> tuple[int, int, int]:
@@ -24,21 +25,39 @@ def _node_version_tuple(value: str) -> tuple[int, int, int]:
 
 
 def _node_spec_covers_baseline(spec: str) -> bool:
-    """判断一条 node 版本约束（`22` / `22.13` / `22.x` / `>=22.13 <23`）是否覆盖 22.13+。"""
+    """判断 node 版本约束是否允许基线 22.13.0（Node 22.x）。
+
+    npm 的 `^` / `~` 不是 PEP 440，`packaging.SpecifierSet` 解析不了，
+    这里显式求有效下界/上界后判断基线是否落在区间内：
+    - `^22.13` → >=22.13.0 <23.0.0；`~22.13` → >=22.13.0 <22.14.0
+    - `>=22.13 <23` 取显式上界
+    - `>=23` / `^23` / `~23` 不含 22.x，必须判否（#394 评审 P2：
+      原实现只看下界，会把它们误判为通过）
+    """
     spec = str(spec).strip()
     if not spec:
         return False
 
     if spec.startswith((">=", "^", "~")):
-        lower = re.match(r"(?:>=|\^|~)\s*v?(\d+(?:\.\d+)*)", spec)
-        if lower is None:
+        lower_match = re.match(r"(?:>=|\^|~)\s*v?(\d+(?:\.\d+)*)", spec)
+        if lower_match is None:
             return False
-        if _node_version_tuple(lower.group(1)) < NODE_BASELINE:
-            return False
-        upper = re.search(r"<\s*v?(\d+(?:\.\d+)*)", spec)
-        if upper is not None and _node_version_tuple(upper.group(1)) > (23, 0, 0):
-            return False
-        return True
+        lower = _node_version_tuple(lower_match.group(1))
+
+        upper_match = re.search(r"<\s*v?(\d+(?:\.\d+)*)", spec)
+        if upper_match is not None:
+            upper: tuple[int, int, int] | None = _node_version_tuple(
+                upper_match.group(1)
+            )
+        elif spec.startswith("^"):
+            upper = (lower[0] + 1, 0, 0)
+        elif spec.startswith("~"):
+            upper = (lower[0], lower[1] + 1, 0)
+        else:
+            upper = None
+
+        # 基线 22.13.0 必须落在 [lower, upper) 内，否则约束不含 22.x 基线。
+        return lower <= NODE_BASELINE and (upper is None or upper > NODE_BASELINE)
 
     match = re.fullmatch(r"(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?", spec)
     if match is None:
@@ -120,8 +139,8 @@ def test_frontend_builder_uses_node_22() -> None:
     # 锁文件根包 engines 必须与 package.json 完全同步（jsdom@29.1.1 要求 Node ^22.13.0）
     assert lock_engine == package_engine
 
-    # 三个前端 job（构建 / 单元测试 / E2E）按 job id 逐一声明 Node 22。
-    for job_id in FRONTEND_NODE_JOBS:
+    # 所有用 Node 的 job（构建 / 单元测试 / E2E / 依赖审计）按 job id 逐一声明 Node 22。
+    for job_id in NODE_JOBS:
         assert job_id in workflow["jobs"], f"CI 缺少前端 job {job_id}"
         versions = _setup_node_versions(workflow["jobs"][job_id])
         assert versions, f"CI job {job_id} 缺少 actions/setup-node 声明"
@@ -129,6 +148,15 @@ def test_frontend_builder_uses_node_22() -> None:
             assert _node_spec_covers_baseline(version), (
                 f"CI job {job_id} 的 node-version={version!r} 未覆盖 >=22.13 <23"
             )
+
+
+def test_node_spec_baseline_rejects_newer_major_ranges() -> None:
+    """约束必须真的允许 22.13.0：`>=23` / `^23` 不能因为只看下界被判通过。"""
+    for spec in (">=23", "^23", "~23", ">=23 <24", "^24.1", "24", "~22", "22.12"):
+        assert not _node_spec_covers_baseline(spec), f"{spec!r} 不应通过基线校验"
+
+    for spec in (">=22.13 <23", ">=22", "^22", "^22.13", "~22.13", "22", "22.13", "22.x"):
+        assert _node_spec_covers_baseline(spec), f"{spec!r} 应通过基线校验"
 
 
 def test_frontend_nginx_disables_http2() -> None:
