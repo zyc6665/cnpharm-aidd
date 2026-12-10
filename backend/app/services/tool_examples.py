@@ -200,7 +200,7 @@ async def apply_tool_example_to_user(
     """将工具默认示例应用到当前用户文件空间。"""
     stored_example = await select_usable_example(db, tool)
     if stored_example is not None:
-        return await apply_storage_example(db, current_user, stored_example)
+        return await apply_storage_example(db, current_user, tool, stored_example)
 
     config = tool.current_version.config
     example = get_tool_default_example(tool)
@@ -223,6 +223,7 @@ async def apply_tool_example_to_user(
             source_path,
         )
 
+    await db.commit()
     return ToolExampleApplyResponse(
         params=example.get("params") or {},
         files=registered_files,
