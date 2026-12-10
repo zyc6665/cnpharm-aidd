@@ -33,6 +33,10 @@ def _node_spec_covers_baseline(spec: str) -> bool:
     - `>=22.13 <23` 取显式上界
     - `>=23` / `^23` / `~23` 不含 22.x，必须判否（#394 评审 P2：
       原实现只看下界，会把它们误判为通过）
+
+    只支持 `>=` / `^` / `~` / 精确版本 / `X.x` 写法；`||`（或）、
+    `X.Y - X.Z`（连字符区间）与 `<=` 暂不支持，遇到会判否——CI 与
+    engines 当前都不使用这些形式（#396 评审 P3）。
     """
     spec = str(spec).strip()
     if not spec:
@@ -148,6 +152,24 @@ def test_frontend_builder_uses_node_22() -> None:
             assert _node_spec_covers_baseline(version), (
                 f"CI job {job_id} 的 node-version={version!r} 未覆盖 >=22.13 <23"
             )
+
+
+def test_dependency_audit_npm_command_keeps_high_threshold() -> None:
+    """npm audit 必须只审生产依赖且按 high 级别，防止阈值被悄悄放宽（#396 评审 P3）。"""
+    workflow = yaml.safe_load(
+        (ROOT_DIR / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["dependency-audit"]["steps"]
+    audit_runs = [
+        str(step.get("run", ""))
+        for step in steps
+        if "npm audit" in str(step.get("run", ""))
+    ]
+    assert len(audit_runs) == 1, "dependency-audit 应恰好有一条 npm audit 命令"
+
+    command = audit_runs[0]
+    assert "--omit=dev" in command, "npm audit 必须只审生产依赖"
+    assert "--audit-level=high" in command, "npm audit 的阻断级别不得低于 high"
 
 
 def test_node_spec_baseline_rejects_newer_major_ranges() -> None:

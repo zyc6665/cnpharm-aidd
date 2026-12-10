@@ -2,7 +2,8 @@
 
 # E2E 脚本 scripts/e2e_model_task.py 直接 import requests；
 # 移除 Docker SDK（docker==7.0.0）后不再有该传递依赖，这里显式声明。
-# 2.32.3 受 CVE-2024-47081 / CVE-2026-25645 影响，下限 2.33.0（#303）。
+# 当前钉 2.34.2；安全下限 2.33.0（2.32.3 受 CVE-2024-47081 / CVE-2026-25645
+# 影响，#303）。如需调整版本，先重新评估 CVE 区间，不要直接降到 2.33.0。
 requests==2.34.2
 
 # Development, testing, and local monitoring
