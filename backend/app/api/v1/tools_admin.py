@@ -1,6 +1,6 @@
 """管理员工具管理路由。"""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -18,13 +18,18 @@ from app.common.exceptions import ConflictException, NotFoundException, Validati
 from app.common.responses import success_response
 from app.logging.audit import AuditAction, ResourceType, get_audit_logger
 from app.database.session import get_db
+from app.models.tool_example_inputs import ToolExampleInput
 from app.models.tools import Tag, Tool, ToolStatus
 from app.models.users import User
 from app.schemas.tools import (
     TagCreate,
     TagResponse,
+    ToolExampleInputCreate,
+    ToolExampleInputFileResponse,
+    ToolExampleInputResponse,
     ToolUpdate,
 )
+from app.services import tool_example_inputs as example_inputs
 
 router = APIRouter()
 
@@ -114,6 +119,122 @@ async def update_tool(
     )
 
 
+def _serialize_example(
+    tool: Tool, example: ToolExampleInput, version
+) -> dict:
+    return ToolExampleInputResponse(
+        id=example.id,
+        name=example.name,
+        description=example.description,
+        params=example.params if isinstance(example.params, dict) else {},
+        files=[
+            ToolExampleInputFileResponse(
+                field=item["field"],
+                file_id=item["file_id"],
+                filename=item["filename"],
+                size_bytes=item.get("size_bytes"),
+                content_type=item.get("content_type"),
+            )
+            for item in example_inputs.example_files(example)
+        ],
+        usable=example_inputs.example_is_usable(tool, example, version),
+        created_at=example.created_at,
+    ).model_dump()
+
+
+@router.get("/{tool_id}/versions/{version_id}/examples", response_model=dict)
+async def list_version_examples(
+    tool_id: str,
+    version_id: str,
+    current_user: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tool = await load_tool_for_response(db, tool_id)
+    version = await example_inputs.get_tool_version(db, tool, version_id)
+    examples = await example_inputs.list_examples(db, version)
+    return success_response(
+        data=[_serialize_example(tool, example, version) for example in examples]
+    )
+
+
+@router.post("/{tool_id}/versions/{version_id}/examples", response_model=dict)
+async def create_version_example(
+    tool_id: str,
+    version_id: str,
+    payload: ToolExampleInputCreate,
+    current_user: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tool = await load_tool_for_response(db, tool_id)
+    version = await example_inputs.get_tool_version(db, tool, version_id)
+    example = await example_inputs.create_example(
+        db,
+        tool,
+        version,
+        name=payload.name,
+        description=payload.description,
+        params=payload.params,
+        created_by=str(current_user.id),
+    )
+    await db.commit()
+    await db.refresh(example)
+    return success_response(
+        data=_serialize_example(tool, example, version), message="示例已创建"
+    )
+
+
+@router.post(
+    "/{tool_id}/versions/{version_id}/examples/{example_id}/files",
+    response_model=dict,
+)
+async def upload_version_example_file(
+    tool_id: str,
+    version_id: str,
+    example_id: str,
+    field: str = Query(..., description="示例文件对应的输入槽位"),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tool = await load_tool_for_response(db, tool_id)
+    version = await example_inputs.get_tool_version(db, tool, version_id)
+    example = await example_inputs.get_example(db, version, example_id)
+    content = await file.read(example_inputs.MAX_EXAMPLE_FILE_BYTES + 1)
+    updated = await example_inputs.upload_example_file(
+        db,
+        tool,
+        version,
+        example,
+        field=field,
+        filename=file.filename or field,
+        content_type=file.content_type,
+        content=content,
+    )
+    await db.commit()
+    await db.refresh(updated)
+    return success_response(
+        data=_serialize_example(tool, updated, version), message="示例文件已上传"
+    )
+
+
+@router.delete(
+    "/{tool_id}/versions/{version_id}/examples/{example_id}", response_model=dict
+)
+async def delete_version_example(
+    tool_id: str,
+    version_id: str,
+    example_id: str,
+    current_user: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tool = await load_tool_for_response(db, tool_id)
+    version = await example_inputs.get_tool_version(db, tool, version_id)
+    example = await example_inputs.get_example(db, version, example_id)
+    await example_inputs.delete_example(db, example)
+    await db.commit()
+    return success_response(message="示例已删除")
+
+
 @router.delete("/{tool_id}", response_model=dict)
 async def delete_tool(
     tool_id: str,
@@ -126,6 +247,7 @@ async def delete_tool(
     if not tool:
         raise NotFoundException("工具不存在")
     tool_slug = tool.slug
+    await example_inputs.purge_example_files_for_tool(db, tool_id)
     await db.delete(tool)
     await db.commit()
     get_audit_logger().log_admin_operation(
