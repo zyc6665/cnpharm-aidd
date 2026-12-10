@@ -27,6 +27,7 @@ from app.files.lifecycle_manager import collect_file_reference_sources
 from app.files.writer import store_file_bytes
 from app.models.files import File as FileModel
 from app.models.files import FileSourceType
+from app.models.statistics import FileStatistics
 from app.models.tool_example_inputs import ToolExampleInput
 from app.models.tools import Tool, ToolVersion
 from app.models.users import User
@@ -288,17 +289,33 @@ async def upload_example_file(
         "content_type": stored.content_type,
     }
 
-    remaining: list[dict[str, Any]] = []
-    retired: list[str] = []
-    for item in example_files(locked):
-        if item["field"] == field:
-            await _retire_stored_file(db, item["file_id"])
-            retired.append(item["file_id"])
-            continue
-        remaining.append(item)
-    remaining.append(reference)
-    locked.files = remaining
-    await db.flush()
+    # blob 写入后、事务提交前任何失败都要补偿：补偿只动对象存储，
+    # 数据库行由调用方回滚，避免 PendingRollbackError 掩盖原异常。
+    try:
+        remaining: list[dict[str, Any]] = []
+        retired: list[str] = []
+        for item in example_files(locked):
+            if item["field"] == field:
+                await _retire_stored_file(db, item["file_id"])
+                retired.append(item["file_id"])
+                continue
+            remaining.append(item)
+        remaining.append(reference)
+        locked.files = remaining
+        await db.flush()
+    except Exception:
+        await discard_uncommitted_file(
+            stored.id, stored.storage_backend or "local", stored.storage_path
+        )
+        raise
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        await discard_uncommitted_file(
+            stored.id, stored.storage_backend or "local", stored.storage_path
+        )
+        raise
     return ExampleUploadResult(
         example=locked,
         created_file_id=stored.id,
@@ -319,9 +336,12 @@ async def discard_uncommitted_file(
 
 
 async def _retire_stored_file(db: AsyncSession, file_id: str) -> None:
-    """软删示例文件：blob 交给提交后的回收/生命周期清理。"""
-    record = await db.get(FileModel, file_id)
+    """软删示例文件；仍被任务/产物引用的原件保留可用，避免引用失效。"""
+    record = await db.get(FileModel, file_id, with_for_update=True)
     if record is None or record.deleted_at is not None:
+        return
+    sources = await collect_file_reference_sources(db, [file_id])
+    if any(label != "ToolExampleInput" for label in sources.get(file_id, [])):
         return
     record.deleted_at = utcnow()
     record.is_public = False
@@ -340,9 +360,17 @@ async def delete_example(db: AsyncSession, example: ToolExampleInput) -> list[st
 
 async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[str]:
     """工具删除前退役其所有版本的示例文件，返回待回收 file_id。"""
+    # 统一锁序 Tool → ToolVersion → ToolExampleInput，避免与硬删用户的级联
+    # 删除形成 PG 锁等待环。
+    await db.execute(select(Tool.id).where(Tool.id == tool_id).with_for_update())
     version_ids = list(
         (
-            await db.execute(select(ToolVersion.id).where(ToolVersion.tool_id == tool_id))
+            await db.execute(
+                select(ToolVersion.id)
+                .where(ToolVersion.tool_id == tool_id)
+                .order_by(ToolVersion.id)
+                .with_for_update()
+            )
         ).scalars()
     )
     if not version_ids:
@@ -352,6 +380,7 @@ async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[s
             await db.execute(
                 select(ToolExampleInput)
                 .where(ToolExampleInput.tool_version_id.in_(version_ids))
+                .order_by(ToolExampleInput.created_at.asc(), ToolExampleInput.id.asc())
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
@@ -366,23 +395,37 @@ async def purge_example_files_for_tool(db: AsyncSession, tool_id: str) -> list[s
 
 
 async def purge_retired_files(db: AsyncSession, file_ids: Iterable[str]) -> None:
-    """提交后回收：无任何引用时删 blob + File 行。"""
-    for file_id in dict.fromkeys(file_ids):
-        record = await db.get(FileModel, file_id)
-        if record is None or record.deleted_at is None:
-            continue
-        sources = await collect_file_reference_sources(db, [file_id])
-        if sources.get(file_id):
-            continue
-        try:
-            await get_storage_backend(record.storage_backend or "local").delete(
-                record.storage_path
-            )
-        except Exception:  # noqa: BLE001 - 回收失败留给生命周期任务
-            logger.warning("tool example file purge failed: %s", file_id, exc_info=True)
-            continue
-        await db.delete(record)
-    await db.commit()
+    """提交后回收：锁内复查引用，无引用时删 blob + File 行（含统计行）。
+
+    回收是主操作之后的尽力而为动作：任何失败只记日志，不影响接口响应。
+    """
+    try:
+        for file_id in dict.fromkeys(file_ids):
+            record = await db.get(FileModel, file_id, with_for_update=True)
+            if record is None or record.deleted_at is None:
+                continue
+            sources = await collect_file_reference_sources(db, [file_id])
+            if sources.get(file_id):
+                continue
+            try:
+                await get_storage_backend(record.storage_backend or "local").delete(
+                    record.storage_path
+                )
+            except Exception:  # noqa: BLE001 - 回收失败留给生命周期任务
+                logger.warning(
+                    "tool example file purge failed: %s", file_id, exc_info=True
+                )
+                continue
+            statistics = await db.get(FileStatistics, file_id)
+            if statistics is not None:
+                await db.delete(statistics)
+                await db.flush()
+            db.expire(record, ["statistics"])
+            await db.delete(record)
+        await db.commit()
+    except Exception:  # noqa: BLE001 - 回收失败不回传 500
+        await db.rollback()
+        logger.warning("tool example purge aborted", exc_info=True)
 
 
 def _required_slots(tool: Tool, version: ToolVersion | None = None) -> set[str]:
@@ -438,10 +481,20 @@ async def _storage_exists(record: FileModel) -> bool:
         return False
 
 
-async def _example_files_available(
-    db: AsyncSession, example: ToolExampleInput
+async def example_is_ready(
+    db: AsyncSession, tool: Tool, example: ToolExampleInput
 ) -> bool:
-    files = example_files(example)
+    """管理端与公开端共用的可用性：JSON 合法 + 必填文件在存储中真实存在。"""
+    if not example_is_usable(tool, example, tool.current_version):
+        return False
+    return await _example_files_available(db, tool, example)
+
+
+async def _example_files_available(
+    db: AsyncSession, tool: Tool, example: ToolExampleInput
+) -> bool:
+    required = _required_slots(tool, tool.current_version)
+    files = [item for item in example_files(example) if item["field"] in required]
     records = await _load_file_records(db, files)
     if len(records) != len(files):
         return False
@@ -457,7 +510,7 @@ async def select_usable_example(
     for example in examples:
         if not example_is_usable(tool, example, tool.current_version):
             continue
-        if await _example_files_available(db, example):
+        if await _example_files_available(db, tool, example):
             return example
     return None
 
@@ -491,8 +544,9 @@ async def build_storage_example_response(
 
 
 async def apply_storage_example(
-    db: AsyncSession, current_user: User, example: ToolExampleInput
+    db: AsyncSession, current_user: User, tool: Tool, example: ToolExampleInput
 ) -> ToolExampleApplyResponse:
+    required = _required_slots(tool, tool.current_version)
     files = example_files(example)
     records = await _load_file_records(db, files)
     registered: dict[str, FileUploadResponse] = {}
@@ -501,10 +555,17 @@ async def apply_storage_example(
         for item in files:
             record = records.get(item["file_id"])
             if record is None:
-                raise NotFoundException(f"示例文件不存在: {item['filename']}")
-            content = await get_storage_backend(
-                record.storage_backend or "local"
-            ).download(record.storage_path)
+                if item["field"] in required:
+                    raise NotFoundException(f"示例文件不存在: {item['filename']}")
+                continue
+            try:
+                content = await get_storage_backend(
+                    record.storage_backend or "local"
+                ).download(record.storage_path)
+            except FileNotFoundError as exc:
+                if item["field"] in required:
+                    raise NotFoundException("示例文件已更新，请刷新后重试") from exc
+                continue
             stored = await store_file_bytes(
                 db,
                 content=content,
@@ -524,13 +585,17 @@ async def apply_storage_example(
                 sha256=stored.sha256,
             )
     except Exception:
-        # 多文件复制中途失败：删掉本次已写的副本，避免留下无引用的 blob。
-        for file_id, backend, path in created:
-            await discard_uncommitted_file(file_id, backend, path)
-            record = await db.get(FileModel, file_id)
-            if record is not None:
-                await db.delete(record)
-        await db.flush()
+        # 事务边界在这里：失败只补偿对象存储，数据库由 rollback 处理。
+        await db.rollback()
+        for _file_id, backend, path in created:
+            await discard_uncommitted_file(_file_id, backend, path)
+        raise
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        for _file_id, backend, path in created:
+            await discard_uncommitted_file(_file_id, backend, path)
         raise
     return ToolExampleApplyResponse(
         params=example.params if isinstance(example.params, dict) else {},
@@ -554,9 +619,12 @@ async def preview_storage_example_file(
     content: Optional[str] = None
     truncated = False
     if previewable:
-        raw = await get_storage_backend(record.storage_backend or "local").download(
-            record.storage_path
-        )
+        try:
+            raw = await get_storage_backend(record.storage_backend or "local").download(
+                record.storage_path
+            )
+        except FileNotFoundError as exc:
+            raise NotFoundException("示例文件已更新，请刷新后重试") from exc
         truncated = len(raw) > EXAMPLE_PREVIEW_MAX_BYTES
         content = raw[:EXAMPLE_PREVIEW_MAX_BYTES].decode("utf-8", errors="replace")
     return ToolExampleFilePreviewResponse(

@@ -216,7 +216,7 @@ async def test_apply_copies_example_file_to_user(db_session: AsyncSession) -> No
     example = upload.example
     await db_session.flush()
 
-    payload = await service.apply_storage_example(db_session, owner, example)
+    payload = await service.apply_storage_example(db_session, owner, tool, example)
     copied = await db_session.get(FileModel, payload.files["protein_pdb"].id)
     assert copied is not None
     assert copied.owner_id == owner.id
@@ -300,7 +300,7 @@ async def test_example_original_cannot_be_bound_as_task_input(
             db_session, file_id=original_id, project_id=None
         )
 
-    applied = await service.apply_storage_example(db_session, owner, upload.example)
+    applied = await service.apply_storage_example(db_session, owner, tool, upload.example)
     copied_id = applied.files["protein_pdb"].id
     await require_existing_file_id(db_session, file_id=copied_id, project_id=None)
 

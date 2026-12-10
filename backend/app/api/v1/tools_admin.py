@@ -120,8 +120,8 @@ async def update_tool(
     )
 
 
-def _serialize_example(
-    tool: Tool, example: ToolExampleInput, version
+async def _serialize_example(
+    db: AsyncSession, tool: Tool, example: ToolExampleInput, version
 ) -> dict:
     return ToolExampleInputResponse(
         id=example.id,
@@ -138,7 +138,7 @@ def _serialize_example(
             )
             for item in example_inputs.example_files(example)
         ],
-        usable=example_inputs.example_is_usable(tool, example, version),
+        usable=await example_inputs.example_is_ready(db, tool, example),
         created_at=example.created_at,
     ).model_dump()
 
@@ -154,7 +154,7 @@ async def list_version_examples(
     version = await example_inputs.get_tool_version(db, tool, version_id)
     examples = await example_inputs.list_examples(db, version)
     return success_response(
-        data=[_serialize_example(tool, example, version) for example in examples]
+        data=[await _serialize_example(db, tool, example, version) for example in examples]
     )
 
 
@@ -184,7 +184,7 @@ async def create_version_example(
         raise ConflictException("该工具版本下已存在同名示例") from exc
     await db.refresh(example)
     return success_response(
-        data=_serialize_example(tool, example, version), message="示例已创建"
+        data=await _serialize_example(db, tool, example, version), message="示例已创建"
     )
 
 
@@ -229,7 +229,7 @@ async def upload_version_example_file(
     await db.refresh(updated)
     await example_inputs.purge_retired_files(db, result.retired_file_ids)
     return success_response(
-        data=_serialize_example(tool, updated, version), message="示例文件已上传"
+        data=await _serialize_example(db, tool, updated, version), message="示例文件已上传"
     )
 
 
