@@ -571,11 +571,9 @@
         </section>
 
         <ToolExampleManager
-          v-if="kubernetesOptions?.existing_tool && exampleVersions.length"
+          v-if="kubernetesOptions?.existing_tool"
           :tool-id="exampleToolId"
-          :versions="exampleVersions"
           :default-version-id="exampleDefaultVersionId"
-          :slots="exampleSlots"
         />
 
         <section class="detail-section">
@@ -704,7 +702,6 @@
     createGuidedOutput,
     createToolPackageGuidedDraft
   } from '@/domain/tool-packages/manifest'
-  import { getToolExampleSlots } from '@/domain/tool-packages/example-inputs'
   import { getStandardArtifactTypeLabelKey } from '@/domain/tools/standard-artifact-inputs'
   import type {
     KubernetesToolVersionSummary,
@@ -817,16 +814,9 @@
   const validationErrors = computed(() => getToolPackageValidationErrors(selectedPackage.value))
   const artifactInputs = computed(() => getToolPackageArtifactSlots(selectedPackage.value, 'inputs'))
   const exampleToolId = computed(() => kubernetesOptions.value?.existing_tool?.id || '')
-  const exampleVersions = computed(() =>
-    (kubernetesOptions.value?.tool_versions || []).map(item => ({
-      id: item.id,
-      version: item.version
-    }))
-  )
   const exampleDefaultVersionId = computed(
     () => kubernetesOptions.value?.existing_tool?.current_version_id || null
   )
-  const exampleSlots = computed(() => getToolExampleSlots(selectedPackage.value))
   const artifactOutputs = computed(() => getToolPackageArtifactSlots(selectedPackage.value, 'outputs'))
   const publishReadiness = computed(() => getToolPackagePublishReadiness(selectedPackage.value))
   const publishReadinessType = computed(() => publishReadiness.value.type)

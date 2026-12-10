@@ -140,3 +140,13 @@ export interface ToolExampleInputCreatePayload {
   description?: string | null
   params: Record<string, unknown>
 }
+
+export interface ToolExampleSlot {
+  name: string
+  required: boolean
+}
+
+export interface ToolExampleSchema {
+  slots: ToolExampleSlot[]
+  parameters_schema?: Record<string, unknown> | null
+}
