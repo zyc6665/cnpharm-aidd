@@ -8,7 +8,9 @@ import type {
 import type {
   KubernetesToolVersionPromotionResult,
   KubernetesToolVersionSmokeInput,
-  KubernetesToolVersionSmokeResult
+  KubernetesToolVersionSmokeResult,
+  ToolExampleInput,
+  ToolExampleInputCreatePayload
 } from '@/types/tool-packages'
 
 export interface ToolListParams extends PaginationParams {
@@ -315,3 +317,54 @@ export const adminReorderToolCategories = (category_ids: string[]): Promise<ApiR
 export const adminDeleteToolCategory = (id: string): Promise<ApiResponse<null>> => {
   return del<null>(`/admin/tool-categories/${id}`)
 }
+
+const TOOL_EXAMPLE_UPLOAD_TIMEOUT_MS = 5 * 60_000
+
+export const listToolVersionExamples = (toolId: string, versionId: string) =>
+  get<ToolExampleInput[]>(
+    `/tools/${toolId}/versions/${versionId}/examples`,
+    undefined,
+    { silent: true }
+  )
+
+export const createToolVersionExample = (
+  toolId: string,
+  versionId: string,
+  payload: ToolExampleInputCreatePayload
+) =>
+  post<ToolExampleInput>(
+    `/tools/${toolId}/versions/${versionId}/examples`,
+    payload,
+    { silent: true }
+  )
+
+export const uploadToolVersionExampleFile = (
+  toolId: string,
+  versionId: string,
+  exampleId: string,
+  field: string,
+  file: File
+) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  return post<ToolExampleInput>(
+    `/tools/${toolId}/versions/${versionId}/examples/${exampleId}/files`,
+    formData,
+    {
+      params: { field },
+      timeout: TOOL_EXAMPLE_UPLOAD_TIMEOUT_MS,
+      headers: { 'Content-Type': 'multipart/form-data' },
+      silent: true
+    }
+  )
+}
+
+export const deleteToolVersionExample = (
+  toolId: string,
+  versionId: string,
+  exampleId: string
+) =>
+  del<null>(
+    `/tools/${toolId}/versions/${versionId}/examples/${exampleId}`,
+    { silent: true }
+  )

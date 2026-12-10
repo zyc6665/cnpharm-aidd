@@ -570,6 +570,14 @@
           />
         </section>
 
+        <ToolExampleManager
+          v-if="kubernetesOptions?.existing_tool && exampleVersions.length"
+          :tool-id="exampleToolId"
+          :versions="exampleVersions"
+          :default-version-id="exampleDefaultVersionId"
+          :slots="exampleSlots"
+        />
+
         <section class="detail-section">
           <h3>签名与发布状态</h3>
           <a-alert
@@ -660,6 +668,7 @@
   import { PlusOutlined } from '@ant-design/icons-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
+  import ToolExampleManager from '@/components/admin/ToolExampleManager.vue'
   import ToolParameterSchemaEditor from '@/components/tools/ToolParameterSchemaEditor.vue'
   import {
     createToolPackage,
@@ -695,6 +704,7 @@
     createGuidedOutput,
     createToolPackageGuidedDraft
   } from '@/domain/tool-packages/manifest'
+  import { getToolExampleSlots } from '@/domain/tool-packages/example-inputs'
   import { getStandardArtifactTypeLabelKey } from '@/domain/tools/standard-artifact-inputs'
   import type {
     KubernetesToolVersionSummary,
@@ -806,6 +816,17 @@
   const parsedSmokeInput = computed(() => parseKubernetesSmokeInput(smokeInputText.value))
   const validationErrors = computed(() => getToolPackageValidationErrors(selectedPackage.value))
   const artifactInputs = computed(() => getToolPackageArtifactSlots(selectedPackage.value, 'inputs'))
+  const exampleToolId = computed(() => kubernetesOptions.value?.existing_tool?.id || '')
+  const exampleVersions = computed(() =>
+    (kubernetesOptions.value?.tool_versions || []).map(item => ({
+      id: item.id,
+      version: item.version
+    }))
+  )
+  const exampleDefaultVersionId = computed(
+    () => kubernetesOptions.value?.existing_tool?.current_version_id || null
+  )
+  const exampleSlots = computed(() => getToolExampleSlots(selectedPackage.value))
   const artifactOutputs = computed(() => getToolPackageArtifactSlots(selectedPackage.value, 'outputs'))
   const publishReadiness = computed(() => getToolPackagePublishReadiness(selectedPackage.value))
   const publishReadinessType = computed(() => publishReadiness.value.type)

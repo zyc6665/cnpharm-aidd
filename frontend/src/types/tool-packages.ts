@@ -116,3 +116,27 @@ export interface KubernetesToolRegistrationResult {
     config: Record<string, unknown>
   }
 }
+
+export interface ToolExampleInputFile {
+  field: string
+  file_id: string
+  filename: string
+  size_bytes?: number | null
+  content_type?: string | null
+}
+
+export interface ToolExampleInput {
+  id: string
+  name: string
+  description?: string | null
+  params: Record<string, unknown>
+  files: ToolExampleInputFile[]
+  usable: boolean
+  created_at: string
+}
+
+export interface ToolExampleInputCreatePayload {
+  name: string
+  description?: string | null
+  params: Record<string, unknown>
+}
