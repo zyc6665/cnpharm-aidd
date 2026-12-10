@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from packaging.requirements import Requirement
+from packaging.version import Version
 
 
 def _requirement_entries(path: str) -> dict[str, Requirement]:
@@ -133,11 +134,20 @@ def test_development_requirements_include_requests_for_e2e_script():
     """scripts/e2e_model_task.py 直接 import requests，开发依赖必须显式且可解析地声明。"""
     entries = _requirement_entries("backend/requirements-dev.txt")
     assert "requests" in entries, "requirements-dev.txt 必须显式声明 requests"
-    # 必须是固定版本，避免漂移（当前受 CVE 影响的版本见 #303，升级需内网源先出包）
+    # 必须固定版本，避免漂移；且不得回退到受 CVE-2024-47081 / CVE-2026-25645
+    # 影响的 2.32.3 及以下（#303）。
     request_entry = entries["requests"]
     assert request_entry.specifier and all(
         spec.operator == "==" for spec in request_entry.specifier
     ), f"requests 必须固定版本，实际为 {request_entry.specifier or '<未固定>'}"
+
+    pinned_versions = [
+        spec.version for spec in request_entry.specifier if spec.operator == "=="
+    ]
+    assert len(pinned_versions) == 1, "requests 只能钉住一个版本"
+    assert Version(pinned_versions[0]) >= Version("2.33.0"), (
+        f"requests 不得低于 2.33.0（安全下限），实际为 {pinned_versions[0]}"
+    )
 
     # 脚本确实 import 了 requests（改成只读注释不会让本断言变绿）
     tree = ast.parse(Path("scripts/e2e_model_task.py").read_text(encoding="utf-8"))
