@@ -33,12 +33,12 @@ def _spec_by_slug() -> dict:
 
 def test_seeded_configs_pin_the_rebuilt_digests() -> None:
     mmpbsa_mod = _load_migration_module("20261110_01_gromacs_image_refresh.py")
-    gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
+    refresh_mod = _load_migration_module("20261210_01_refresh_gromacs_and_vina_digests.py")
     specs = _spec_by_slug()
 
     expected = {
         "gmx-mmpbsa": mmpbsa_mod.NEW_DIGESTS["gmx-mmpbsa"][1],
-        "gromacs-md": gromacs_mod.NEW_DIGEST,
+        "gromacs-md": refresh_mod.UPDATES["gromacs-md"]["new_digest"],
     }
     for slug, new_digest in expected.items():
         config = specs[slug].config
@@ -56,13 +56,14 @@ def test_seeded_configs_pin_the_rebuilt_digests() -> None:
 def test_seeded_versions_match_the_migration_changelog() -> None:
     mmpbsa_mod = _load_migration_module("20261110_01_gromacs_image_refresh.py")
     gromacs_mod = _load_migration_module("20261127_01_gromacs_complex_interactions.py")
+    refresh_mod = _load_migration_module("20261210_01_refresh_gromacs_and_vina_digests.py")
     long_run_mod = _load_migration_module("20261130_02_gromacs_md_long_run_limits.py")
     specs = _spec_by_slug()
 
     assert specs["gmx-mmpbsa"].version == mmpbsa_mod.NEW_VERSION
     assert specs["gmx-mmpbsa"].changelog == mmpbsa_mod.NEW_CHANGELOG
-    assert specs["gromacs-md"].version == gromacs_mod.NEW_VERSION
-    assert specs["gromacs-md"].changelog == gromacs_mod.NEW_CHANGELOG
+    assert specs["gromacs-md"].version == refresh_mod.UPDATES["gromacs-md"]["new_version"]
+    assert specs["gromacs-md"].changelog == refresh_mod.UPDATES["gromacs-md"]["new_changelog"]
     # 种数据在 1.1.0 schema 之上折叠了 20261130_02（200 ns 上限 + output_interval）。
     expected_schema = copy.deepcopy(gromacs_mod.NEW_SCHEMA)
     assert long_run_mod.patch_gromacs_long_run_schema(expected_schema, forward=True)
