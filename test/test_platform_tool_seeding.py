@@ -215,13 +215,13 @@ async def test_startup_flag_false_skips_execution(seed_db, monkeypatch):
     assert await _count(db, Tool) == 0
 
 
-def _load_molp_112_migration():
+def _load_molp_113_migration():
     migration_path = (
         Path(__file__).resolve().parents[1]
         / "backend"
         / "alembic"
         / "versions"
-        / "20261202_01_molp_pc_smiles_header_image.py"
+        / "20261211_01_molp_pc_dir_permissions_image.py"
     )
     spec = importlib.util.spec_from_file_location("_molp_digest_guard", migration_path)
     assert spec is not None and spec.loader is not None
@@ -242,8 +242,8 @@ def _assert_molp_digest(config: dict, digest: str) -> None:
             assert variant["image"].endswith(f"@{digest}")
 
 
-def test_seeded_molp_pc_pins_smiles_header_112_digest() -> None:
-    module = _load_molp_112_migration()
+def test_seeded_molp_pc_pins_dir_permissions_113_digest() -> None:
+    module = _load_molp_113_migration()
     specs = {item.slug: item for item in build_platform_tool_specs()}
     tool_spec = specs[module.SLUG]
     config = tool_spec.config
@@ -255,7 +255,7 @@ def test_seeded_molp_pc_pins_smiles_header_112_digest() -> None:
 
 
 def test_molp_pc_smiles_header_migration_round_trip(tmp_path) -> None:
-    curr_mod = _load_molp_112_migration()
+    curr_mod = _load_molp_113_migration()
     db_path = tmp_path / "molp_mig.db"
     engine = sa.create_engine(f"sqlite:///{db_path}")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -346,6 +346,51 @@ def test_molp_pc_smiles_header_migration_round_trip(tmp_path) -> None:
     engine.dispose()
 
 
+def test_molp_pc_dir_permissions_migration_skips_newer_version(tmp_path) -> None:
+    """库里已是更高版本时只升不降：迁移不得把版本号倒回 1.1.3。"""
+    curr_mod = _load_molp_113_migration()
+    db_path = tmp_path / "molp_guard.db"
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("CREATE TABLE tools (id TEXT PRIMARY KEY, slug TEXT NOT NULL, current_version_id TEXT)")
+        )
+        conn.execute(
+            sa.text(
+                "CREATE TABLE tool_versions "
+                "(id TEXT PRIMARY KEY, version TEXT, changelog TEXT, config TEXT, updated_at DATETIME)"
+            )
+        )
+        conn.execute(
+            sa.text("INSERT INTO tools (id, slug, current_version_id) VALUES ('t1', :slug, 'v1')"),
+            {"slug": curr_mod.SLUG},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO tool_versions (id, version, changelog, config, updated_at) "
+                "VALUES ('v1', '9.9.9', 'newer-branch-adaptor', :cfg, :now)"
+            ),
+            {"cfg": json.dumps({"image": f"registry/{curr_mod.NEW_DIGEST}"}), "now": now},
+        )
+
+        orig_op = curr_mod.op
+        curr_mod.op = Operations(MigrationContext.configure(conn))
+        try:
+            curr_mod.upgrade()
+            row = conn.execute(
+                sa.text("SELECT version, changelog, config FROM tool_versions WHERE id='v1'")
+            ).one()
+            assert row[0] == "9.9.9"
+            assert row[1] == "newer-branch-adaptor"
+            assert json.loads(row[2])["image"] == f"registry/{curr_mod.NEW_DIGEST}"
+        finally:
+            curr_mod.op = orig_op
+
+    engine.dispose()
+
+
 @pytest.mark.asyncio
 async def test_newer_db_tool_version_is_not_downgraded(seed_db, monkeypatch):
     db, _factory = seed_db
@@ -405,6 +450,6 @@ async def test_newer_version_with_broken_legacy_config_is_still_repaired(seed_db
 
     assert slug in result["existing"]
     await db.refresh(version)
-    assert version.version == "1.1.2"
+    assert version.version == "1.1.3"
     assert version.config.get("type") == "k8s_job"
     assert "tool_package_manifest" in version.config
