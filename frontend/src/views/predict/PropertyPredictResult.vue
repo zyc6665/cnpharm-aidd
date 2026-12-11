@@ -310,7 +310,7 @@ async function sendToScreening(): Promise<void> {
     if (!projectId) { message.error(t('predict.result.noProject')); return }
     const file = await uploadMoleculeHandoff(snapshot.map(row => ({ smiles: row.smiles ?? '', moleculeId: row.molecule_id || undefined })), `prediction-${activeTaskId}-screening.csv`)
     if (taskId.value !== activeTaskId) return
-    await router.push({ name: 'ScreenConfig', query: { project_id: projectId, ...file } })
+    await router.push({ name: 'ScreenConfig', query: { project_id: projectId, tool: 'autodock-vina-docking', ...file } })
     message.success(t('predict.result.handoffSent', { count: snapshot.length }))
   } catch (error) { message.error(error instanceof Error ? error.message : t('predict.result.handoffFailed')) }
   finally { handoffBusy.value = false }

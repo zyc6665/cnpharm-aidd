@@ -1022,6 +1022,11 @@ watch(
   { immediate: true }
 )
 
+watch(projectId, () => {
+  // 产物绑定属于具体项目：切项目后旧绑定必须失效，否则会用 A 的版本提交到 B。
+  for (const key of Object.keys(builtinVinaArtifacts)) delete builtinVinaArtifacts[key]
+})
+
 const builtinVinaParamErrors = computed(() =>
   validateParameters(builtinVinaOption.value?.parameterSchema ?? null, builtinVinaFormState)
 )
@@ -1514,31 +1519,38 @@ async function submitBuiltinVina(): Promise<void> {
     return
   }
 
+  // 点击瞬间快照：上传耗时期间用户可能切项目/引擎/改参数，不能混用。
+  const snapshotProjectId = projectId.value || undefined
+  const snapshotParams = normalizeParameters(option.parameterSchema, { ...builtinVinaFormState })
+  const slotPlan = builtinVinaSlots.value.map(slot => ({
+    name: slot.name,
+    artifactId: builtinVinaArtifacts[slot.name]?.latest_version.id,
+    file: builtinVinaUploads[slot.name]?.[0]?.originFileObj as File | undefined
+  }))
+
   submitting.value = true
   try {
     const inputBindings: Record<string, string> = {}
     const uploads: Record<string, string> = {}
-    for (const slot of builtinVinaSlots.value) {
-      const artifact = builtinVinaArtifacts[slot.name]
-      if (artifact) {
-        inputBindings[slot.name] = artifact.latest_version.id
+    for (const slot of slotPlan) {
+      if (slot.artifactId) {
+        inputBindings[slot.name] = slot.artifactId
         continue
       }
-      const file = builtinVinaUploads[slot.name]?.[0]?.originFileObj as File | undefined
-      if (file) {
-        uploads[slot.name] = (await uploadScreenFile(file)).data.id
+      if (slot.file) {
+        uploads[slot.name] = (await uploadScreenFile(slot.file)).data.id
       }
     }
     const task = await submitToolTask({
       toolSlug: BUILTIN_VINA_TOOL_SLUG,
-      projectId: projectId.value || undefined,
+      projectId: snapshotProjectId,
       name: `${t('screening.config.builtinVinaTaskName')} ${new Date().toISOString().slice(0, 10)}`,
-      params: normalizeParameters(option.parameterSchema, builtinVinaFormState),
+      params: snapshotParams,
       inputBindings,
       standardInputUploads: uploads
     })
     message.success(t('screening.config.success'))
-    await router.push(`/tasks/${task.id}/results`)
+    await router.push(`/tasks/${task.id}/result`)
   } catch (error) {
     formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
   } finally {

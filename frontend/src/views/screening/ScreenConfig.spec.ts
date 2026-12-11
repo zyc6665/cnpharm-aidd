@@ -2201,5 +2201,6 @@ describe('ScreenConfig built-in Vina engine', () => {
       ligand: 'file-uploaded'
     })
     expect(Object.keys(payload.inputBindings)).toHaveLength(0)
+    expect(pushMock).toHaveBeenCalledWith('/tasks/task-builtin/result')
   })
 })
