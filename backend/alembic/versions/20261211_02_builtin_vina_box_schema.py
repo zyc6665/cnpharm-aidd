@@ -82,7 +82,14 @@ def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
     return config, changed
 
 
+def _has_tables(bind) -> bool:
+    names = set(sa.inspect(bind).get_table_names())
+    return {"tools", "tool_versions"}.issubset(names)
+
+
 def _tool_version_rows(bind) -> list[tuple[str, object]]:
+    if not _has_tables(bind):
+        return []
     rows = bind.execute(
         sa.text(
             "SELECT v.id, v.config FROM tool_versions v "
