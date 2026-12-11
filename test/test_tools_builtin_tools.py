@@ -782,7 +782,7 @@ def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypat
 
     calls: list[tuple[Path, Path]] = []
 
-    def fake_run(protein_path: Path, ligand_path: Path) -> dict[str, object]:
+    def fake_run(protein_path: Path, ligand_path: Path, box=None) -> dict[str, object]:
         calls.append((protein_path, ligand_path))
         return {"scores": []}
 
@@ -802,8 +802,16 @@ def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypat
 
 
 def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    molecules = []
+    for seed in (1, 2):
+        molecule = Chem.AddHs(Chem.MolFromSmiles("CC"))
+        assert AllChem.EmbedMolecule(molecule, randomSeed=seed) == 0
+        molecules.append(Chem.MolToMolBlock(molecule))
     ligand = tmp_path / "ligands.sdf"
-    ligand.write_text("mol-a\n$$$$\nmol-b\n$$$$\n", encoding="utf-8")
+    ligand.write_text("".join(f"{block}\n$$$$\n" for block in molecules), encoding="utf-8")
     converted: list[str] = []
 
     def fake_convert(source_path: Path) -> bytes:
@@ -837,6 +845,14 @@ def test_split_sdf_records_keeps_padded_delimiter_in_property() -> None:
     assert b"    $$$$" in records[0]
 
 
+def test_split_sdf_records_accepts_trailing_whitespace_delimiter() -> None:
+    raw = b"mol-a\n\n$$$$ \nmol-b\n\n$$$$\t\n"
+
+    records = builtin_tools._split_sdf_records_bytes(raw)
+
+    assert len(records) == 2
+
+
 def test_require_3d_conformer_rejects_flat_ligand() -> None:
     from rdkit import Chem
 
@@ -845,3 +861,33 @@ def test_require_3d_conformer_rejects_flat_ligand() -> None:
 
     with pytest.raises(ValidationException, match="3D 构象"):
         builtin_tools._require_3d_conformer(molecule, "flat.sdf")
+
+
+def test_vina_box_from_params_prefers_explicit_center() -> None:
+    box = builtin_tools._vina_box_from_params(
+        {"center_x": "1", "center_y": 2, "center_z": "3", "size_x": 30}
+    )
+
+    assert box == ({"x": 1.0, "y": 2.0, "z": 3.0}, {"x": 30.0, "y": 22.0, "z": 22.0})
+    assert builtin_tools._vina_box_from_params({"size_x": 30}) == (
+        None,
+        {"x": 30.0, "y": 22.0, "z": 22.0},
+    )
+
+
+def test_vina_box_from_params_rejects_partial_center() -> None:
+    with pytest.raises(ValidationException, match="center_x"):
+        builtin_tools._vina_box_from_params({"center_x": 1})
+
+
+def test_materialize_sdf_rejects_2d_record(tmp_path: Path) -> None:
+    from rdkit import Chem
+
+    molecule = Chem.MolFromSmiles("CC")
+    assert molecule is not None
+    Chem.rdDepictor.Compute2DCoords(molecule)
+    sdf = tmp_path / "flat.sdf"
+    sdf.write_text(Chem.MolToMolBlock(molecule) + "\n$$$$\n", encoding="utf-8")
+
+    with pytest.raises(ValidationException, match="3D 构象"):
+        builtin_tools._materialize_ligand_pdb_models(sdf, tmp_path)
