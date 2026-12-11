@@ -2935,7 +2935,7 @@ export default {
       engineVina: 'AutoDock Vina',
       engineGnina: 'GNINA (CNN)',
       engineBuiltinVina: 'Built-in Vina (platform package)',
-      builtinVinaHint: 'Built-in Vina submits directly through the platform model package: input slots are rendered from the tool contract (protein / ligand), not the AutoDock slots.',
+      builtinVinaHint: 'Built-in Vina submits directly through the platform model package: input slots follow the tool contract (protein / ligand). Pocket center/size are optional; multi-molecule SDF requires a center.',
       builtinVinaUnavailable: 'Built-in Vina is not registered or public yet.',
       builtinVinaMissingInputs: 'Choose a project file or upload one for the required input slots: {fields}',
       builtinVinaNoProject: 'Without a project you can only upload local files; pick a project to bind project artifacts.',
