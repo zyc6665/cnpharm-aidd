@@ -271,6 +271,8 @@ async def upload_version_example_file(
             "example_id": str(updated.id),
             "field": field,
             "filename": stored_file["filename"] if stored_file else (file.filename or field),
+            # 同名槽位上传会退役旧文件，留下 id 便于排查「旧文件去哪了」。
+            "retired_files": list(result.retired_file_ids),
         },
     )
     return success_response(
@@ -292,6 +294,9 @@ async def delete_version_example(
     version = await example_inputs.get_tool_version(db, tool, version_id)
     example = await example_inputs.get_example(db, version, example_id)
     example_name = example.name
+    filename_by_id = {
+        item["file_id"]: item["filename"] for item in example_inputs.example_files(example)
+    }
     retired = await example_inputs.delete_example(db, example)
     await db.commit()
     await example_inputs.purge_retired_files(db, retired)
@@ -304,7 +309,11 @@ async def delete_version_example(
             "version_id": version_id,
             "example_id": example_id,
             "name": example_name,
-            "retired_files": retired,
+            # 带 filename 便于人工核对被回收的示例文件，而不只是 id。
+            "retired_files": [
+                {"file_id": file_id, "filename": filename_by_id.get(file_id)}
+                for file_id in retired
+            ],
         },
     )
     return success_response(message="示例已删除")

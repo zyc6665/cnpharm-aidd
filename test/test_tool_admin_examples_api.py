@@ -284,6 +284,15 @@ async def test_admin_example_writes_audit_records(
     )
     assert uploaded.status_code == 200, uploaded.text
 
+    # 同槽位再传一次：旧文件退役，审计里要能看到它。
+    replaced = await api_client.post(
+        f"/api/v1/tools/{tool.id}/versions/{version_id}/examples/{example_id}/files",
+        params={"field": "protein_pdb"},
+        files={"file": ("protein2.pdb", b"ATOM      2  N\n", "chemical/x-pdb")},
+        headers=auth,
+    )
+    assert replaced.status_code == 200, replaced.text
+
     deleted = await api_client.delete(
         f"/api/v1/tools/{tool.id}/versions/{version_id}/examples/{example_id}",
         headers=auth,
@@ -293,12 +302,17 @@ async def test_admin_example_writes_audit_records(
     assert [call["action"] for call in recorder.calls] == [
         AUDIT_ACTION.ADMIN_TOOL_CREATE,
         AUDIT_ACTION.ADMIN_TOOL_UPDATE,
+        AUDIT_ACTION.ADMIN_TOOL_UPDATE,
         AUDIT_ACTION.DELETE,
     ]
-    for call, example_id_expected in zip(
-        recorder.calls, [example_id, example_id, example_id], strict=True
-    ):
+    for call in recorder.calls:
         assert call["target_type"] == RESOURCE_TYPE.TOOL
         assert call["target_id"] == tool.id
-        assert call["changes"]["example_id"] == example_id_expected
+        assert call["changes"]["example_id"] == example_id
         assert call["changes"]["version_id"] == version_id
+
+    # 替换上传要交代旧文件 id；删除要带 filename 便于人工核对。
+    assert len(recorder.calls[2]["changes"]["retired_files"]) == 1
+    retired_entries = recorder.calls[3]["changes"]["retired_files"]
+    assert len(retired_entries) == 1
+    assert retired_entries[0]["filename"] == "protein2.pdb"

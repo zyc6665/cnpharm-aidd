@@ -417,8 +417,11 @@ async def _retire_stored_file(db: AsyncSession, file_id: str) -> None:
     record.deleted_at = utcnow()
     record.is_public = False
     # 示例文件创建时按「原件」标记 is_permanent，避免被过期清理误删；
-    # 退役后引用已由 ToolExampleInput.files 摘掉，必须解除 permanent，
-    # 否则 lifecycle_manager 会先判 permanent 直接跳过，blob 与 files 行永远不回收。
+    # 退役后引用已由 ToolExampleInput.files 摘掉：字节与 files 行由调用方的
+    # purge_retired_files() 立即回收（删除示例 / 上传替换槽位两条路径都会调用）。
+    # is_permanent=False 只为不再阻止未来的清扫器——lifecycle 的过期扫描要求
+    # expires_at 非空、orphan GC 只扫 TOOL_OUTPUT，都覆盖不到 SYSTEM 示例文件；
+    # purge_retired_files 失败时该行会滞留，需要后续清扫任务兜底。
     record.is_permanent = False
 
 
