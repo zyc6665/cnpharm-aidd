@@ -311,7 +311,7 @@ def _split_sdf_records_bytes(raw: bytes) -> list[bytes]:
     records: list[list[bytes]] = []
     current: list[bytes] = []
     for line in normalized.split(b"\n"):
-        if line == b"$$$$":
+        if line.rstrip() == b"$$$$":
             if any(item.strip() for item in current):
                 records.append(current)
             current = []
@@ -339,6 +339,13 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     if suffix in {".mol", ".mol2"}:
         from rdkit import Chem
 
+        mol2_headers = [
+            line.strip()
+            for line in ligand_path.read_text(errors="ignore").splitlines()
+            if line.strip().startswith("@<TRIPOS>MOLECULE")
+        ]
+        if suffix == ".mol2" and len(mol2_headers) > 1:
+            raise ValidationException("Vina docking 的 MOL2 仅支持单分子文件，请拆分为多个文件或改用 SDF")
         if suffix == ".mol2":
             molecule = Chem.MolFromMol2File(str(ligand_path), sanitize=False, removeHs=False)
         else:
@@ -357,10 +364,21 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     if not records:
         raise ValidationException("Vina docking 的配体 SDF 中没有可用分子")
 
+    from rdkit import Chem
+
     models: list[Path] = []
     for index, record in enumerate(records, start=1):
+        # 先规范表头（与转换器同一份字节），再解析；解析失败不再静默放行。
+        normalized = _first_sdf_record_bytes(record + b"\n$$$$\n")
+        supplier = Chem.ForwardSDMolSupplier(
+            io.BytesIO(normalized), sanitize=False, removeHs=False
+        )
+        molecule = next((item for item in supplier if item is not None), None)
+        if molecule is None:
+            raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录无法解析")
+        _require_3d_conformer(molecule, f"{ligand_path.name} 第 {index} 条记录")
         record_path = target_dir / f"ligand_record_{index}.sdf"
-        record_path.write_bytes(record + b"\n$$$$\n")
+        record_path.write_bytes(normalized)
         pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
         if not any(line.startswith(("ATOM", "HETATM")) for line in pdb_text.splitlines()):
             raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录转换后没有原子")
@@ -370,16 +388,110 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     return models
 
 
-def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[str, object]:
+
+def _vina_box_from_ligands(ligand_paths: list[Path]) -> tuple[dict[str, float], dict[str, float]]:
+    """多条配体记录共用搜索盒：用全部原子坐标的包络计算。"""
+    coordinates: list[tuple[float, float, float]] = []
+    for ligand_path in ligand_paths:
+        coordinates.extend(_pdb_coordinates(ligand_path))
+    if not coordinates:
+        raise ValidationException("Vina docking 无法从 ligand_pdb 读取坐标")
+
+    xs = [coord[0] for coord in coordinates]
+    ys = [coord[1] for coord in coordinates]
+    zs = [coord[2] for coord in coordinates]
+    center = {
+        "x": round((max(xs) + min(xs)) / 2, 3),
+        "y": round((max(ys) + min(ys)) / 2, 3),
+        "z": round((max(zs) + min(zs)) / 2, 3),
+    }
+    default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
+    padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
+    size = {
+        "x": round(max(default_size, max(xs) - min(xs) + padding), 3),
+        "y": round(max(default_size, max(ys) - min(ys) + padding), 3),
+        "z": round(max(default_size, max(zs) - min(zs) + padding), 3),
+    }
+    return center, size
+
+
+def _vina_box_size_around(
+    ligand_paths: list[Path], center: dict[str, float]
+) -> dict[str, float]:
+    """以给定中心为基准，覆盖全部配体坐标的最小盒尺寸。"""
+    coordinates: list[tuple[float, float, float]] = []
+    for ligand_path in ligand_paths:
+        coordinates.extend(_pdb_coordinates(ligand_path))
+    if not coordinates:
+        raise ValidationException("Vina docking 无法从 ligand_pdb 读取坐标")
+
+    default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
+    padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
+    axes = {"x": 0, "y": 1, "z": 2}
+    size: dict[str, float] = {}
+    for axis, index in axes.items():
+        values = [coord[index] for coord in coordinates]
+        half_span = max(center[axis] - min(values), max(values) - center[axis])
+        size[axis] = round(max(default_size, 2 * half_span + padding), 3)
+    return size
+
+def _vina_box_from_params(
+    params: dict[str, Any] | None,
+) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+    """解析显式盒参数；中心与尺寸可分别缺省，缺省部分由配体坐标/默认值兜底。"""
+    if not params:
+        return None, None
+
+    center: dict[str, float] | None = None
+    center_keys = ("center_x", "center_y", "center_z")
+    if any(key in params for key in center_keys):
+        try:
+            center = {key.removeprefix("center_"): float(params[key]) for key in center_keys}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationException(
+                "Vina docking 的对接盒中心需要 center_x/center_y/center_z 三个数值"
+            ) from exc
+
+    size: dict[str, float] | None = None
+    size_keys = ("size_x", "size_y", "size_z")
+    if any(key in params for key in size_keys):
+        size = {axis: float(params.get(f"size_{axis}", 22.0)) for axis in "xyz"}
+        if any(value <= 0 for value in size.values()):
+            raise ValidationException("Vina docking 的对接盒尺寸必须大于 0")
+    return center, size
+
+
+def run_vina_docking_with_tool(
+    protein_path: Path,
+    ligand_path: Path,
+    box: tuple[dict[str, float] | None, dict[str, float] | None] | None = None,
+) -> dict[str, object]:
     if not protein_path.exists() or not protein_path.is_file():
         raise ValidationException("Vina docking 缺少 protein_pdb 输入文件")
     if not ligand_path.exists() or not ligand_path.is_file():
         raise ValidationException("Vina docking 缺少 ligand_pdb 输入文件")
 
+    explicit_center, explicit_size = box or (None, None)
+    if (
+        explicit_center is None
+        and ligand_path.suffix.lower() in {".sdf", ".sd"}
+        and len(_split_sdf_records_bytes(ligand_path.read_bytes())) > 1
+    ):
+        raise ValidationException("多分子 SDF 需要显式指定对接盒中心（center_x/center_y/center_z）")
+
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
-        center, size = _vina_box_from_ligand(ligand_models[0])
+        if explicit_center is not None:
+            center = explicit_center
+            size = explicit_size or _vina_box_size_around(ligand_models, explicit_center)
+        elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
+            center, size = _vina_box_from_ligand(ligand_models[0])
+            size = explicit_size or size
+        else:
+            # 多模型 PDB 沿用整文件坐标，避免只取第一个模型导致后续模型被盒排除。
+            center, size = _vina_box_from_ligand(ligand_path)
+            size = explicit_size or size
 
         if protein_path.suffix.lower() == ".pdbqt":
             # 固定临时文件名：兼容 AIDD_VINA_COMMAND 里未加引号的 {receptor}。
@@ -611,7 +723,10 @@ def _run_sdf_to_pdb_tool(files: dict[str, BuiltinToolFile]) -> BuiltinToolResult
     )
 
 
-def _run_vina_docking_tool(files: dict[str, BuiltinToolFile]) -> BuiltinToolResult:
+def _run_vina_docking_tool(
+    files: dict[str, BuiltinToolFile],
+    params: dict[str, Any] | None = None,
+) -> BuiltinToolResult:
     protein_file = _vina_input_file(files, VINA_PROTEIN_INPUT_KEYS)
     ligand_file = _vina_input_file(files, VINA_LIGAND_INPUT_KEYS)
     if not protein_file or not ligand_file:
@@ -619,7 +734,11 @@ def _run_vina_docking_tool(files: dict[str, BuiltinToolFile]) -> BuiltinToolResu
             "Vina docking 缺少 protein 或 ligand 输入（支持 protein_pdb/ligand_pdb 与契约槽位键）"
         )
 
-    report = run_vina_docking_with_tool(protein_file.path, ligand_file.path)
+    report = run_vina_docking_with_tool(
+        protein_file.path,
+        ligand_file.path,
+        box=_vina_box_from_params(params),
+    )
     report.update(
         {
             "protein_file_id": protein_file.file_id,
@@ -1620,7 +1739,7 @@ async def run_builtin_tool(
     if handler_key == "sdf_to_pdb":
         return await _run_sync_builtin_handler(_run_sdf_to_pdb_tool, files)
     if handler_key == "vina_docking":
-        return await _run_sync_builtin_handler(_run_vina_docking_tool, files)
+        return await asyncio.to_thread(_run_vina_docking_tool, files, params)
     if handler_key == "protein_preparation":
         return await asyncio.to_thread(_run_protein_preparation_tool, files, params)
     if handler_key == "rdkit_properties":

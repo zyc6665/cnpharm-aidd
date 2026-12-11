@@ -266,3 +266,28 @@ async def test_retired_external_database_builtins_are_rejected(
                 owner_id=system_user.id,
                 tool_slug=retired_slug,
             )
+
+
+@pytest.mark.asyncio
+async def test_ensure_aidd_builtin_tool_backfills_vina_box_schema(
+    db_session: AsyncSession,
+    system_user: User,
+) -> None:
+    from app.services.aidd_builtin_tools import ensure_aidd_builtin_tool
+
+    tool = await ensure_aidd_builtin_tool(
+        db_session, owner_id=system_user.id, tool_slug='builtin-vina-docking'
+    )
+    config = dict(tool.current_version.config)
+    config.pop('parameters_schema', None)
+    config.pop('input_schema', None)
+    tool.current_version.config = config
+    await db_session.commit()
+
+    refreshed = await ensure_aidd_builtin_tool(
+        db_session, owner_id=system_user.id, tool_slug='builtin-vina-docking'
+    )
+
+    schema = refreshed.current_version.config['input_schema']
+    assert schema['properties']['center_x']['type'] == 'number'
+    assert refreshed.current_version.config['parameters_schema'] == schema
