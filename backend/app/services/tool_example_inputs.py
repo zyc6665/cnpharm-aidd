@@ -517,7 +517,7 @@ def _required_slots(tool: Tool, version: ToolVersion | None = None) -> set[str]:
     }
 
 
-def example_is_usable(
+def _example_metadata_is_usable(
     tool: Tool,
     example: ToolExampleInput,
     version: ToolVersion | None = None,
@@ -565,16 +565,24 @@ async def _storage_exists(record: FileModel) -> bool:
         return False
 
 
-async def example_is_ready(
+async def example_is_usable(
     db: AsyncSession,
     tool: Tool,
     example: ToolExampleInput,
     version: ToolVersion | None = None,
+    *,
+    check_storage: bool = True,
 ) -> bool:
-    """管理端与公开端共用的可用性：JSON 合法 + 必填文件在存储中真实存在。"""
+    """唯一可用性判定：参数/槽位合法 + （默认）必填文件在存储中真实存在。
+
+    管理端列表与公开端取用都走这里，避免「管理页显示可用、提交时静默回落默认示例」。
+    仅需轻量预筛（如创建后即时回显）时可传 ``check_storage=False``，跳过存储探测。
+    """
     target = version or tool.current_version
-    if not example_is_usable(tool, example, target):
+    if not _example_metadata_is_usable(tool, example, target):
         return False
+    if not check_storage:
+        return True
     return await _example_files_available(db, tool, example, target)
 
 
@@ -599,9 +607,7 @@ async def select_usable_example(
         return None
     examples = await list_examples(db, tool.current_version)
     for example in examples:
-        if not example_is_usable(tool, example, tool.current_version):
-            continue
-        if await _example_files_available(db, tool, example):
+        if await example_is_usable(db, tool, example, tool.current_version):
             return example
     return None
 
