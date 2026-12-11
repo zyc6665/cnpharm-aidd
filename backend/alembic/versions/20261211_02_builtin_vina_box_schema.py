@@ -32,9 +32,9 @@ BOX_SCHEMA: dict = {
         "center_x": {"type": "number", "title": "口袋中心 X (Å)"},
         "center_y": {"type": "number", "title": "口袋中心 Y (Å)"},
         "center_z": {"type": "number", "title": "口袋中心 Z (Å)"},
-        "size_x": {"type": "number", "title": "搜索盒边长 X (Å)", "minimum": 1, "maximum": 126, "default": 22},
-        "size_y": {"type": "number", "title": "搜索盒边长 Y (Å)", "minimum": 1, "maximum": 126, "default": 22},
-        "size_z": {"type": "number", "title": "搜索盒边长 Z (Å)", "minimum": 1, "maximum": 126, "default": 22},
+        "size_x": {"type": "number", "title": "搜索盒边长 X (Å)", "minimum": 1, "maximum": 126},
+        "size_y": {"type": "number", "title": "搜索盒边长 Y (Å)", "minimum": 1, "maximum": 126},
+        "size_z": {"type": "number", "title": "搜索盒边长 Z (Å)", "minimum": 1, "maximum": 126},
     },
     "required": [],
     "additionalProperties": False,
@@ -75,11 +75,11 @@ def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
         return config, False
 
     if forward:
-        touched = [
-            key
+        touched = {
+            key: config.get(key)
             for key in ("parameters_schema", "input_schema")
             if not config.get(key)
-        ]
+        }
         for key in touched:
             config[key] = json.loads(json.dumps(BOX_SCHEMA))
         if touched:
@@ -87,9 +87,12 @@ def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
             return config, True
         return config, False
 
-    touched = config.pop(MARKER, [])
-    for key in touched if isinstance(touched, list) else []:
-        config.pop(key, None)
+    touched = config.pop(MARKER, {})
+    for key, previous in touched.items() if isinstance(touched, dict) else []:
+        if previous is None:
+            config.pop(key, None)
+        else:
+            config[key] = previous
     return config, bool(touched)
 
 
@@ -118,8 +121,10 @@ def _tool_version_rows(bind) -> list[tuple[str, object]]:
 def _offline_upgrade_sql() -> None:
     dialect = op.get_context().dialect.name
     if dialect != "postgresql":
-        op.execute(sa.text("-- 20261211_02: offline backfill SQL is emitted for PostgreSQL only"))
-        return
+        raise RuntimeError(
+            "20261211_02 offline SQL is only supported for PostgreSQL; "
+            f"dialect {dialect} must run the backfill online"
+        )
     schema = json.dumps(BOX_SCHEMA, ensure_ascii=False).replace("'", "''")
     for key in ("input_schema", "parameters_schema"):
         op.execute(

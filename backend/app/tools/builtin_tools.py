@@ -383,6 +383,32 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     return models
 
 
+
+def _vina_box_from_ligands(ligand_paths: list[Path]) -> tuple[dict[str, float], dict[str, float]]:
+    """多条配体记录共用搜索盒：用全部原子坐标的包络计算。"""
+    coordinates: list[tuple[float, float, float]] = []
+    for ligand_path in ligand_paths:
+        coordinates.extend(_pdb_coordinates(ligand_path))
+    if not coordinates:
+        raise ValidationException("Vina docking 无法从 ligand_pdb 读取坐标")
+
+    xs = [coord[0] for coord in coordinates]
+    ys = [coord[1] for coord in coordinates]
+    zs = [coord[2] for coord in coordinates]
+    center = {
+        "x": round((max(xs) + min(xs)) / 2, 3),
+        "y": round((max(ys) + min(ys)) / 2, 3),
+        "z": round((max(zs) + min(zs)) / 2, 3),
+    }
+    default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
+    padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
+    size = {
+        "x": round(max(default_size, max(xs) - min(xs) + padding), 3),
+        "y": round(max(default_size, max(ys) - min(ys) + padding), 3),
+        "z": round(max(default_size, max(zs) - min(zs) + padding), 3),
+    }
+    return center, size
+
 def _vina_box_from_params(
     params: dict[str, Any] | None,
 ) -> tuple[dict[str, float] | None, dict[str, float] | None]:
@@ -432,7 +458,7 @@ def run_vina_docking_with_tool(
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
         if explicit_center is not None:
             center = explicit_center
-            size = explicit_size or _vina_box_from_ligand(ligand_models[0])[1]
+            size = explicit_size or _vina_box_from_ligands(ligand_models)[1]
         elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
             center, size = _vina_box_from_ligand(ligand_models[0])
             size = explicit_size or size
