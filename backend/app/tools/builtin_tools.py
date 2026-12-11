@@ -333,25 +333,14 @@ def _require_3d_conformer(molecule: object, filename: str) -> None:
         )
 
 
-def _require_non_flat_geometry(molecule: object, filename: str) -> None:
-    """MOL2 阅读器可能把平面描绘标成 3D；再用坐标跨度兜底。"""
-    from rdkit import Chem
-
-    assert isinstance(molecule, Chem.Mol)
-    conformer = molecule.GetConformer()
-    zs = [conformer.GetAtomPosition(index).z for index in range(molecule.GetNumAtoms())]
-    if max(zs) - min(zs) < 1e-6:
-        raise ValidationException(
-            f"Vina docking 的配体 {filename} 缺少 3D 构象，请先用内置 RDKit 构象生成工具处理"
-        )
-
-
 def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[Path]:
     """把契约允许的配体格式转成一批 PDB；每个分子一个文件，避免丢 CONECT。"""
     suffix = ligand_path.suffix.lower()
     if suffix in {".mol", ".mol2"}:
         from rdkit import Chem
 
+        if suffix == ".mol2" and ligand_path.read_text(errors="ignore").count("@<TRIPOS>MOLECULE") > 1:
+            raise ValidationException("Vina docking 的 MOL2 仅支持单分子文件，请拆分为多个文件或改用 SDF")
         if suffix == ".mol2":
             molecule = Chem.MolFromMol2File(str(ligand_path), sanitize=False, removeHs=False)
         else:
@@ -359,8 +348,6 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
         if molecule is None:
             raise ValidationException(f"Vina docking 无法读取配体文件 {ligand_path.name}")
         _require_3d_conformer(molecule, ligand_path.name)
-        if suffix == ".mol2":
-            _require_non_flat_geometry(molecule, ligand_path.name)
         materialized = target_dir / "ligand_from_structure.pdb"
         materialized.write_text(Chem.MolToPDBBlock(molecule), encoding="utf-8")
         return [materialized]
@@ -432,15 +419,20 @@ def run_vina_docking_with_tool(
     if not ligand_path.exists() or not ligand_path.is_file():
         raise ValidationException("Vina docking 缺少 ligand_pdb 输入文件")
 
+    explicit_center, explicit_size = box or (None, None)
+    if (
+        explicit_center is None
+        and ligand_path.suffix.lower() in {".sdf", ".sd"}
+        and len(_split_sdf_records_bytes(ligand_path.read_bytes())) > 1
+    ):
+        raise ValidationException("多分子 SDF 需要显式指定对接盒中心（center_x/center_y/center_z）")
+
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
-        explicit_center, explicit_size = box or (None, None)
-        if explicit_center is None and ligand_path.suffix.lower() in {".sdf", ".sd"} and len(ligand_models) > 1:
-            raise ValidationException("多分子 SDF 需要显式指定对接盒中心（center_x/center_y/center_z）")
         if explicit_center is not None:
             center = explicit_center
-            size = explicit_size or {"x": 22.0, "y": 22.0, "z": 22.0}
+            size = explicit_size or _vina_box_from_ligand(ligand_models[0])[1]
         elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
             center, size = _vina_box_from_ligand(ligand_models[0])
             size = explicit_size or size

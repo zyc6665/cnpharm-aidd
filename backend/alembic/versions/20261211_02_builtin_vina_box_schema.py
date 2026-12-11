@@ -27,7 +27,7 @@ SLUG = "builtin-vina-docking"
 
 BOX_SCHEMA: dict = {
     "type": "object",
-    "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标。",
+    "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标，多分子 SDF 必须显式给中心。",
     "properties": {
         "center_x": {"type": "number", "title": "口袋中心 X (Å)"},
         "center_y": {"type": "number", "title": "口袋中心 Y (Å)"},
@@ -118,16 +118,16 @@ def _tool_version_rows(bind) -> list[tuple[str, object]]:
 def _offline_upgrade_sql() -> None:
     dialect = op.get_context().dialect.name
     if dialect != "postgresql":
-        op.execute(sa.text("-- 20261211_02: offline 回填仅支持 PostgreSQL 在线/离线生成"))
+        op.execute(sa.text("-- 20261211_02: offline backfill SQL is emitted for PostgreSQL only"))
         return
     schema = json.dumps(BOX_SCHEMA, ensure_ascii=False).replace("'", "''")
     for key in ("input_schema", "parameters_schema"):
         op.execute(
             sa.text(
-                "UPDATE tool_versions SET config = jsonb_set(config, "
+                "UPDATE tool_versions SET config = jsonb_set(config::jsonb, "
                 f"'{{{key}}}', CAST('{schema}' AS jsonb), true) "
                 "WHERE tool_id IN (SELECT id FROM tools WHERE slug = 'builtin-vina-docking') "
-                f"AND NOT (config ? '{key}')"
+                f"AND NOT ((config::jsonb) ? '{key}')"
             )
         )
 
@@ -148,8 +148,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     if _is_offline():
-        op.execute(sa.text("-- 20261211_02: offline 回滚需在线执行（需读取标记键）"))
-        return
+        raise RuntimeError("20261211_02 offline downgrade requires a live database to read backfill markers")
     bind = op.get_bind()
     for version_id, raw_config in _tool_version_rows(bind):
         config, changed = _backfill_config(raw_config, forward=False)

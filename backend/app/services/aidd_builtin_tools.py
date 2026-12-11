@@ -201,7 +201,7 @@ def _capability_config(tool_slug: str) -> dict:
     if tool_slug == "builtin-vina-docking":
         box_schema = {
             "type": "object",
-            "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标。",
+            "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标，多分子 SDF 必须显式给中心。",
             "properties": {
                 "center_x": {"type": "number", "title": "口袋中心 X (Å)"},
                 "center_y": {"type": "number", "title": "口袋中心 Y (Å)"},
