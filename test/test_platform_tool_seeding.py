@@ -48,6 +48,13 @@ EXPECTED_TOOL_SLUGS = frozenset(
         "therapainter-peptide-prediction",
         "gromacs-md",
         "gmx-mmpbsa",
+        "ligand-preparation",
+        "protein-preparation",
+        "rdkit-conformer",
+        "rdkit-properties",
+        "sdf-to-pdb",
+        "sdf-to-smiles-csv",
+        "vina-docking",
     }
 )
 

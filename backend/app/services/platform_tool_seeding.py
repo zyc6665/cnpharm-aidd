@@ -44,6 +44,8 @@
 
 from __future__ import annotations
 
+import os
+
 import copy
 import importlib.util
 import inspect
@@ -59,6 +61,7 @@ import sqlalchemy as sa
 
 from app.common.time import utcnow
 from app.config import settings
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,14 @@ REQUIRED_TOOL_SLUGS = (
     "therapainter-peptide-prediction",
     "gromacs-md",
     "gmx-mmpbsa",
+    # 原内置工具（抽离到通用 toolchain 镜像，标准 Tool Package 注册）
+    "ligand-preparation",
+    "protein-preparation",
+    "rdkit-conformer",
+    "rdkit-properties",
+    "sdf-to-pdb",
+    "sdf-to-smiles-csv",
+    "vina-docking",
 )
 
 # 每个平台工具的单次执行时限（分钟）。**这是唯一真源**：seeding 与迁移
@@ -103,6 +114,14 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     "therapainter-peptide-prediction": 240,
     # 虚拟筛选：对接是 CPU 任务，分子数上千时要几十分钟。
     "autodock-vina-docking": 240,
+    # 原内置轻工具：单次执行远小于 60 分钟，统一按平台默认上限登记
+    "ligand-preparation": 60,
+    "protein-preparation": 60,
+    "rdkit-conformer": 60,
+    "rdkit-properties": 60,
+    "sdf-to-pdb": 60,
+    "sdf-to-smiles-csv": 60,
+    "vina-docking": 60,
 }
 
 DEFAULT_TOOL_TIMEOUT_MINUTES = 60
@@ -483,6 +502,21 @@ def _load_head_models() -> dict[str, dict]:
             if spec.get("new_changelog") is not None:
                 model["changelog"] = spec["new_changelog"]
 
+    # 通用 toolchain 工具：定义是静态 Python 数据，不再从迁移模块加载。
+    image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
+    for model in TOOLCHAIN_TOOL_MODELS:
+        item = copy.deepcopy(model)
+        if image and image != "__TOOLCHAIN_IMAGE__":
+            item["config"]["image"] = image
+            manifest = item["config"].get("tool_package_manifest")
+            if isinstance(manifest, dict):
+                runtime = manifest.setdefault("runtime", {})
+                artifacts = runtime.setdefault("artifacts", {})
+                for key in ("primary", "fallback"):
+                    target = artifacts.setdefault(key, {})
+                    target["image"] = image
+                    target["image_digest"] = image
+        models[item["slug"]] = item
     return models
 
 
