@@ -305,17 +305,43 @@ def _vina_input_file(
     return None
 
 
+def _split_sdf_records_bytes(raw: bytes) -> list[bytes]:
+    """按独占一行的 ``$$$$`` 切分；属性值里的同名字串不算分隔符。"""
+    normalized = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    records: list[list[bytes]] = []
+    current: list[bytes] = []
+    for line in normalized.split(b"\n"):
+        if line.strip() == b"$$$$":
+            if any(item.strip() for item in current):
+                records.append(current)
+            current = []
+            continue
+        current.append(line)
+    if any(item.strip() for item in current):
+        records.append(current)
+    return [b"\n".join(record) for record in records if any(item.strip() for item in record)]
+
+
 def _materialize_ligand_pdb(ligand_path: Path, target_dir: Path) -> Path:
-    """Vina 内部按 PDB 拆分多分子；契约槽位给的是 SDF，这里统一转成 PDB。"""
+    """Vina 内部按 PDB 拆分多分子；契约槽位可能给 SDF/MOL/MOL2，这里统一转 PDB。"""
     suffix = ligand_path.suffix.lower()
+    if suffix in {".mol", ".mol2"}:
+        from rdkit import Chem
+
+        if suffix == ".mol2":
+            molecule = Chem.MolFromMol2File(str(ligand_path), sanitize=False, removeHs=False)
+        else:
+            molecule = Chem.MolFromMolFile(str(ligand_path), sanitize=False, removeHs=False)
+        if molecule is None:
+            raise ValidationException(f"Vina docking 无法读取配体文件 {ligand_path.name}")
+        materialized = target_dir / "ligand_from_structure.pdb"
+        materialized.write_text(Chem.MolToPDBBlock(molecule), encoding="utf-8")
+        return materialized
+
     if suffix not in {".sdf", ".sd"}:
         return ligand_path
 
-    records = [
-        record.strip()
-        for record in ligand_path.read_bytes().split(b"$$$$")
-        if record.strip()
-    ]
+    records = _split_sdf_records_bytes(ligand_path.read_bytes())
     if not records:
         raise ValidationException("Vina docking 的配体 SDF 中没有可用分子")
 
@@ -343,7 +369,9 @@ def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[st
         center, size = _vina_box_from_ligand(ligand_pdb_path)
 
         if protein_path.suffix.lower() == ".pdbqt":
-            receptor_pdbqt = protein_path
+            # 固定临时文件名：兼容 AIDD_VINA_COMMAND 里未加引号的 {receptor}。
+            receptor_pdbqt = tmp_path / "receptor.pdbqt"
+            shutil.copyfile(protein_path, receptor_pdbqt)
         else:
             receptor_pdbqt = tmp_path / "receptor.pdbqt"
             _convert_pdb_to_pdbqt(protein_path, receptor_pdbqt, rigid=True)

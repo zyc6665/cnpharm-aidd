@@ -25,7 +25,14 @@ def normalize_pdb_block(pdb_text: str) -> str:
 
 def first_sdf_record_bytes(sdf_content: bytes) -> bytes:
     """Return the first SDF record with the required three-line header."""
-    first_record = sdf_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"$$$$", 1)[0]
+    normalized_content = sdf_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    record_lines: list[bytes] = []
+    for line in normalized_content.split(b"\n"):
+        # 分隔符必须独占一行，属性值里的 `$$$$` 子串不能截断记录。
+        if line.strip() == b"$$$$":
+            break
+        record_lines.append(line)
+    first_record = b"\n".join(record_lines)
     if not first_record.strip():
         raise ValidationException("SDF 文件为空")
 

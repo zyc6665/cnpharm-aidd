@@ -819,3 +819,12 @@ def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: p
     assert content.count("MODEL") == 2
     assert content.count("ENDMDL") == 2
     assert len(converted) == 2
+
+
+def test_split_sdf_records_ignores_delimiter_inside_property() -> None:
+    raw = b"mol-a\n> <note>\n$$$$ appears in text\n\n$$$$\nmol-b\n\n$$$$\n"
+
+    records = builtin_tools._split_sdf_records_bytes(raw)
+
+    assert len(records) == 2
+    assert b"$$$$ appears in text" in records[0]
