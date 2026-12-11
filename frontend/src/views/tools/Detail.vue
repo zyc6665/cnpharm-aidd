@@ -102,6 +102,7 @@
                   :allow-uploads="true"
                   :tool-id="tool?.id"
                   :tool-slug="tool?.slug"
+                  :example-files="exampleFiles"
                   :get-file-accept="getFileAccept"
                   :is-file-field-satisfied="isFileFieldSatisfied"
                   :required-message="requiredFieldMessage"
@@ -111,6 +112,7 @@
                   @update-standard-upload-list="handleStandardInputFileListChange"
                   @update:file-list="handleFileListChange"
                   @update:selected-artifact="handleArtifactSelection"
+                  @clear-example="clearExampleFile"
                 >
                   <template #file-field-extra="{ fieldKey, property }">
                     <ToolFileFieldExtras
