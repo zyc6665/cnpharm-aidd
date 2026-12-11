@@ -54,8 +54,19 @@
           :allow-artifacts="false"
           :allow-uploads="true"
           :current-tool-slug="toolSlug"
-          @update:upload-list="(files) => emit('update-upload-list', slot.name, files)"
+          @update:upload-list="(files) => handleUploadListChange(slot.name, files)"
         />
+        <p
+          v-if="exampleFiles?.[slot.name]"
+          class="standard-artifact-example"
+          data-testid="standard-artifact-example"
+        >
+          <FileTextOutlined />
+          {{ t('tools.exampleFileBound') }}: {{ exampleFiles[slot.name]?.filename }}
+          <a-button type="link" size="small" @click="emit('clear-example', slot.name)">
+            {{ t('common.clear') }}
+          </a-button>
+        </p>
         <p
           v-if="currentProjectId && !projectArtifactsError && compatibleArtifacts(slot).length === 0"
           class="standard-artifact-empty"
@@ -70,8 +81,10 @@
 
 <script setup lang="ts">
   import type { UploadFile } from 'ant-design-vue'
+  import { FileTextOutlined } from '@ant-design/icons-vue'
   import { useI18n } from 'vue-i18n'
   import type { TypedArtifact } from '@/types/artifacts'
+  import type { FileUploadResponse } from '@/types/models'
   import {
     filterCompatibleProjectArtifacts,
     formatStandardArtifactLabel,
@@ -96,6 +109,7 @@
       uploadLists: Record<string, UploadFile[]>
       projectArtifactPlaceholder?: string
       toolSlug?: string | null
+      exampleFiles?: Record<string, FileUploadResponse | undefined>
     }>(),
     {
       currentProjectId: undefined,
@@ -103,13 +117,22 @@
       loading: false,
       projectArtifactPlaceholder: 'Select a project file',
       toolSlug: null,
+      exampleFiles: () => ({}),
     }
   )
 
   const emit = defineEmits<{
     'select-artifact': [slotName: string, versionId: string | undefined]
     'update-upload-list': [slotName: string, files: UploadFile[]]
+    'clear-example': [slotName: string]
   }>()
+
+  function handleUploadListChange(slotName: string, files: UploadFile[]) {
+    if (files.length > 0 && props.exampleFiles?.[slotName]) {
+      emit('clear-example', slotName)
+    }
+    emit('update-upload-list', slotName, files)
+  }
 
   const compatibleArtifacts = (slot: StandardArtifactInputSlot) => {
     return filterCompatibleProjectArtifacts(slot, props.projectArtifacts)
@@ -190,5 +213,14 @@
     color: @text-color-light-tertiary;
     font-size: @font-size-sm;
     line-height: 1.5;
+  }
+
+  .standard-artifact-example {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    color: @primary-color;
+    font-size: @font-size-sm;
   }
 </style>

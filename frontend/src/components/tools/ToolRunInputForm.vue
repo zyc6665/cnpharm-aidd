@@ -11,8 +11,10 @@
       :selected-artifacts="selectedStandardArtifacts"
       :upload-lists="standardInputFileList"
       :tool-slug="toolSlug"
+      :example-files="exampleFiles"
       @select-artifact="(slotName, versionId) => emit('select-standard-artifact', slotName, versionId)"
       @update-upload-list="(slotName, files) => emit('update-standard-upload-list', slotName, files)"
+      @clear-example="(slotName) => emit('clear-example', slotName)"
     />
     <ToolParameterForm
       v-if="schema"
@@ -46,7 +48,7 @@
 <script setup lang="ts">
   import type { UploadFile } from 'ant-design-vue'
   import type { TypedArtifact } from '@/types/artifacts'
-  import type { ArtifactFile, SchemaProperty, ToolSchema } from '@/types/models'
+  import type { ArtifactFile, FileUploadResponse, SchemaProperty, ToolSchema } from '@/types/models'
   import type { WorkflowArtifactSelectionPath } from '@/workflow/artifact-hierarchy'
   import type { StandardArtifactInputSlot } from '@/domain/tools'
   import StandardArtifactInputs from './StandardArtifactInputs.vue'
@@ -80,6 +82,7 @@
       requiredMessage?: (title: string) => string
       minLengthMessage?: (min: number) => string
       maxLengthMessage?: (max: number) => string
+      exampleFiles?: Record<string, FileUploadResponse | undefined>
     }>(),
     {
       schema: undefined,
@@ -100,6 +103,7 @@
       requiredMessage: undefined,
       minLengthMessage: undefined,
       maxLengthMessage: undefined,
+      exampleFiles: () => ({}),
     }
   )
 
@@ -108,5 +112,6 @@
     'update-standard-upload-list': [slotName: string, files: UploadFile[]]
     'update:fileList': [key: string, files: UploadFile[]]
     'update:selectedArtifact': [key: string, artifact: ArtifactFile | null]
+    'clear-example': [slotName: string]
   }>()
 </script>
