@@ -2910,7 +2910,7 @@ export default {
       engineVina: 'AutoDock Vina',
       engineGnina: 'GNINA (CNN)',
       engineBuiltinVina: '内置 Vina（平台模型包）',
-      builtinVinaHint: '内置 Vina 走平台模型包直接提交：输入槽位按工具契约渲染（protein / ligand），不会复用 AutoDock 的槽位。',
+      builtinVinaHint: '内置 Vina 走平台模型包直接提交：输入槽位按工具契约渲染（protein / ligand），不会复用 AutoDock 的槽位；可填口袋中心/尺寸，多分子 SDF 必须填中心。',
       builtinVinaUnavailable: '内置 Vina 尚未注册或未公开，暂时无法提交。',
       builtinVinaMissingInputs: '请先为必填输入槽位选择项目文件或上传文件：{fields}',
       builtinVinaNoProject: '未选择项目时只能上传本地文件；选择项目后可直接绑定项目产物。',
