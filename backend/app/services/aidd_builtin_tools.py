@@ -197,6 +197,20 @@ def _capability_config(tool_slug: str) -> dict:
             ],
         }
     if tool_slug == "builtin-vina-docking":
+        config["parameters_schema"] = {
+            "type": "object",
+            "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标。",
+            "properties": {
+                "center_x": {"type": "number", "title": "口袋中心 X (Å)"},
+                "center_y": {"type": "number", "title": "口袋中心 Y (Å)"},
+                "center_z": {"type": "number", "title": "口袋中心 Z (Å)"},
+                "size_x": {"type": "number", "title": "搜索盒边长 X (Å)", "minimum": 1, "maximum": 126, "default": 22},
+                "size_y": {"type": "number", "title": "搜索盒边长 Y (Å)", "minimum": 1, "maximum": 126, "default": 22},
+                "size_z": {"type": "number", "title": "搜索盒边长 Z (Å)", "minimum": 1, "maximum": 126, "default": 22},
+            },
+            "required": [],
+            "additionalProperties": False,
+        }
         config["artifacts"] = {
             "inputs": [
                 {

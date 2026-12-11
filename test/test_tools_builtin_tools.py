@@ -782,7 +782,7 @@ def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypat
 
     calls: list[tuple[Path, Path]] = []
 
-    def fake_run(protein_path: Path, ligand_path: Path) -> dict[str, object]:
+    def fake_run(protein_path: Path, ligand_path: Path, box=None) -> dict[str, object]:
         calls.append((protein_path, ligand_path))
         return {"scores": []}
 
@@ -845,3 +845,17 @@ def test_require_3d_conformer_rejects_flat_ligand() -> None:
 
     with pytest.raises(ValidationException, match="3D 构象"):
         builtin_tools._require_3d_conformer(molecule, "flat.sdf")
+
+
+def test_vina_box_from_params_prefers_explicit_center() -> None:
+    box = builtin_tools._vina_box_from_params(
+        {"center_x": "1", "center_y": 2, "center_z": "3", "size_x": 30}
+    )
+
+    assert box == ({"x": 1.0, "y": 2.0, "z": 3.0}, {"x": 30.0, "y": 22.0, "z": 22.0})
+    assert builtin_tools._vina_box_from_params({"size_x": 30}) is None
+
+
+def test_vina_box_from_params_rejects_partial_center() -> None:
+    with pytest.raises(ValidationException, match="center_x"):
+        builtin_tools._vina_box_from_params({"center_x": 1})
