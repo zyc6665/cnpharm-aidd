@@ -242,3 +242,63 @@ async def test_example_schema_is_resolved_for_target_version(
     data = response.json()["data"]
     assert data["slots"] == [{"name": "protein_pdb", "required": True}]
     assert data["parameters_schema"]["properties"]["ph"]["type"] == "number"
+
+
+@pytest.mark.asyncio
+async def test_admin_example_writes_audit_records(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    tool: Tool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """创建/上传/删除示例都要留管理端审计（#404）。"""
+    from app.api.v1 import tools_admin as tools_admin_module
+    from app.common.enums import AUDIT_ACTION, RESOURCE_TYPE
+
+    class _Recorder:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def log_admin_operation(self, **kwargs) -> None:
+            self.calls.append(kwargs)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(tools_admin_module, "get_audit_logger", lambda: recorder)
+
+    auth = {"Authorization": "Bearer admin-token"}
+    version_id = tool.current_version_id
+
+    created = await api_client.post(
+        f"/api/v1/tools/{tool.id}/versions/{version_id}/examples",
+        json={"name": "audited", "params": {"ph": 7.4}},
+        headers=auth,
+    )
+    assert created.status_code == 200, created.text
+    example_id = created.json()["data"]["id"]
+
+    uploaded = await api_client.post(
+        f"/api/v1/tools/{tool.id}/versions/{version_id}/examples/{example_id}/files",
+        params={"field": "protein_pdb"},
+        files={"file": ("protein.pdb", b"ATOM      1  N\n", "chemical/x-pdb")},
+        headers=auth,
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+    deleted = await api_client.delete(
+        f"/api/v1/tools/{tool.id}/versions/{version_id}/examples/{example_id}",
+        headers=auth,
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    assert [call["action"] for call in recorder.calls] == [
+        AUDIT_ACTION.ADMIN_TOOL_CREATE,
+        AUDIT_ACTION.ADMIN_TOOL_UPDATE,
+        AUDIT_ACTION.DELETE,
+    ]
+    for call, example_id_expected in zip(
+        recorder.calls, [example_id, example_id, example_id], strict=True
+    ):
+        assert call["target_type"] == RESOURCE_TYPE.TOOL
+        assert call["target_id"] == tool.id
+        assert call["changes"]["example_id"] == example_id_expected
+        assert call["changes"]["version_id"] == version_id

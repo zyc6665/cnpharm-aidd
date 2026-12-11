@@ -210,6 +210,17 @@ async def create_version_example(
         await db.rollback()
         raise ConflictException("该工具版本下已存在同名示例") from exc
     await db.refresh(example)
+    get_audit_logger().log_admin_operation(
+        admin_id=str(current_user.id),
+        action=AuditAction.ADMIN_TOOL_CREATE,
+        target_type=ResourceType.TOOL,
+        target_id=tool_id,
+        changes={
+            "version_id": version_id,
+            "example_id": str(example.id),
+            "name": example.name,
+        },
+    )
     return success_response(
         data=await _serialize_example(db, tool, example, version), message="示例已创建"
     )
@@ -246,6 +257,22 @@ async def upload_version_example_file(
     updated = result.example
     await db.refresh(updated)
     await example_inputs.purge_retired_files(db, result.retired_file_ids)
+    stored_file = next(
+        (item for item in example_inputs.example_files(updated) if item["field"] == field),
+        None,
+    )
+    get_audit_logger().log_admin_operation(
+        admin_id=str(current_user.id),
+        action=AuditAction.ADMIN_TOOL_UPDATE,
+        target_type=ResourceType.TOOL,
+        target_id=tool_id,
+        changes={
+            "version_id": version_id,
+            "example_id": str(updated.id),
+            "field": field,
+            "filename": stored_file["filename"] if stored_file else (file.filename or field),
+        },
+    )
     return success_response(
         data=await _serialize_example(db, tool, updated, version), message="示例文件已上传"
     )
@@ -264,9 +291,22 @@ async def delete_version_example(
     tool = await load_tool_for_response(db, tool_id)
     version = await example_inputs.get_tool_version(db, tool, version_id)
     example = await example_inputs.get_example(db, version, example_id)
+    example_name = example.name
     retired = await example_inputs.delete_example(db, example)
     await db.commit()
     await example_inputs.purge_retired_files(db, retired)
+    get_audit_logger().log_admin_operation(
+        admin_id=str(current_user.id),
+        action=AuditAction.DELETE,
+        target_type=ResourceType.TOOL,
+        target_id=tool_id,
+        changes={
+            "version_id": version_id,
+            "example_id": example_id,
+            "name": example_name,
+            "retired_files": retired,
+        },
+    )
     return success_response(message="示例已删除")
 
 

@@ -261,6 +261,8 @@ async def test_delete_example_removes_files_and_reference_guard(
     retired = await db_session.get(FileModel, file_id)
     assert retired is not None
     assert retired.deleted_at is not None
+    # 退役后必须解除 permanent，否则生命周期任务会先判 permanent 跳过，永不回收。
+    assert retired.is_permanent is False
     remaining = (
         await db_session.execute(
             select(ToolExampleInput).where(ToolExampleInput.id == example.id)
@@ -407,3 +409,37 @@ async def test_relative_local_storage_path_roundtrip(
     copied = await db_session.get(FileModel, applied.files["protein_pdb"].id)
     assert copied is not None
     assert Path(copied.storage_path).is_file()
+
+
+@pytest.mark.asyncio
+async def test_pure_parameter_example_is_usable(db_session: AsyncSession) -> None:
+    """契约里没有必填文件槽位时，只配参数的示例也应可用（#404）。"""
+    owner, tool, version = await _create_tool(db_session)
+    version.config = {
+        "type": "k8s_job",
+        "tool_package_manifest": {
+            "api_version": "aidd.platform/tool-package",
+            "kind": "ToolPackage",
+            "metadata": {"slug": "example-tool", "name": "Example Tool", "version": "1.0.0"},
+            "artifacts": {"inputs": [], "outputs": []},
+            "parameters_schema": {
+                "type": "object",
+                "properties": {"ph": {"type": "number"}},
+                "additionalProperties": False,
+            },
+        },
+    }
+    await db_session.flush()
+    await db_session.refresh(version)
+
+    example = await service.create_example(
+        db_session,
+        tool,
+        version,
+        name="params-only",
+        description=None,
+        params={"ph": 7.0},
+        created_by=owner.id,
+    )
+
+    assert service.example_is_usable(tool, example, version) is True

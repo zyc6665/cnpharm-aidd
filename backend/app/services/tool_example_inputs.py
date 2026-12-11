@@ -416,6 +416,10 @@ async def _retire_stored_file(db: AsyncSession, file_id: str) -> None:
         return
     record.deleted_at = utcnow()
     record.is_public = False
+    # 示例文件创建时按「原件」标记 is_permanent，避免被过期清理误删；
+    # 退役后引用已由 ToolExampleInput.files 摘掉，必须解除 permanent，
+    # 否则 lifecycle_manager 会先判 permanent 直接跳过，blob 与 files 行永远不回收。
+    record.is_permanent = False
 
 
 async def delete_example(db: AsyncSession, example: ToolExampleInput) -> list[str]:
