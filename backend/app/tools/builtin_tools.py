@@ -311,7 +311,7 @@ def _split_sdf_records_bytes(raw: bytes) -> list[bytes]:
     records: list[list[bytes]] = []
     current: list[bytes] = []
     for line in normalized.split(b"\n"):
-        if line == b"$$$$":
+        if line.rstrip() == b"$$$$":
             if any(item.strip() for item in current):
                 records.append(current)
             current = []
@@ -357,8 +357,15 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     if not records:
         raise ValidationException("Vina docking 的配体 SDF 中没有可用分子")
 
+    from rdkit import Chem
+
     models: list[Path] = []
     for index, record in enumerate(records, start=1):
+        molecule = Chem.MolFromMolBlock(
+            record.decode("utf-8", errors="replace"), sanitize=False, removeHs=False
+        )
+        if molecule is not None:
+            _require_3d_conformer(molecule, f"{ligand_path.name} 第 {index} 条记录")
         record_path = target_dir / f"ligand_record_{index}.sdf"
         record_path.write_bytes(record + b"\n$$$$\n")
         pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
@@ -402,7 +409,13 @@ def run_vina_docking_with_tool(
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
-        center, size = box or _vina_box_from_ligand(ligand_models[0])
+        if box:
+            center, size = box
+        elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
+            center, size = _vina_box_from_ligand(ligand_models[0])
+        else:
+            # 多模型 PDB 沿用整文件坐标，避免只取第一个模型导致后续模型被盒排除。
+            center, size = _vina_box_from_ligand(ligand_path)
 
         if protein_path.suffix.lower() == ".pdbqt":
             # 固定临时文件名：兼容 AIDD_VINA_COMMAND 里未加引号的 {receptor}。

@@ -837,6 +837,14 @@ def test_split_sdf_records_keeps_padded_delimiter_in_property() -> None:
     assert b"    $$$$" in records[0]
 
 
+def test_split_sdf_records_accepts_trailing_whitespace_delimiter() -> None:
+    raw = b"mol-a\n\n$$$$ \nmol-b\n\n$$$$\t\n"
+
+    records = builtin_tools._split_sdf_records_bytes(raw)
+
+    assert len(records) == 2
+
+
 def test_require_3d_conformer_rejects_flat_ligand() -> None:
     from rdkit import Chem
 
@@ -859,3 +867,16 @@ def test_vina_box_from_params_prefers_explicit_center() -> None:
 def test_vina_box_from_params_rejects_partial_center() -> None:
     with pytest.raises(ValidationException, match="center_x"):
         builtin_tools._vina_box_from_params({"center_x": 1})
+
+
+def test_materialize_sdf_rejects_2d_record(tmp_path: Path) -> None:
+    from rdkit import Chem
+
+    molecule = Chem.MolFromSmiles("CC")
+    assert molecule is not None
+    Chem.rdDepictor.Compute2DCoords(molecule)
+    sdf = tmp_path / "flat.sdf"
+    sdf.write_text(Chem.MolToMolBlock(molecule) + "\n$$$$\n", encoding="utf-8")
+
+    with pytest.raises(ValidationException, match="3D 构象"):
+        builtin_tools._materialize_ligand_pdb_models(sdf, tmp_path)

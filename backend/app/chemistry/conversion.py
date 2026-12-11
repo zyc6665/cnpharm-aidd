@@ -29,7 +29,7 @@ def first_sdf_record_bytes(sdf_content: bytes) -> bytes:
     record_lines: list[bytes] = []
     for line in normalized_content.split(b"\n"):
         # 分隔符必须独占一行，属性值里的 `$$$$` 子串不能截断记录。
-        if line == b"$$$$":
+        if line.rstrip() == b"$$$$":
             break
         record_lines.append(line)
     first_record = b"\n".join(record_lines)
