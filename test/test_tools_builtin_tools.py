@@ -772,3 +772,50 @@ class TestRunBuiltinToolDispatch:
             "builtin-query-pdbbind",
         ):
             assert slug not in builtin_tools._BUILTIN_TOOL_REGISTRY
+
+
+def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    protein = tmp_path / "protein.pdb"
+    ligand = tmp_path / "ligand.sdf"
+    protein.write_text("ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n", encoding="utf-8")
+    ligand.write_text("mol\n$$$$\n", encoding="utf-8")
+
+    calls: list[tuple[Path, Path]] = []
+
+    def fake_run(protein_path: Path, ligand_path: Path) -> dict[str, object]:
+        calls.append((protein_path, ligand_path))
+        return {"scores": []}
+
+    monkeypatch.setattr(builtin_tools, "run_vina_docking_with_tool", fake_run)
+    result = builtin_tools._run_vina_docking_tool(
+        {
+            "protein_structure@1": builtin_tools.BuiltinToolFile("p1", "protein.pdb", protein),
+            "ligand_structure@1": builtin_tools.BuiltinToolFile("l1", "ligand.sdf", ligand),
+        }
+    )
+
+    assert calls == [(protein, ligand)]
+    assert [artifact.semantic_type for artifact in result.artifacts] == [
+        "docking_report",
+        "ranking_csv",
+    ]
+
+
+def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ligand = tmp_path / "ligands.sdf"
+    ligand.write_text("mol-a\n$$$$\nmol-b\n$$$$\n", encoding="utf-8")
+    converted: list[str] = []
+
+    def fake_convert(source_path: Path) -> bytes:
+        converted.append(source_path.read_text(encoding="utf-8"))
+        return b"ATOM      1  C   LIG A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n"
+
+    monkeypatch.setattr(builtin_tools, "convert_sdf_to_pdb_with_tool", fake_convert)
+
+    materialized = builtin_tools._materialize_ligand_pdb(ligand, tmp_path)
+
+    assert materialized.name == "ligand_from_sdf.pdb"
+    content = materialized.read_text(encoding="utf-8")
+    assert content.count("MODEL") == 2
+    assert content.count("ENDMDL") == 2
+    assert len(converted) == 2

@@ -290,18 +290,64 @@ def _parse_vina_score(stdout: str) -> float | None:
     return float(fallback.group(1)) if fallback else None
 
 
+VINA_PROTEIN_INPUT_KEYS = ("protein_pdb", "protein_structure@1", "protein")
+VINA_LIGAND_INPUT_KEYS = ("ligand_pdb", "ligand_structure@1", "ligand")
+
+
+def _vina_input_file(
+    files: dict[str, BuiltinToolFile],
+    keys: tuple[str, ...],
+) -> BuiltinToolFile | None:
+    for key in keys:
+        candidate = files.get(key)
+        if candidate:
+            return candidate
+    return None
+
+
+def _materialize_ligand_pdb(ligand_path: Path, target_dir: Path) -> Path:
+    """Vina 内部按 PDB 拆分多分子；契约槽位给的是 SDF，这里统一转成 PDB。"""
+    suffix = ligand_path.suffix.lower()
+    if suffix not in {".sdf", ".sd"}:
+        return ligand_path
+
+    records = [
+        record.strip()
+        for record in ligand_path.read_bytes().split(b"$$$$")
+        if record.strip()
+    ]
+    if not records:
+        raise ValidationException("Vina docking 的配体 SDF 中没有可用分子")
+
+    model_blocks: list[str] = []
+    for index, record in enumerate(records, start=1):
+        record_path = target_dir / f"ligand_record_{index}.sdf"
+        record_path.write_bytes(record + b"\n$$$$\n")
+        pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
+        model_blocks.extend(["MODEL", *pdb_text.strip().splitlines(), "ENDMDL"])
+
+    materialized = target_dir / "ligand_from_sdf.pdb"
+    materialized.write_text("\n".join([*model_blocks, "END", ""]), encoding="utf-8")
+    return materialized
+
+
 def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[str, object]:
     if not protein_path.exists() or not protein_path.is_file():
         raise ValidationException("Vina docking 缺少 protein_pdb 输入文件")
     if not ligand_path.exists() or not ligand_path.is_file():
         raise ValidationException("Vina docking 缺少 ligand_pdb 输入文件")
 
-    center, size = _vina_box_from_ligand(ligand_path)
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        receptor_pdbqt = tmp_path / "receptor.pdbqt"
-        _convert_pdb_to_pdbqt(protein_path, receptor_pdbqt, rigid=True)
-        ligand_models = _split_ligand_pdb_models(ligand_path, tmp_path)
+        ligand_pdb_path = _materialize_ligand_pdb(ligand_path, tmp_path)
+        center, size = _vina_box_from_ligand(ligand_pdb_path)
+
+        if protein_path.suffix.lower() == ".pdbqt":
+            receptor_pdbqt = protein_path
+        else:
+            receptor_pdbqt = tmp_path / "receptor.pdbqt"
+            _convert_pdb_to_pdbqt(protein_path, receptor_pdbqt, rigid=True)
+        ligand_models = _split_ligand_pdb_models(ligand_pdb_path, tmp_path)
 
         command_template = os.environ.get("AIDD_VINA_COMMAND")
         scores: list[dict[str, object]] = []
@@ -526,10 +572,12 @@ def _run_sdf_to_pdb_tool(files: dict[str, BuiltinToolFile]) -> BuiltinToolResult
 
 
 def _run_vina_docking_tool(files: dict[str, BuiltinToolFile]) -> BuiltinToolResult:
-    protein_file = files.get("protein_pdb")
-    ligand_file = files.get("ligand_pdb")
+    protein_file = _vina_input_file(files, VINA_PROTEIN_INPUT_KEYS)
+    ligand_file = _vina_input_file(files, VINA_LIGAND_INPUT_KEYS)
     if not protein_file or not ligand_file:
-        raise ValidationException("Vina docking 缺少 protein_pdb 或 ligand_pdb 输入")
+        raise ValidationException(
+            "Vina docking 缺少 protein 或 ligand 输入（支持 protein_pdb/ligand_pdb 与契约槽位键）"
+        )
 
     report = run_vina_docking_with_tool(protein_file.path, ligand_file.path)
     report.update(
