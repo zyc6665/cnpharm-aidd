@@ -32,6 +32,11 @@ ENV PATH=/opt/conda/bin:$PATH \
 COPY platform_adaptor /opt/aidd/platform_adaptor
 ADD model.tar.gz /opt/aidd/
 RUN chmod +x /opt/aidd/platform_adaptor/*.sh /opt/aidd/MolP-PC/platform_run.sh
+# 模型包里的 /opt/aidd/MolP-PC 目录可能是 0744（属主 uid 1037；`ls -ld` 实测
+# `drwxr--r-- 1 1037 1038`）。K8s Job 收紧到 drop ALL capabilities 后，root 失去
+# CAP_DAC_OVERRIDE，目录缺少 other-x 会让 platform_run.sh 报 Permission denied。
+# 统一补齐读/执行位，避免依赖宿主 uid 映射。
+RUN chmod -R a+rX /opt/aidd/MolP-PC
 # 兼容存量 DB entrypoint（/opt/sciminer/...）：新镜像提供同名符号链接
 RUN ln -sfn /opt/aidd /opt/sciminer
 

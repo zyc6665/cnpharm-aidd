@@ -315,6 +315,17 @@ def _load_head_models() -> dict[str, dict]:
     molp["version"] = molp_v12_mod.NEW_VERSION
     molp["changelog"] = molp_v12_mod.NEW_CHANGELOG
 
+    # 20261211_01：MolP-PC 1.1.3（模型目录补齐 other-x，兼容 drop ALL capabilities）。
+    # 全新库 / 重播种时当前版本由本种子创建，迁移不会命中，必须同样折叠，
+    # 否则 molp 新环境仍指向 1.1.2，platform_run.sh 继续 Permission denied。
+    molp_v13_mod = _load_migration_module("20261211_01_molp_pc_dir_permissions_image.py")
+    molp["config"] = _apply_manifest_overrides(
+        molp["config"],
+        image_digest=molp_v13_mod.NEW_DIGEST,
+    )
+    molp["version"] = molp_v13_mod.NEW_VERSION
+    molp["changelog"] = molp_v13_mod.NEW_CHANGELOG
+
     # Pocket2Mol 1.0.1：参数补 batch_size（并行采样批数）、镜像随之换 digest。
     # 不折叠的话，启动期同步会把迁移刚写好的新契约覆盖回 1.0.0。
     pocket2mol_mod = _load_migration_module("20261112_01_pocket2mol_batch_and_tool_timeouts.py")
