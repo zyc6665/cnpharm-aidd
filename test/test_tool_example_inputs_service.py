@@ -60,6 +60,9 @@ MANIFEST = {
 @pytest.fixture(autouse=True)
 def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     storage_root = tmp_path / "storage"
+    # 固定本地后端：外部导出 STORAGE_BACKEND=minio 时，_local_path() 会返回 None，
+    # 存储缺失用例就无法在临时目录里删对象（单元测试必须与真实存储隔离）。
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "local")
     monkeypatch.setattr(storage_path_module, "STORAGE_PATH", storage_root)
     monkeypatch.setattr(settings, "STORAGE_PATH", str(storage_root))
     get_storage_backend.cache_clear()
