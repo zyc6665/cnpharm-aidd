@@ -76,7 +76,7 @@ def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
 
     if forward:
         touched = {
-            key: config.get(key)
+            key: {"present": key in config, "value": config.get(key)}
             for key in ("parameters_schema", "input_schema")
             if not config.get(key)
         }
@@ -88,11 +88,11 @@ def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
         return config, False
 
     touched = config.pop(MARKER, {})
-    for key, previous in touched.items() if isinstance(touched, dict) else []:
-        if previous is None:
-            config.pop(key, None)
+    for key, state in touched.items() if isinstance(touched, dict) else []:
+        if isinstance(state, dict) and state.get("present"):
+            config[key] = state.get("value")
         else:
-            config[key] = previous
+            config.pop(key, None)
     return config, bool(touched)
 
 
@@ -125,9 +125,9 @@ def _offline_upgrade_sql() -> None:
             "20261211_02 offline SQL is only supported for PostgreSQL; "
             f"dialect {dialect} must run the backfill online"
         )
-    schema = json.dumps(BOX_SCHEMA, ensure_ascii=False).replace("'", "''")
+    schema = json.dumps(BOX_SCHEMA, ensure_ascii=True).replace("'", "''")
     for key in ("input_schema", "parameters_schema"):
-        marker = json.dumps({key: None}).replace("'", "''")
+        marker = json.dumps({key: {"present": False, "value": None}}).replace("'", "''")
         op.execute(
             sa.text(
                 "UPDATE tool_versions SET config = jsonb_set(config::jsonb, "

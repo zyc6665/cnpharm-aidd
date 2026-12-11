@@ -219,9 +219,9 @@ def _vina_box_from_ligand(ligand_path: Path) -> tuple[dict[str, float], dict[str
     default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
     padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
     size = {
-        "x": round(max(default_size, max(xs) - min(xs) + padding), 3),
-        "y": round(max(default_size, max(ys) - min(ys) + padding), 3),
-        "z": round(max(default_size, max(zs) - min(zs) + padding), 3),
+        "x": round(min(126.0, max(default_size, max(xs) - min(xs) + padding)), 3),
+        "y": round(min(126.0, max(default_size, max(ys) - min(ys) + padding)), 3),
+        "z": round(min(126.0, max(default_size, max(zs) - min(zs) + padding)), 3),
     }
     return center, size
 
@@ -408,9 +408,9 @@ def _vina_box_from_ligands(ligand_paths: list[Path]) -> tuple[dict[str, float], 
     default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
     padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
     size = {
-        "x": round(max(default_size, max(xs) - min(xs) + padding), 3),
-        "y": round(max(default_size, max(ys) - min(ys) + padding), 3),
-        "z": round(max(default_size, max(zs) - min(zs) + padding), 3),
+        "x": round(min(126.0, max(default_size, max(xs) - min(xs) + padding)), 3),
+        "y": round(min(126.0, max(default_size, max(ys) - min(ys) + padding)), 3),
+        "z": round(min(126.0, max(default_size, max(zs) - min(zs) + padding)), 3),
     }
     return center, size
 
@@ -432,7 +432,7 @@ def _vina_box_size_around(
     for axis, index in axes.items():
         values = [coord[index] for coord in coordinates]
         half_span = max(center[axis] - min(values), max(values) - center[axis])
-        size[axis] = round(max(default_size, 2 * half_span + padding), 3)
+        size[axis] = round(min(126.0, max(default_size, 2 * half_span + padding)), 3)
     return size
 
 def _vina_box_from_params(
@@ -458,6 +458,8 @@ def _vina_box_from_params(
         size = {axis: float(params.get(f"size_{axis}", 22.0)) for axis in "xyz"}
         if any(value <= 0 for value in size.values()):
             raise ValidationException("Vina docking 的对接盒尺寸必须大于 0")
+        if any(value > 126 for value in size.values()):
+            raise ValidationException("Vina docking 的对接盒尺寸不能超过 126Å")
     return center, size
 
 
@@ -489,8 +491,8 @@ def run_vina_docking_with_tool(
             center, size = _vina_box_from_ligand(ligand_models[0])
             size = explicit_size or size
         else:
-            # 多模型 PDB 沿用整文件坐标，避免只取第一个模型导致后续模型被盒排除。
-            center, size = _vina_box_from_ligand(ligand_path)
+            # 多模型 PDB 用整文件包络，避免只取第一个模型导致后续模型被盒排除。
+            center, size = _vina_box_from_ligands([ligand_path])
             size = explicit_size or size
 
         if protein_path.suffix.lower() == ".pdbqt":
