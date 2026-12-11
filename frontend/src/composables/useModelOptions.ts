@@ -8,6 +8,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { getToolList } from '@/api/tools'
 import { resolveModelFamily } from '@/domain/design/modelFamilies'
+import { resolveToolStandardInputSlots, type StandardArtifactInputSlot } from '@/domain/tools/standard-artifact-inputs'
 import { isToolSchema } from '@/domain/tools/parameterSchema'
 import type { Tool, ToolSchema } from '@/types/models'
 
@@ -22,6 +23,8 @@ export interface ModelOption {
   inputFields: string[]
   /** 标准 Artifact 输入槽名列表（用于判断是否支持如 ref_ligand 等可选槽位）。 */
   inputSlots: string[]
+  /** 标准 Artifact 输入槽完整声明（type/required/roles），用于按契约动态渲染。 */
+  inputSlotDetails: StandardArtifactInputSlot[]
   /** 该工具声明的运行参数 schema（用于按模型动态渲染参数）。 */
   parameterSchema: ToolSchema | null
 }
@@ -97,6 +100,7 @@ export function useModelOptions(
         inputSlots: (tool.contract?.artifacts?.inputs ?? [])
           .map(slot => slot.name)
           .filter((name): name is string => Boolean(name)),
+        inputSlotDetails: resolveToolStandardInputSlots(tool),
         parameterSchema: isToolSchema(tool.contract?.schema?.input)
           ? tool.contract?.schema?.input ?? null
           : null,

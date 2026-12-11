@@ -117,6 +117,24 @@ const mockModelState = vi.hoisted(() => ({
   selectedOptionRef: null as { value: unknown } | null
 }))
 
+vi.mock('@/components/tools/ToolRunInputForm.vue', () => ({
+  default: defineComponent({
+    name: 'ToolRunInputForm',
+    props: [
+      'schema',
+      'formState',
+      'standardInputSlots',
+      'currentProjectId',
+      'projectArtifacts',
+      'selectedStandardArtifacts',
+      'standardInputFileList',
+      'toolSlug'
+    ],
+    emits: ['select-standard-artifact', 'update-standard-upload-list'],
+    template: '<div class="tool-run-input-form" />'
+  })
+}))
+
 vi.mock('@/composables/useModelOptions', async () => {
   const { ref } = await import('vue')
   mockModelState.optionsRef = ref([])
@@ -2082,5 +2100,106 @@ describe('ScreenConfig input sources', () => {
     }
     expect(payload.inputBindings.protein_pdb).toBe('ver-rec-1')
     expect(payload.standardInputUploads).not.toHaveProperty('protein_pdb')
+  })
+})
+
+describe('ScreenConfig built-in Vina engine', () => {
+  const builtinOption = {
+    slug: 'builtin-vina-docking',
+    name: 'Built-in Vina',
+    isDefault: false,
+    mock: false,
+    inputFields: [],
+    inputSlots: ['protein', 'ligand'],
+    inputSlotDetails: [
+      { name: 'protein', type: 'protein_structure@1', required: true },
+      { name: 'ligand', type: 'ligand_structure@1', required: true }
+    ],
+    parameterSchema: null
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    route.params = {}
+    route.query = { tool: 'builtin-vina-docking' }
+    if (mockModelState.optionsRef) {
+      mockModelState.optionsRef.value = [
+        { ...builtinOption, slug: 'autodock-vina-docking', name: 'AutoDock Vina', inputSlots: [], inputSlotDetails: [] },
+        builtinOption
+      ]
+    }
+    if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'builtin-vina-docking'
+    if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = builtinOption
+    submitToolTaskMock.mockReset()
+    submitToolTaskMock.mockResolvedValue({ id: 'task-builtin' })
+    uploadFileMock.mockReset()
+    uploadFileMock.mockResolvedValue({ data: { id: 'file-uploaded' } })
+  })
+
+  it('preselects built-in Vina from ?tool= and renders contract slots instead of AutoDock form', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-config-receptor-source"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-config-ligand-source"]').exists()).toBe(false)
+
+    const engineSelect = wrapper.find('[data-testid="screening-engine-select"]')
+    expect((engineSelect.element as HTMLSelectElement).value).toBe('builtin-vina')
+  })
+
+  it('switches single-Vina engine to built-in Vina and back without leaving the slot form mounted', async () => {
+    route.query = {}
+    if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'autodock-vina-docking'
+    if (mockModelState.selectedOptionRef) {
+      mockModelState.selectedOptionRef.value = mockModelState.optionsRef!.value[0]
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const workflowGroup = wrapper.findAllComponents(ARadioGroupStub)[0]!
+    workflowGroup.vm.$emit('update:value', 'single-vina')
+    await flushPromises()
+
+    const engineSelect = wrapper.find('[data-testid="screening-engine-select"]')
+    await engineSelect.setValue('builtin-vina')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(true)
+
+    await engineSelect.setValue('vina')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-config-receptor-source"]').exists()).toBe(true)
+  })
+
+  it('submits contract slots without leaking AutoDock keys', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const form = wrapper.findComponent({ name: 'ToolRunInputForm' })
+    const upload = { originFileObj: new File(['ATOM'], 'protein.pdb') }
+    form.vm.$emit('update-standard-upload-list', 'protein', [upload])
+    form.vm.$emit('update-standard-upload-list', 'ligand', [
+      { originFileObj: new File(['mol'], 'ligand.sdf') }
+    ])
+    await flushPromises()
+
+    const submit = wrapper.find('[data-testid="screen-config-submit"]')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    await flushPromises()
+
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    const payload = submitToolTaskMock.mock.calls[0]![0] as {
+      toolSlug: string
+      standardInputUploads: Record<string, string>
+      inputBindings: Record<string, string>
+    }
+    expect(payload.toolSlug).toBe('builtin-vina-docking')
+    expect(payload.standardInputUploads).toEqual({
+      protein: 'file-uploaded',
+      ligand: 'file-uploaded'
+    })
+    expect(Object.keys(payload.inputBindings)).toHaveLength(0)
   })
 })

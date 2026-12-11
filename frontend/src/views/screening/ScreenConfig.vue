@@ -2,12 +2,13 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { message, type UploadFile } from 'ant-design-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import { getFileDetail, uploadFile } from '@/api/files'
 import { getAllProjectArtifacts } from '@/api/artifacts'
 import { submitToolTask } from '@/api/screening'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
+import ToolRunInputForm from '@/components/tools/ToolRunInputForm.vue'
 import FragmentSketchModal from '@/components/design/FragmentSketchModal.vue'
 import MoleculeInlineFragmentCard from '@/components/design/MoleculeInlineFragmentCard.vue'
 import PocketCoordinatePanel, {
@@ -20,6 +21,7 @@ import { useParameterMemory } from '@/composables/useParameterMemory'
 import type { ToolSchema } from '@/types/models'
 import type { TypedArtifact } from '@/types/artifacts'
 import {
+  BUILTIN_VINA_TOOL_SLUG,
   GNINA_TOOL_SLUG,
   SCREENING_PARAM_DEFAULTS,
   SCREENING_PARAM_RANGES,
@@ -66,7 +68,7 @@ const router = useRouter()
 const { t } = useI18n()
 const { options: modelOptions, selectedSlug, selectedOption, load: loadModels } = useModelOptions('docking', {
   defaultSlug: VINA_TOOL_SLUG,
-  includeSlugs: [LDDM_GENERATION_TOOL_SLUG, GNINA_TOOL_SLUG],
+  includeSlugs: [LDDM_GENERATION_TOOL_SLUG, GNINA_TOOL_SLUG, BUILTIN_VINA_TOOL_SLUG],
   initialSlug: typeof route.query.tool === 'string' ? route.query.tool : undefined
 })
 void loadModels()
@@ -78,15 +80,30 @@ const isLddmDock = computed(() => workflowMode.value === 'single-lddm')
 const isSingleVina = computed(() => workflowMode.value === 'single-vina')
 const isTemplateDock = computed(() => workflowMode.value === 'template-dock')
 
-// 对接引擎：Vina / GNINA。默认沿用 Vina，与既有行为一致。
+// 对接引擎：AutoDock Vina / GNINA / 内置 Vina。默认沿用 Vina，与既有行为一致。
+const initialToolSlug = typeof route.query.tool === 'string' ? route.query.tool : ''
 const dockingEngine = ref<DockingEngine>(
-  typeof route.query.tool === 'string' && route.query.tool === GNINA_TOOL_SLUG ? 'gnina' : 'vina'
+  initialToolSlug === GNINA_TOOL_SLUG
+    ? 'gnina'
+    : initialToolSlug === BUILTIN_VINA_TOOL_SLUG
+      ? 'builtin-vina'
+      : 'vina'
 )
+const isBuiltinVinaDock = computed(() => dockingEngine.value === 'builtin-vina')
 /** 模板对接固定由 GNINA 执行：进入该工作流后引擎被锁定，不允许切回 Vina。 */
 const dockingEngineLocked = computed(() => isTemplateDock.value)
+/** 内置 Vina 是「单工具直接提交」，只在 single-vina 工作流下暴露。 */
+const builtinVinaRegistered = computed(() =>
+  modelOptions.value.some(option => option.slug === BUILTIN_VINA_TOOL_SLUG)
+)
 const dockingEngineOptions = computed(() => [
   { label: t('screening.config.engineVina'), value: 'vina', disabled: dockingEngineLocked.value },
-  { label: t('screening.config.engineGnina'), value: 'gnina' }
+  { label: t('screening.config.engineGnina'), value: 'gnina' },
+  {
+    label: t('screening.config.engineBuiltinVina'),
+    value: 'builtin-vina',
+    disabled: dockingEngineLocked.value || !isSingleVina.value || !builtinVinaRegistered.value
+  }
 ])
 /** 后端是否已注册并发布 gnina-docking；未注册时禁止用 GNINA 提交，避免 404。 */
 const gninaRegistered = computed(() => modelOptions.value.some(option => option.slug === GNINA_TOOL_SLUG))
@@ -165,7 +182,11 @@ const templateParamsValid = computed(() =>
   templateNumConfs.value >= TEMPLATE_DOCK_RANGES.template_num_confs.min &&
   templateNumConfs.value <= TEMPLATE_DOCK_RANGES.template_num_confs.max
 )
-const engineToolSlug = computed(() => (dockingEngine.value === 'gnina' ? GNINA_TOOL_SLUG : VINA_TOOL_SLUG))
+const engineToolSlug = computed(() => {
+  if (dockingEngine.value === 'gnina') return GNINA_TOOL_SLUG
+  if (dockingEngine.value === 'builtin-vina') return BUILTIN_VINA_TOOL_SLUG
+  return VINA_TOOL_SLUG
+})
 const effectiveToolSlug = computed(() => (isLddmDock.value ? selectedSlug.value : engineToolSlug.value))
 
 const projectId = computed(() => {
@@ -983,6 +1004,53 @@ watch(
   },
   { immediate: true }
 )
+// ── 内置 Vina（builtin-vina-docking）：按契约 inputs 动态渲染，独立于 AutoDock 表单 ──
+const builtinVinaOption = computed(() => (isBuiltinVinaDock.value ? selectedOption.value : null))
+const builtinVinaSlots = computed(() => builtinVinaOption.value?.inputSlotDetails ?? [])
+const builtinVinaFormState = reactive<ParameterValues>({})
+const builtinVinaUploads = reactive<Record<string, UploadFile[]>>({})
+const builtinVinaArtifacts = reactive<Record<string, TypedArtifact | undefined>>({})
+
+watch(
+  builtinVinaOption,
+  option => {
+    for (const key of Object.keys(builtinVinaFormState)) delete builtinVinaFormState[key]
+    Object.assign(builtinVinaFormState, buildDefaultValues(option?.parameterSchema ?? null))
+    for (const key of Object.keys(builtinVinaUploads)) delete builtinVinaUploads[key]
+    for (const key of Object.keys(builtinVinaArtifacts)) delete builtinVinaArtifacts[key]
+  },
+  { immediate: true }
+)
+
+const builtinVinaParamErrors = computed(() =>
+  validateParameters(builtinVinaOption.value?.parameterSchema ?? null, builtinVinaFormState)
+)
+const builtinVinaMissingSlots = computed(() =>
+  builtinVinaSlots.value.filter(
+    slot =>
+      slot.required &&
+      !builtinVinaArtifacts[slot.name] &&
+      !(builtinVinaUploads[slot.name]?.length ?? 0)
+  )
+)
+const builtinVinaReady = computed(
+  () =>
+    Boolean(builtinVinaOption.value) &&
+    builtinVinaParamErrors.value.length === 0 &&
+    builtinVinaMissingSlots.value.length === 0
+)
+
+function handleBuiltinVinaArtifact(slotName: string, versionId: string | undefined): void {
+  builtinVinaArtifacts[slotName] = versionId
+    ? projectArtifacts.value.find(artifact => artifact.latest_version.id === versionId)
+    : undefined
+}
+
+function handleBuiltinVinaUploads(slotName: string, files: UploadFile[]): void {
+  builtinVinaUploads[slotName] = files
+  if (files.length > 0) builtinVinaArtifacts[slotName] = undefined
+}
+
 const submitting = ref(false)
 const formError = ref('')
 
@@ -1023,6 +1091,7 @@ const submitLabel = computed(() => {
 
 const canSubmit = computed(() => {
   if (submitting.value) return false
+  if (isBuiltinVinaDock.value) return builtinVinaReady.value
   if (!isLddmDock.value && dockingEngine.value === 'gnina' && !gninaRegistered.value) return false
   if (isTemplateDock.value && (!hasReferenceLigand.value || !templateParamsValid.value)) return false
   if (pharmacophoreFilter.value && (!referenceLigandReady.value || pharmacophoreParamsInvalid.value)) return false
@@ -1230,6 +1299,7 @@ function setWorkflowMode(mode: WorkflowMode): void {
   // 模板对接由 GNINA（模板约束 + CNN 打分）执行：进入即锁定引擎，
   // 避免提交 Vina 契约不认识的 template_* / cnn_scoring 等键。
   if (mode === 'template-dock') dockingEngine.value = 'gnina'
+  else if (mode !== 'single-vina' && dockingEngine.value === 'builtin-vina') dockingEngine.value = 'vina'
   selectedSlug.value = mode === 'single-lddm' ? LDDM_GENERATION_TOOL_SLUG : engineToolSlug.value
   if (mode === 'single-vina') {
     if (ligandSource.value !== 'upload') {
@@ -1255,12 +1325,15 @@ function handleWorkflowChange(value: unknown): void {
 
 function setDockingEngine(engine: DockingEngine): void {
   if (dockingEngineLocked.value && engine !== 'gnina') return
+  if (engine === 'builtin-vina' && !builtinVinaRegistered.value) return
+  // 内置 Vina 走单工具直接提交，只有 single-vina 工作流允许选中。
+  if (engine === 'builtin-vina' && !isSingleVina.value) setWorkflowMode('single-vina')
   dockingEngine.value = engine
-  if (!isLddmDock.value) selectedSlug.value = engine === 'gnina' ? GNINA_TOOL_SLUG : VINA_TOOL_SLUG
+  if (!isLddmDock.value) selectedSlug.value = engineToolSlug.value
 }
 
 function handleEngineChange(value: unknown): void {
-  if (value === 'vina' || value === 'gnina') setDockingEngine(value)
+  if (value === 'vina' || value === 'gnina' || value === 'builtin-vina') setDockingEngine(value)
 }
 
 // 外部（URL / 记住的上次选择）把 selectedSlug 切到 GNINA 时同步引擎选择。
@@ -1268,6 +1341,12 @@ watch(
   selectedSlug,
   slug => {
     if (isLddmDock.value || slug === LDDM_GENERATION_TOOL_SLUG) return
+    if (slug === BUILTIN_VINA_TOOL_SLUG) {
+      dockingEngine.value = 'builtin-vina'
+      // URL 预选内置 Vina 时直接落到单工具工作流，避免停在 library 模式下无表单。
+      if (workflowMode.value !== 'single-vina') workflowMode.value = 'single-vina'
+      return
+    }
     dockingEngine.value = slug === GNINA_TOOL_SLUG ? 'gnina' : 'vina'
   },
   { immediate: true }
@@ -1415,8 +1494,64 @@ function singleLigandBindingSlot(): string {
   return 'ligand_sdf'
 }
 
+async function submitBuiltinVina(): Promise<void> {
+  const option = builtinVinaOption.value
+  if (!option || option.slug !== BUILTIN_VINA_TOOL_SLUG) {
+    formError.value = t('screening.config.builtinVinaUnavailable')
+    return
+  }
+  if (builtinVinaParamErrors.value.length > 0) {
+    formError.value = describeParameterError(
+      option.parameterSchema,
+      builtinVinaParamErrors.value[0]!,
+      t
+    )
+    return
+  }
+  if (builtinVinaMissingSlots.value.length > 0) {
+    const missing = builtinVinaMissingSlots.value.map(slot => slot.title || slot.name).join('、')
+    formError.value = t('screening.config.builtinVinaMissingInputs', { fields: missing })
+    return
+  }
+
+  submitting.value = true
+  try {
+    const inputBindings: Record<string, string> = {}
+    const uploads: Record<string, string> = {}
+    for (const slot of builtinVinaSlots.value) {
+      const artifact = builtinVinaArtifacts[slot.name]
+      if (artifact) {
+        inputBindings[slot.name] = artifact.latest_version.id
+        continue
+      }
+      const file = builtinVinaUploads[slot.name]?.[0]?.originFileObj as File | undefined
+      if (file) {
+        uploads[slot.name] = (await uploadScreenFile(file)).data.id
+      }
+    }
+    const task = await submitToolTask({
+      toolSlug: BUILTIN_VINA_TOOL_SLUG,
+      projectId: projectId.value || undefined,
+      name: `${t('screening.config.builtinVinaTaskName')} ${new Date().toISOString().slice(0, 10)}`,
+      params: normalizeParameters(option.parameterSchema, builtinVinaFormState),
+      inputBindings,
+      standardInputUploads: uploads
+    })
+    message.success(t('screening.config.success'))
+    await router.push(`/tasks/${task.id}/results`)
+  } catch (error) {
+    formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+  } finally {
+    submitting.value = false
+  }
+}
+
 async function handleSubmit(): Promise<void> {
   formError.value = ''
+  if (isBuiltinVinaDock.value) {
+    await submitBuiltinVina()
+    return
+  }
   if (isLddmDock.value) {
     if (receptorSource.value === 'project') {
       if (!projectId.value) { formError.value = t('screening.config.needProject'); return }
@@ -1726,7 +1861,46 @@ const visibleParamFields = computed(() =>
       </div>
     </a-card>
 
-    <a-card :title="t('screening.config.inputs')">
+    <a-card
+      v-if="isBuiltinVinaDock"
+      :title="t('screening.config.inputs')"
+      data-testid="screening-builtin-vina-inputs"
+    >
+      <a-alert
+        v-if="!builtinVinaRegistered"
+        type="warning"
+        show-icon
+        :message="t('screening.config.builtinVinaUnavailable')"
+      />
+      <template v-else>
+        <p class="screen-config__hint">{{ t('screening.config.builtinVinaHint') }}</p>
+        <ToolRunInputForm
+          v-if="builtinVinaOption"
+          :schema="builtinVinaOption.parameterSchema ?? undefined"
+          :form-state="builtinVinaFormState"
+          :file-list="{}"
+          :selected-artifacts="{}"
+          :standard-input-slots="builtinVinaSlots"
+          :show-standard-artifact-inputs="true"
+          :current-project-id="projectId || undefined"
+          :project-artifacts="projectArtifacts"
+          :project-artifacts-error="false"
+          :standard-artifacts-loading="projectArtifactsLoading"
+          :selected-standard-artifacts="builtinVinaArtifacts"
+          :standard-input-file-list="builtinVinaUploads"
+          :allow-artifacts="false"
+          :allow-uploads="false"
+          :tool-slug="BUILTIN_VINA_TOOL_SLUG"
+          @select-standard-artifact="handleBuiltinVinaArtifact"
+          @update-standard-upload-list="handleBuiltinVinaUploads"
+        />
+        <p v-if="!projectId" class="screen-config__hint">
+          {{ t('screening.config.builtinVinaNoProject') }}
+        </p>
+      </template>
+    </a-card>
+
+    <a-card v-if="!isBuiltinVinaDock" :title="t('screening.config.inputs')">
       <a-form layout="vertical">
         <a-form-item :label="t('screening.config.receptor')" required>
           <a-radio-group
@@ -2353,7 +2527,7 @@ const visibleParamFields = computed(() =>
       </a-form>
     </a-card>
 
-    <a-row v-if="!isLddmDock" :gutter="16">
+    <a-row v-if="!isLddmDock && !isBuiltinVinaDock" :gutter="16">
       <a-col :xs="24" :lg="12">
         <a-card :title="t('screening.config.params')">
           <a-form layout="vertical">
