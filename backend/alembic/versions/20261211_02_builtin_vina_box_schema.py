@@ -65,21 +65,36 @@ def _load_config(value) -> dict | None:
     return None
 
 
+MARKER = "_builtin_vina_box_schema_backfilled"
+
+
 def _backfill_config(value, *, forward: bool) -> tuple[dict | None, bool]:
-    """返回 (新配置, 是否变化)；仅在字段缺失时补齐，回滚只删与自身完全一致的值。"""
+    """返回 (新配置, 是否变化)；补齐时记录改了哪些键，回滚据此精确还原。"""
     config = _load_config(value)
     if config is None or config.get("builtin_slug") != SLUG:
         return config, False
-    changed = False
-    for key in ("parameters_schema", "input_schema"):
-        if forward:
-            if not config.get(key):
-                config[key] = json.loads(json.dumps(BOX_SCHEMA))
-                changed = True
-        elif config.get(key) == BOX_SCHEMA:
-            config.pop(key, None)
-            changed = True
-    return config, changed
+
+    if forward:
+        touched = [
+            key
+            for key in ("parameters_schema", "input_schema")
+            if not config.get(key)
+        ]
+        for key in touched:
+            config[key] = json.loads(json.dumps(BOX_SCHEMA))
+        if touched:
+            config[MARKER] = touched
+            return config, True
+        return config, False
+
+    touched = config.pop(MARKER, [])
+    for key in touched if isinstance(touched, list) else []:
+        config.pop(key, None)
+    return config, bool(touched)
+
+
+def _is_offline() -> bool:
+    return bool(getattr(op.get_context(), "as_sql", False))
 
 
 def _has_tables(bind) -> bool:
@@ -100,7 +115,27 @@ def _tool_version_rows(bind) -> list[tuple[str, object]]:
     return [(row[0], row[1]) for row in rows]
 
 
+def _offline_upgrade_sql() -> None:
+    dialect = op.get_context().dialect.name
+    if dialect != "postgresql":
+        op.execute(sa.text("-- 20261211_02: offline 回填仅支持 PostgreSQL 在线/离线生成"))
+        return
+    schema = json.dumps(BOX_SCHEMA, ensure_ascii=False).replace("'", "''")
+    for key in ("input_schema", "parameters_schema"):
+        op.execute(
+            sa.text(
+                "UPDATE tool_versions SET config = jsonb_set(config, "
+                f"'{{{key}}}', CAST('{schema}' AS jsonb), true) "
+                "WHERE tool_id IN (SELECT id FROM tools WHERE slug = 'builtin-vina-docking') "
+                f"AND NOT (config ? '{key}')"
+            )
+        )
+
+
 def upgrade() -> None:
+    if _is_offline():
+        _offline_upgrade_sql()
+        return
     bind = op.get_bind()
     for version_id, raw_config in _tool_version_rows(bind):
         config, changed = _backfill_config(raw_config, forward=True)
@@ -112,6 +147,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if _is_offline():
+        op.execute(sa.text("-- 20261211_02: offline 回滚需在线执行（需读取标记键）"))
+        return
     bind = op.get_bind()
     for version_id, raw_config in _tool_version_rows(bind):
         config, changed = _backfill_config(raw_config, forward=False)

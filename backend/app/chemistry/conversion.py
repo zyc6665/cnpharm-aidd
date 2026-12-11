@@ -27,7 +27,8 @@ def first_sdf_record_bytes(sdf_content: bytes) -> bytes:
     """Return the first SDF record with the required three-line header."""
     # 只逐行读到第一个分隔符，避免对大文件 split 出整表的行列表。
     record_lines: list[bytes] = []
-    stream = io.BytesIO(sdf_content)
+    normalized = sdf_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    stream = io.BytesIO(normalized)
     while True:
         raw_line = stream.readline()
         if not raw_line:

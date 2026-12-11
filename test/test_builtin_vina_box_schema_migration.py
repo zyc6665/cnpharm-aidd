@@ -33,6 +33,10 @@ def test_backfill_adds_schema_for_old_vina_config() -> None:
     assert config is not None
     assert config["input_schema"]["properties"]["center_x"]["type"] == "number"
     assert config["parameters_schema"] == config["input_schema"]
+    assert config["_builtin_vina_box_schema_backfilled"] == [
+        "parameters_schema",
+        "input_schema",
+    ]
 
 
 def test_backfill_keeps_existing_schema() -> None:
@@ -56,6 +60,7 @@ def test_downgrade_removes_only_known_schema() -> None:
         "builtin_slug": "builtin-vina-docking",
         "input_schema": migration.BOX_SCHEMA,
         "parameters_schema": migration.BOX_SCHEMA,
+        migration.MARKER: ["parameters_schema", "input_schema"],
     }
 
     config, changed = migration._backfill_config(upgraded, forward=False)

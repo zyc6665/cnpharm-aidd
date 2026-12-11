@@ -333,6 +333,19 @@ def _require_3d_conformer(molecule: object, filename: str) -> None:
         )
 
 
+def _require_non_flat_geometry(molecule: object, filename: str) -> None:
+    """MOL2 阅读器可能把平面描绘标成 3D；再用坐标跨度兜底。"""
+    from rdkit import Chem
+
+    assert isinstance(molecule, Chem.Mol)
+    conformer = molecule.GetConformer()
+    zs = [conformer.GetAtomPosition(index).z for index in range(molecule.GetNumAtoms())]
+    if max(zs) - min(zs) < 1e-6:
+        raise ValidationException(
+            f"Vina docking 的配体 {filename} 缺少 3D 构象，请先用内置 RDKit 构象生成工具处理"
+        )
+
+
 def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[Path]:
     """把契约允许的配体格式转成一批 PDB；每个分子一个文件，避免丢 CONECT。"""
     suffix = ligand_path.suffix.lower()
@@ -346,6 +359,8 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
         if molecule is None:
             raise ValidationException(f"Vina docking 无法读取配体文件 {ligand_path.name}")
         _require_3d_conformer(molecule, ligand_path.name)
+        if suffix == ".mol2":
+            _require_non_flat_geometry(molecule, ligand_path.name)
         materialized = target_dir / "ligand_from_structure.pdb"
         materialized.write_text(Chem.MolToPDBBlock(molecule), encoding="utf-8")
         return [materialized]
@@ -361,16 +376,17 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
 
     models: list[Path] = []
     for index, record in enumerate(records, start=1):
-        # 用 SD 供应器解析，兼容标题行缺失/前导空行；解析失败不再静默放行。
+        # 先规范表头（与转换器同一份字节），再解析；解析失败不再静默放行。
+        normalized = _first_sdf_record_bytes(record + b"\n$$$$\n")
         supplier = Chem.ForwardSDMolSupplier(
-            io.BytesIO(record + b"\n$$$$\n"), sanitize=False, removeHs=False
+            io.BytesIO(normalized), sanitize=False, removeHs=False
         )
         molecule = next((item for item in supplier if item is not None), None)
         if molecule is None:
             raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录无法解析")
         _require_3d_conformer(molecule, f"{ligand_path.name} 第 {index} 条记录")
         record_path = target_dir / f"ligand_record_{index}.sdf"
-        record_path.write_bytes(record + b"\n$$$$\n")
+        record_path.write_bytes(normalized)
         pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
         if not any(line.startswith(("ATOM", "HETATM")) for line in pdb_text.splitlines()):
             raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录转换后没有原子")
