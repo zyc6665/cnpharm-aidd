@@ -812,12 +812,10 @@ def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(builtin_tools, "convert_sdf_to_pdb_with_tool", fake_convert)
 
-    materialized = builtin_tools._materialize_ligand_pdb(ligand, tmp_path)
+    models = builtin_tools._materialize_ligand_pdb_models(ligand, tmp_path)
 
-    assert materialized.name == "ligand_from_sdf.pdb"
-    content = materialized.read_text(encoding="utf-8")
-    assert content.count("MODEL") == 2
-    assert content.count("ENDMDL") == 2
+    assert [model.name for model in models] == ["ligand_model_1.pdb", "ligand_model_2.pdb"]
+    assert all("ATOM" in model.read_text(encoding="utf-8") for model in models)
     assert len(converted) == 2
 
 
@@ -828,3 +826,22 @@ def test_split_sdf_records_ignores_delimiter_inside_property() -> None:
 
     assert len(records) == 2
     assert b"$$$$ appears in text" in records[0]
+
+
+def test_split_sdf_records_keeps_padded_delimiter_in_property() -> None:
+    raw = b"mol-a\n> <note>\n    $$$$\n\n$$$$\nmol-b\n\n$$$$\n"
+
+    records = builtin_tools._split_sdf_records_bytes(raw)
+
+    assert len(records) == 2
+    assert b"    $$$$" in records[0]
+
+
+def test_require_3d_conformer_rejects_flat_ligand() -> None:
+    from rdkit import Chem
+
+    molecule = Chem.MolFromSmiles("CC")
+    assert molecule is not None
+
+    with pytest.raises(ValidationException, match="3D 构象"):
+        builtin_tools._require_3d_conformer(molecule, "flat.sdf")

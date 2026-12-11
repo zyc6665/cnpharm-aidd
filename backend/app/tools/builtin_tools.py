@@ -311,7 +311,7 @@ def _split_sdf_records_bytes(raw: bytes) -> list[bytes]:
     records: list[list[bytes]] = []
     current: list[bytes] = []
     for line in normalized.split(b"\n"):
-        if line.strip() == b"$$$$":
+        if line == b"$$$$":
             if any(item.strip() for item in current):
                 records.append(current)
             current = []
@@ -322,8 +322,19 @@ def _split_sdf_records_bytes(raw: bytes) -> list[bytes]:
     return [b"\n".join(record) for record in records if any(item.strip() for item in record)]
 
 
-def _materialize_ligand_pdb(ligand_path: Path, target_dir: Path) -> Path:
-    """Vina 内部按 PDB 拆分多分子；契约槽位可能给 SDF/MOL/MOL2，这里统一转 PDB。"""
+def _require_3d_conformer(molecule: object, filename: str) -> None:
+    from rdkit import Chem
+
+    assert isinstance(molecule, Chem.Mol)
+    conformer = molecule.GetConformer() if molecule.GetNumConformers() else None
+    if conformer is None or not conformer.Is3D():
+        raise ValidationException(
+            f"Vina docking 的配体 {filename} 缺少 3D 构象，请先用内置 RDKit 构象生成工具处理"
+        )
+
+
+def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[Path]:
+    """把契约允许的配体格式转成一批 PDB；每个分子一个文件，避免丢 CONECT。"""
     suffix = ligand_path.suffix.lower()
     if suffix in {".mol", ".mol2"}:
         from rdkit import Chem
@@ -334,27 +345,29 @@ def _materialize_ligand_pdb(ligand_path: Path, target_dir: Path) -> Path:
             molecule = Chem.MolFromMolFile(str(ligand_path), sanitize=False, removeHs=False)
         if molecule is None:
             raise ValidationException(f"Vina docking 无法读取配体文件 {ligand_path.name}")
+        _require_3d_conformer(molecule, ligand_path.name)
         materialized = target_dir / "ligand_from_structure.pdb"
         materialized.write_text(Chem.MolToPDBBlock(molecule), encoding="utf-8")
-        return materialized
+        return [materialized]
 
     if suffix not in {".sdf", ".sd"}:
-        return ligand_path
+        return _split_ligand_pdb_models(ligand_path, target_dir)
 
     records = _split_sdf_records_bytes(ligand_path.read_bytes())
     if not records:
         raise ValidationException("Vina docking 的配体 SDF 中没有可用分子")
 
-    model_blocks: list[str] = []
+    models: list[Path] = []
     for index, record in enumerate(records, start=1):
         record_path = target_dir / f"ligand_record_{index}.sdf"
         record_path.write_bytes(record + b"\n$$$$\n")
         pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
-        model_blocks.extend(["MODEL", *pdb_text.strip().splitlines(), "ENDMDL"])
-
-    materialized = target_dir / "ligand_from_sdf.pdb"
-    materialized.write_text("\n".join([*model_blocks, "END", ""]), encoding="utf-8")
-    return materialized
+        if not any(line.startswith(("ATOM", "HETATM")) for line in pdb_text.splitlines()):
+            raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录转换后没有原子")
+        model_path = target_dir / f"ligand_model_{index}.pdb"
+        model_path.write_text(pdb_text.rstrip() + "\nEND\n", encoding="utf-8")
+        models.append(model_path)
+    return models
 
 
 def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[str, object]:
@@ -365,8 +378,8 @@ def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[st
 
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        ligand_pdb_path = _materialize_ligand_pdb(ligand_path, tmp_path)
-        center, size = _vina_box_from_ligand(ligand_pdb_path)
+        ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
+        center, size = _vina_box_from_ligand(ligand_models[0])
 
         if protein_path.suffix.lower() == ".pdbqt":
             # 固定临时文件名：兼容 AIDD_VINA_COMMAND 里未加引号的 {receptor}。
@@ -375,7 +388,6 @@ def run_vina_docking_with_tool(protein_path: Path, ligand_path: Path) -> dict[st
         else:
             receptor_pdbqt = tmp_path / "receptor.pdbqt"
             _convert_pdb_to_pdbqt(protein_path, receptor_pdbqt, rigid=True)
-        ligand_models = _split_ligand_pdb_models(ligand_pdb_path, tmp_path)
 
         command_template = os.environ.get("AIDD_VINA_COMMAND")
         scores: list[dict[str, object]] = []
