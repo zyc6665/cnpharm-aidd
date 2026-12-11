@@ -339,7 +339,12 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     if suffix in {".mol", ".mol2"}:
         from rdkit import Chem
 
-        if suffix == ".mol2" and ligand_path.read_text(errors="ignore").count("@<TRIPOS>MOLECULE") > 1:
+        mol2_headers = [
+            line.strip()
+            for line in ligand_path.read_text(errors="ignore").splitlines()
+            if line.strip().startswith("@<TRIPOS>MOLECULE")
+        ]
+        if suffix == ".mol2" and len(mol2_headers) > 1:
             raise ValidationException("Vina docking 的 MOL2 仅支持单分子文件，请拆分为多个文件或改用 SDF")
         if suffix == ".mol2":
             molecule = Chem.MolFromMol2File(str(ligand_path), sanitize=False, removeHs=False)
@@ -409,6 +414,27 @@ def _vina_box_from_ligands(ligand_paths: list[Path]) -> tuple[dict[str, float], 
     }
     return center, size
 
+
+def _vina_box_size_around(
+    ligand_paths: list[Path], center: dict[str, float]
+) -> dict[str, float]:
+    """以给定中心为基准，覆盖全部配体坐标的最小盒尺寸。"""
+    coordinates: list[tuple[float, float, float]] = []
+    for ligand_path in ligand_paths:
+        coordinates.extend(_pdb_coordinates(ligand_path))
+    if not coordinates:
+        raise ValidationException("Vina docking 无法从 ligand_pdb 读取坐标")
+
+    default_size = float(os.environ.get("AIDD_VINA_BOX_SIZE", "22.5"))
+    padding = float(os.environ.get("AIDD_VINA_BOX_PADDING", "10.0"))
+    axes = {"x": 0, "y": 1, "z": 2}
+    size: dict[str, float] = {}
+    for axis, index in axes.items():
+        values = [coord[index] for coord in coordinates]
+        half_span = max(center[axis] - min(values), max(values) - center[axis])
+        size[axis] = round(max(default_size, 2 * half_span + padding), 3)
+    return size
+
 def _vina_box_from_params(
     params: dict[str, Any] | None,
 ) -> tuple[dict[str, float] | None, dict[str, float] | None]:
@@ -458,7 +484,7 @@ def run_vina_docking_with_tool(
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
         if explicit_center is not None:
             center = explicit_center
-            size = explicit_size or _vina_box_from_ligands(ligand_models)[1]
+            size = explicit_size or _vina_box_size_around(ligand_models, explicit_center)
         elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
             center, size = _vina_box_from_ligand(ligand_models[0])
             size = explicit_size or size

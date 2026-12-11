@@ -127,10 +127,14 @@ def _offline_upgrade_sql() -> None:
         )
     schema = json.dumps(BOX_SCHEMA, ensure_ascii=False).replace("'", "''")
     for key in ("input_schema", "parameters_schema"):
+        marker = json.dumps({key: None}).replace("'", "''")
         op.execute(
             sa.text(
                 "UPDATE tool_versions SET config = jsonb_set(config::jsonb, "
-                f"'{{{key}}}', CAST('{schema}' AS jsonb), true) "
+                f"'{{{key}}}', CAST('{schema}' AS jsonb), true) || "
+                "jsonb_build_object("
+                f"'{MARKER}', "
+                f"COALESCE((config::jsonb) -> '{MARKER}', '{{}}'::jsonb) || CAST('{marker}' AS jsonb)) "
                 "WHERE tool_id IN (SELECT id FROM tools WHERE slug = 'builtin-vina-docking') "
                 f"AND NOT ((config::jsonb) ? '{key}')"
             )
