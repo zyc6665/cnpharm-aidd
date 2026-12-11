@@ -140,7 +140,7 @@ async def _serialize_example(
             )
             for item in example_inputs.example_files(example)
         ],
-        usable=await example_inputs.example_is_ready(db, tool, example, version),
+        usable=await example_inputs.example_is_usable(db, tool, example, version),
         created_at=example.created_at,
     ).model_dump()
 

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -59,6 +60,9 @@ MANIFEST = {
 @pytest.fixture(autouse=True)
 def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     storage_root = tmp_path / "storage"
+    # 固定本地后端：外部导出 STORAGE_BACKEND=minio 时，_local_path() 会返回 None，
+    # 存储缺失用例就无法在临时目录里删对象（单元测试必须与真实存储隔离）。
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "local")
     monkeypatch.setattr(storage_path_module, "STORAGE_PATH", storage_root)
     monkeypatch.setattr(settings, "STORAGE_PATH", str(storage_root))
     get_storage_backend.cache_clear()
@@ -182,7 +186,7 @@ async def test_upload_rejects_unknown_field_and_makes_example_usable(
     example = upload.example
     await db_session.flush()
 
-    assert service.example_is_usable(tool, example, version)
+    assert await service.example_is_usable(db_session, tool, example, version)
     response = await service.build_storage_example_response(db_session, example)
     assert response.name == "default"
     assert response.params == {"ph": 7.4}
@@ -442,4 +446,44 @@ async def test_pure_parameter_example_is_usable(db_session: AsyncSession) -> Non
         created_by=owner.id,
     )
 
-    assert service.example_is_usable(tool, example, version) is True
+    assert await service.example_is_usable(db_session, tool, example, version) is True
+
+
+@pytest.mark.asyncio
+async def test_example_is_usable_checks_storage(db_session: AsyncSession) -> None:
+    """存储里的文件被删后应判不可用；check_storage=False 只做轻量预筛（#404 P3-1）。"""
+    owner, tool, version = await _create_tool(db_session)
+    example = await service.create_example(
+        db_session,
+        tool,
+        version,
+        name="storage-check",
+        description=None,
+        params={"ph": 7.4},
+        created_by=owner.id,
+    )
+    upload = await service.upload_example_file(
+        db_session,
+        tool,
+        version,
+        example,
+        field="protein_pdb",
+        filename="protein.pdb",
+        content_type="chemical/x-pdb",
+        content=b"ATOM      1  N   ALA A   1\n",
+    )
+    example = upload.example
+    file_id = service.example_files(example)[0]["file_id"]
+    record = await db_session.get(FileModel, file_id)
+    assert record is not None
+    local_path = service._local_path(record)
+    assert local_path is not None
+    await asyncio.to_thread(local_path.unlink)
+
+    assert await service.example_is_usable(db_session, tool, example, version) is False
+    assert (
+        await service.example_is_usable(
+            db_session, tool, example, version, check_storage=False
+        )
+        is True
+    )
