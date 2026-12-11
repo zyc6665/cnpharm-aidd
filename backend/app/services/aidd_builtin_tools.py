@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -197,6 +199,35 @@ def _capability_config(tool_slug: str) -> dict:
             ],
         }
     if tool_slug == "builtin-vina-docking":
+        box_schema = {
+            "type": "object",
+            "description": "对接搜索盒：优先使用口袋中心/尺寸；未填中心时回退到配体坐标，多分子 SDF 必须显式给中心。",
+            "properties": {
+                "center_x": {"type": "number", "title": "口袋中心 X (Å)"},
+                "center_y": {"type": "number", "title": "口袋中心 Y (Å)"},
+                "center_z": {"type": "number", "title": "口袋中心 Z (Å)"},
+                "size_x": {"type": "number", "title": "搜索盒边长 X (Å)", "minimum": 1, "maximum": 126},
+                "size_y": {"type": "number", "title": "搜索盒边长 Y (Å)", "minimum": 1, "maximum": 126},
+                "size_z": {"type": "number", "title": "搜索盒边长 Z (Å)", "minimum": 1, "maximum": 126},
+            },
+            "required": [],
+            "additionalProperties": False,
+            "allOf": [
+                {
+                    "if": {
+                        "anyOf": [
+                            {"required": ["center_x"]},
+                            {"required": ["center_y"]},
+                            {"required": ["center_z"]},
+                        ]
+                    },
+                    "then": {"required": ["center_x", "center_y", "center_z"]},
+                }
+            ],
+        }
+        # parameters_schema 供任务参数校验，input_schema 供 Tool 详情/工作流表单渲染。
+        config["parameters_schema"] = box_schema
+        config["input_schema"] = copy.deepcopy(box_schema)
         config["artifacts"] = {
             "inputs": [
                 {
@@ -262,6 +293,18 @@ async def ensure_aidd_builtin_tool(
     if existing:
         if not existing.current_version or existing.current_version.config.get("type") != "builtin":
             raise ValidationException(f"内置工具 slug 已被非内置工具占用: {tool_slug}")
+        # 老版本内置工具缺少新增参数 schema：按当前定义补齐，避免升级后表单仍为空。
+        generated = _capability_config(tool_slug)
+        config = dict(existing.current_version.config or {})
+        updated = False
+        for key in ("parameters_schema", "input_schema"):
+            if generated.get(key) and not config.get(key):
+                config[key] = copy.deepcopy(generated[key])
+                updated = True
+        if updated:
+            existing.current_version.config = config
+            db.add(existing.current_version)
+            await db.flush()
         return existing
 
     tool = Tool(
