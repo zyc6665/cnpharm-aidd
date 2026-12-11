@@ -802,8 +802,16 @@ def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypat
 
 
 def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    molecules = []
+    for seed in (1, 2):
+        molecule = Chem.AddHs(Chem.MolFromSmiles("CC"))
+        assert AllChem.EmbedMolecule(molecule, randomSeed=seed) == 0
+        molecules.append(Chem.MolToMolBlock(molecule))
     ligand = tmp_path / "ligands.sdf"
-    ligand.write_text("mol-a\n$$$$\nmol-b\n$$$$\n", encoding="utf-8")
+    ligand.write_text("".join(f"{block}\n$$$$\n" for block in molecules), encoding="utf-8")
     converted: list[str] = []
 
     def fake_convert(source_path: Path) -> bytes:
@@ -861,7 +869,10 @@ def test_vina_box_from_params_prefers_explicit_center() -> None:
     )
 
     assert box == ({"x": 1.0, "y": 2.0, "z": 3.0}, {"x": 30.0, "y": 22.0, "z": 22.0})
-    assert builtin_tools._vina_box_from_params({"size_x": 30}) is None
+    assert builtin_tools._vina_box_from_params({"size_x": 30}) == (
+        None,
+        {"x": 30.0, "y": 22.0, "z": 22.0},
+    )
 
 
 def test_vina_box_from_params_rejects_partial_center() -> None:

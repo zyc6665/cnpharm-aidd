@@ -25,9 +25,14 @@ def normalize_pdb_block(pdb_text: str) -> str:
 
 def first_sdf_record_bytes(sdf_content: bytes) -> bytes:
     """Return the first SDF record with the required three-line header."""
-    normalized_content = sdf_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    # 只逐行读到第一个分隔符，避免对大文件 split 出整表的行列表。
     record_lines: list[bytes] = []
-    for line in normalized_content.split(b"\n"):
+    stream = io.BytesIO(sdf_content)
+    while True:
+        raw_line = stream.readline()
+        if not raw_line:
+            break
+        line = raw_line.rstrip(b"\n").rstrip(b"\r")
         # 分隔符必须独占一行，属性值里的 `$$$$` 子串不能截断记录。
         if line.rstrip() == b"$$$$":
             break

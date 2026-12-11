@@ -361,11 +361,14 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
 
     models: list[Path] = []
     for index, record in enumerate(records, start=1):
-        molecule = Chem.MolFromMolBlock(
-            record.decode("utf-8", errors="replace"), sanitize=False, removeHs=False
+        # 用 SD 供应器解析，兼容标题行缺失/前导空行；解析失败不再静默放行。
+        supplier = Chem.ForwardSDMolSupplier(
+            io.BytesIO(record + b"\n$$$$\n"), sanitize=False, removeHs=False
         )
-        if molecule is not None:
-            _require_3d_conformer(molecule, f"{ligand_path.name} 第 {index} 条记录")
+        molecule = next((item for item in supplier if item is not None), None)
+        if molecule is None:
+            raise ValidationException(f"配体 {ligand_path.name} 第 {index} 条记录无法解析")
+        _require_3d_conformer(molecule, f"{ligand_path.name} 第 {index} 条记录")
         record_path = target_dir / f"ligand_record_{index}.sdf"
         record_path.write_bytes(record + b"\n$$$$\n")
         pdb_text = convert_sdf_to_pdb_with_tool(record_path).decode("utf-8", errors="replace")
@@ -377,29 +380,36 @@ def _materialize_ligand_pdb_models(ligand_path: Path, target_dir: Path) -> list[
     return models
 
 
-def _vina_box_from_params(params: dict[str, Any] | None) -> tuple[dict[str, float], dict[str, float]] | None:
+def _vina_box_from_params(
+    params: dict[str, Any] | None,
+) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+    """解析显式盒参数；中心与尺寸可分别缺省，缺省部分由配体坐标/默认值兜底。"""
     if not params:
-        return None
-    keys = ("center_x", "center_y", "center_z")
-    if not any(key in params for key in keys):
-        return None
-    try:
-        center = {key.removeprefix("center_"): float(params[key]) for key in keys}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValidationException("Vina docking 的对接盒中心需要 center_x/center_y/center_z 三个数值") from exc
-    size = {
-        axis: float(params.get(f"size_{axis}", 22.0))
-        for axis in ("x", "y", "z")
-    }
-    if any(value <= 0 for value in size.values()):
-        raise ValidationException("Vina docking 的对接盒尺寸必须大于 0")
+        return None, None
+
+    center: dict[str, float] | None = None
+    center_keys = ("center_x", "center_y", "center_z")
+    if any(key in params for key in center_keys):
+        try:
+            center = {key.removeprefix("center_"): float(params[key]) for key in center_keys}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationException(
+                "Vina docking 的对接盒中心需要 center_x/center_y/center_z 三个数值"
+            ) from exc
+
+    size: dict[str, float] | None = None
+    size_keys = ("size_x", "size_y", "size_z")
+    if any(key in params for key in size_keys):
+        size = {axis: float(params.get(f"size_{axis}", 22.0)) for axis in "xyz"}
+        if any(value <= 0 for value in size.values()):
+            raise ValidationException("Vina docking 的对接盒尺寸必须大于 0")
     return center, size
 
 
 def run_vina_docking_with_tool(
     protein_path: Path,
     ligand_path: Path,
-    box: tuple[dict[str, float], dict[str, float]] | None = None,
+    box: tuple[dict[str, float] | None, dict[str, float] | None] | None = None,
 ) -> dict[str, object]:
     if not protein_path.exists() or not protein_path.is_file():
         raise ValidationException("Vina docking 缺少 protein_pdb 输入文件")
@@ -409,13 +419,19 @@ def run_vina_docking_with_tool(
     with tempfile.TemporaryDirectory(prefix="aidd-vina-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         ligand_models = _materialize_ligand_pdb_models(ligand_path, tmp_path)
-        if box:
-            center, size = box
+        explicit_center, explicit_size = box or (None, None)
+        if explicit_center is None and ligand_path.suffix.lower() in {".sdf", ".sd"} and len(ligand_models) > 1:
+            raise ValidationException("多分子 SDF 需要显式指定对接盒中心（center_x/center_y/center_z）")
+        if explicit_center is not None:
+            center = explicit_center
+            size = explicit_size or {"x": 22.0, "y": 22.0, "z": 22.0}
         elif ligand_path.suffix.lower() in {".sdf", ".sd", ".mol", ".mol2"}:
             center, size = _vina_box_from_ligand(ligand_models[0])
+            size = explicit_size or size
         else:
             # 多模型 PDB 沿用整文件坐标，避免只取第一个模型导致后续模型被盒排除。
             center, size = _vina_box_from_ligand(ligand_path)
+            size = explicit_size or size
 
         if protein_path.suffix.lower() == ".pdbqt":
             # 固定临时文件名：兼容 AIDD_VINA_COMMAND 里未加引号的 {receptor}。
