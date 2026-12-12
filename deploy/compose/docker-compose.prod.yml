@@ -54,6 +54,7 @@ services:
     environment: &app_environment
       AIDD_TOOLCHAIN_IMAGE: ${AIDD_TOOLCHAIN_IMAGE:-}
       AIDD_TOOLCHAIN_IMAGE_VERIFIED: ${AIDD_TOOLCHAIN_IMAGE_VERIFIED:-false}
+      AIDD_DEPRECATE_LEGACY_BUILTINS: ${AIDD_DEPRECATE_LEGACY_BUILTINS:-false}
       ENVIRONMENT: production
       DEBUG: "false"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-scitool}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scitool}

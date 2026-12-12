@@ -1007,11 +1007,15 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             version_row = bind.execute(
                 sa.text("SELECT config FROM tool_versions WHERE id = :id"), {"id": row[1]}
             ).first()
-            if version_row and isinstance(version_row[0], str):
-                try:
-                    existing_config = json.loads(version_row[0])
-                except ValueError:
-                    existing_config = {}
+            if version_row:
+                raw_config = version_row[0]
+                if isinstance(raw_config, dict):
+                    existing_config = raw_config
+                elif isinstance(raw_config, str):
+                    try:
+                        existing_config = json.loads(raw_config)
+                    except ValueError:
+                        existing_config = {}
         if isinstance(existing_config, str):
             try:
                 existing_config = json.loads(existing_config)
@@ -1025,6 +1029,15 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             # 已存在但不是本 seed 创建的注册（可能是管理员自建 Tool Package）：不覆盖。
             skipped.append(f"{spec.slug}:slug-owned-by-other")
             continue
+        reusable_version_id = None
+        if spec.slug in TOOLCHAIN_SLUGS:
+            reusable = bind.execute(
+                sa.text(
+                    "SELECT id FROM tool_versions WHERE tool_id = :tool_id AND version = :version"
+                ),
+                {"tool_id": str(row[0]), "version": spec.version},
+            ).first()
+            reusable_version_id = str(reusable[0]) if reusable else None
         existing_version_number = None
         if row[1]:
             number_row = bind.execute(
@@ -1045,7 +1058,9 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             tool_id=str(row[0]),
             # 版本号变化（镜像摘要变化）时新建版本，旧版本行保持不可变。
             version_id=(
-                str(row[1])
+                reusable_version_id
+                if reusable_version_id
+                else str(row[1])
                 if row[1] and (existing_version_number == spec.version or spec.slug not in TOOLCHAIN_SLUGS)
                 else None
             ),
@@ -1053,17 +1068,33 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             now=now,
         )
         if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
+            current_row = bind.execute(
+                sa.text("SELECT current_version_id FROM tools WHERE id = :id"),
+                {"id": str(row[0])},
+            ).first()
+            if current_row and current_row[0]:
+                bind.execute(
+                    sa.text(
+                        "UPDATE tool_versions SET is_active = false, deprecated = true "
+                        "WHERE tool_id = :tool_id AND id <> :current_id"
+                    ),
+                    {"tool_id": str(row[0]), "current_id": current_row[0]},
+                )
             managed_ready.add(spec.slug)
         existing.append(spec.slug)
 
     retired: list[str] = []
-    bind.execute(
-        sa.text(
-            "CREATE TABLE IF NOT EXISTS deprecated_builtin_tool_backup ("
-            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+    retirement_enabled = os.environ.get("AIDD_DEPRECATE_LEGACY_BUILTINS", "").lower() == "true"
+    if retirement_enabled:
+        bind.execute(
+            sa.text(
+                "CREATE TABLE IF NOT EXISTS deprecated_builtin_tool_backup ("
+                "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+            )
         )
-    )
     for old_slug, new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+        if not retirement_enabled:
+            break
         if new_slug not in managed_ready:
             continue
         replacement_ready = bind.execute(

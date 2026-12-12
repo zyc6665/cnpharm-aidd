@@ -524,6 +524,7 @@ async def test_toolchain_tools_transition_from_draft_to_published_on_image_injec
 @pytest.mark.asyncio
 async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, monkeypatch) -> None:
     db, _ = seed_db
+    monkeypatch.setenv("AIDD_DEPRECATE_LEGACY_BUILTINS", "true")
     admin = await _add_admin(db)
     # 先造一条已发布的旧行，新工具在无镜像时是草稿 -> 不应下架
     db.add(
