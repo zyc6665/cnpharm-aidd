@@ -549,7 +549,7 @@ def _load_head_models() -> dict[str, dict]:
                         }
                     ],
                 )
-        if image and image != "__TOOLCHAIN_IMAGE__":
+        if image and image != "__TOOLCHAIN_IMAGE__" and "@sha256:" in image:
             item["_seed_status"] = "published"
             item["_seed_is_public"] = True
             item["config"]["image"] = image
@@ -1012,6 +1012,15 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         ).first()
         if replacement_ready is None:
             continue
+        if "deprecated_builtin_tool_backup" in set(sa.inspect(bind).get_table_names()):
+            bind.execute(
+                sa.text(
+                    "INSERT INTO deprecated_builtin_tool_backup (id, slug, status, is_public) "
+                    "SELECT id, slug, status, is_public FROM tools WHERE slug = :slug "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {"slug": old_slug},
+            )
         result = bind.execute(
             sa.text(
                 "UPDATE tools SET status = 'deprecated', is_public = false, updated_at = :now "
