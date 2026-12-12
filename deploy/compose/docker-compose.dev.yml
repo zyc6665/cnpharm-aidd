@@ -58,6 +58,8 @@ services:
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     environment: &aidd_dev_environment
+      AIDD_TOOLCHAIN_IMAGE: ${AIDD_TOOLCHAIN_IMAGE:-}
+      AIDD_TOOLCHAIN_IMAGE_VERIFIED: ${AIDD_TOOLCHAIN_IMAGE_VERIFIED:-false}
       ENVIRONMENT: development
       DEBUG: "true"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-scitool}:${POSTGRES_PASSWORD:-scitool-dev-password}@postgres:5432/${POSTGRES_DB:-scitool}

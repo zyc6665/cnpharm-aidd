@@ -197,12 +197,19 @@ def _validate_runtime_env(manifest: ToolPackageManifest, errors: list[str]) -> N
     if not primary.image_digest or not _IMAGE_DIGEST_RE.fullmatch(primary.image_digest):
         errors.append("runtime.artifacts.primary.image_digest must be sha256:<64 hex>")
 
-    if fallback.kind not in {"conda_pack", "venv_pack"}:
-        errors.append("runtime.artifacts.fallback.kind must be conda_pack or venv_pack")
-    if not fallback.uri:
-        errors.append("runtime.artifacts.fallback.uri is required")
-    if not fallback.sha256 or not _SHA256_RE.fullmatch(fallback.sha256):
-        errors.append("runtime.artifacts.fallback.sha256 must be 64 hex")
+    if fallback.kind == "container":
+        # 通用 toolchain 镜像只有容器产物，没有 conda/venv 包；退化路径直接复用同一镜像。
+        if not fallback.image:
+            errors.append("runtime.artifacts.fallback.image is required")
+        if not fallback.image_digest or not _IMAGE_DIGEST_RE.fullmatch(fallback.image_digest):
+            errors.append("runtime.artifacts.fallback.image_digest must be sha256:<64 hex>")
+    elif fallback.kind in {"conda_pack", "venv_pack"}:
+        if not fallback.uri:
+            errors.append("runtime.artifacts.fallback.uri is required")
+        if not fallback.sha256 or not _SHA256_RE.fullmatch(fallback.sha256):
+            errors.append("runtime.artifacts.fallback.sha256 must be 64 hex")
+    else:
+        errors.append("runtime.artifacts.fallback.kind must be container, conda_pack or venv_pack")
 
     weights = runtime.weights
     # 权重随镜像打包是默认形态（weights 缺省）；只有仍走「对象存储权重清单 /

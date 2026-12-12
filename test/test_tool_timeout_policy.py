@@ -41,7 +41,10 @@ def _load_migration():
 
 def test_migration_and_seeding_share_the_same_timeout_table() -> None:
     migration = _load_migration()
-    assert migration.TOOL_TIMEOUT_MINUTES == platform_tool_seeding.TOOL_TIMEOUT_MINUTES
+    # 历史迁移保持原样（已升级库不会重跑）；seeding 是运行期唯一真源，
+    # 因此只要求迁移里的既有条目在 seeding 中保持一致。
+    for slug, minutes in migration.TOOL_TIMEOUT_MINUTES.items():
+        assert platform_tool_seeding.TOOL_TIMEOUT_MINUTES[slug] == minutes
 
 
 def test_every_seeded_tool_has_a_timeout() -> None:

@@ -48,6 +48,13 @@ EXPECTED_TOOL_SLUGS = frozenset(
         "therapainter-peptide-prediction",
         "gromacs-md",
         "gmx-mmpbsa",
+        "ligand-preparation",
+        "protein-preparation",
+        "rdkit-conformer",
+        "rdkit-properties",
+        "sdf-to-pdb",
+        "sdf-to-smiles-csv",
+        "vina-docking",
     }
 )
 
@@ -113,9 +120,17 @@ async def test_seeds_missing_tools_then_is_idempotent(seed_db, monkeypatch):
     count_after_first = await _count(db, Tool)
     assert count_after_first == len(EXPECTED_TOOL_SLUGS)
     # 必备工具全部以 published 状态落库
-    rows = (await db.execute(select(Tool.slug, Tool.status))).all()
-    assert {slug for slug, _ in rows} == EXPECTED_TOOL_SLUGS
-    assert all(status == "published" for _, status in rows)
+    rows = (await db.execute(select(Tool.slug, Tool.status, Tool.is_public))).all()
+    assert {slug for slug, _, _ in rows} == EXPECTED_TOOL_SLUGS
+    from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
+
+    toolchain_slugs = {model["slug"] for model in TOOLCHAIN_TOOL_MODELS}
+    for slug, status, is_public in rows:
+        if slug in toolchain_slugs:
+            # 未注入 AIDD_TOOLCHAIN_IMAGE：占位镜像不对外公开
+            assert (status, is_public) == ("draft", False), slug
+        else:
+            assert status == "published", slug
 
     second = await seed_platform_tools(db)
     await db.commit()
@@ -453,3 +468,103 @@ async def test_newer_version_with_broken_legacy_config_is_still_repaired(seed_db
     assert version.version == "1.1.3"
     assert version.config.get("type") == "k8s_job"
     assert "tool_package_manifest" in version.config
+
+
+def test_toolchain_models_stay_private_until_image_is_injected(monkeypatch) -> None:
+    from app.services.platform_tool_seeding import _load_head_models
+    from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
+
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    models = _load_head_models()
+    for model in TOOLCHAIN_TOOL_MODELS:
+        seeded = models[model["slug"]]
+        assert seeded["_seed_status"] == "draft", model["slug"]
+        assert seeded["_seed_is_public"] is False, model["slug"]
+
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.202.2.228:30500/aidd/toolchain@sha256:" + "c" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    models = _load_head_models()
+    for model in TOOLCHAIN_TOOL_MODELS:
+        seeded = models[model["slug"]]
+        assert seeded["_seed_status"] == "published", model["slug"]
+        assert seeded["_seed_is_public"] is True, model["slug"]
+
+
+def test_vina_toolchain_timeout_is_240_minutes(monkeypatch) -> None:
+    from app.services.platform_tool_seeding import _load_head_models
+
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    seeded = _load_head_models()["vina-docking"]
+    assert seeded["timeout_sec"] == 240 * 60
+    assert seeded["config"]["resource_profile"]["timeout_minutes"] == 240
+
+
+@pytest.mark.asyncio
+async def test_toolchain_tools_transition_from_draft_to_published_on_image_injection(
+    seed_db, monkeypatch
+) -> None:
+    db, _ = seed_db
+    admin = await _add_admin(db)
+
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    await seed_platform_tools(db)
+    rows = (await db.execute(select(Tool.slug, Tool.status, Tool.is_public).where(Tool.slug == "vina-docking"))).all()
+    assert rows and rows[0][1:] == ("draft", False)
+
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    rows = (await db.execute(select(Tool.slug, Tool.status, Tool.is_public).where(Tool.slug == "vina-docking"))).all()
+    assert rows and rows[0][1:] == ("published", True)
+
+
+@pytest.mark.asyncio
+async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, monkeypatch) -> None:
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    # 先造一条已发布的旧行，新工具在无镜像时是草稿 -> 不应下架
+    db.add(
+        Tool(
+            slug="builtin-sdf-to-pdb",
+            name="old",
+            status="published",
+            is_public=True,
+            owner_id=admin.id,
+        )
+    )
+    await db.commit()
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    await seed_platform_tools(db)
+    row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
+    assert tuple(row) == ("published", True)
+
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
+    assert tuple(row) == ("deprecated", False)
+
+
+def test_each_toolchain_manifest_validates_as_standard_package() -> None:
+    from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
+    from app.tool_packages.schemas import ToolPackageManifest
+    from app.tool_packages.validator import validate_tool_package
+
+    import copy
+
+    digest = "sha256:" + "b" * 64
+    for model in TOOLCHAIN_TOOL_MODELS:
+        manifest = copy.deepcopy(model["config"]["tool_package_manifest"])
+        runtime = manifest["runtime"]
+        for key in ("primary", "fallback"):
+            runtime["artifacts"][key]["image"] = "10.0.0.1:5000/aidd/toolchain@" + digest
+            runtime["artifacts"][key]["image_digest"] = digest
+        for variant in manifest["variants"]:
+            variant["image"] = "10.0.0.1:5000/aidd/toolchain@" + digest
+        parsed = ToolPackageManifest.model_validate(manifest)
+        result = validate_tool_package(parsed)
+        assert result.is_valid, f"{model['slug']}: {result.errors}"
