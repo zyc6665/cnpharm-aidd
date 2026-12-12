@@ -556,6 +556,8 @@ def _load_head_models() -> dict[str, dict]:
             item["_seed_is_public"] = True
             item["config"]["image"] = image
             digest = image.split("@", 1)[1] if "@sha256:" in image else ""
+            # 镜像摘要变化即视为新版本，已发布版本行保持不可变。
+            item["version"] = f"{item['version'].split('+', 1)[0]}+{digest[7:15]}"
             manifest = item["config"].get("tool_package_manifest")
             if isinstance(manifest, dict):
                 runtime = manifest.setdefault("runtime", {})
