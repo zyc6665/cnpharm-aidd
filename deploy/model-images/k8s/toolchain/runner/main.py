@@ -1,0 +1,171 @@
+"""通用 toolchain 镜像入口：按 AIDD_TOOL_SLUG 分派到 vendored handler。
+
+只依赖对象存储与环境变量，不接触平台数据库。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from minio import Minio
+
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
+from toolchain_handlers import ToolchainInputFile, run_toolchain_tool
+
+RESULT_VERSION = "aidd.platform/result.v2"
+_ALIASES = {
+    "protein_pdb": "protein_structure@1",
+    "ligand_pdb": "ligand_structure@1",
+    "smiles_csv": "molecule_table@1",
+    "ranking_csv": "molecule_table@1",
+    "docking_report": "run_report@1",
+    "property_report": "run_report@1",
+    "run_report": "run_report@1",
+}
+_ROLE_BY_TYPE = {
+    "protein_structure@1": "structure_file",
+    "ligand_structure@1": "structure_file",
+    "molecule_table@1": "table_file",
+    "run_report@1": "report_json",
+    "binding_pocket@1": "structure_file",
+}
+
+
+def _storage() -> tuple[Minio, str]:
+    endpoint = os.environ["AIDD_OBJECT_STORAGE_ENDPOINT"]
+    parsed = urlparse(endpoint if "://" in endpoint else f"http://{endpoint}")
+    client = Minio(
+        parsed.netloc or parsed.path,
+        access_key=os.environ["AIDD_OBJECT_STORAGE_ACCESS_KEY"],
+        secret_key=os.environ["AIDD_OBJECT_STORAGE_SECRET_KEY"],
+        secure=parsed.scheme == "https",
+    )
+    return client, os.environ.get("AIDD_OBJECT_STORAGE_BUCKET", "aidd")
+
+
+def _split_uri(uri: str, default_bucket: str) -> tuple[str, str]:
+    if uri.startswith("s3://") or uri.startswith("minio://"):
+        parsed = urlparse(uri)
+        return parsed.netloc, parsed.path.lstrip("/")
+    if uri.startswith("/"):
+        uri = uri.lstrip("/")
+    parts = uri.split("/", 1)
+    if len(parts) == 2 and "." not in parts[0]:
+        return parts[0], parts[1]
+    return default_bucket, uri
+
+
+def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
+    client, bucket = _storage()
+    items = json.loads(os.environ.get("AIDD_INPUTS_JSON", "[]"))
+    files: dict[str, ToolchainInputFile] = {}
+    for item in items:
+        bucket_name, key = _split_uri(item["uri"], bucket)
+        filename = Path(key).name or f"{item['name']}.dat"
+        target_dir = workdir / "input" / item["name"]
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / filename
+        client.fget_object(bucket_name, key, str(target))
+        record = ToolchainInputFile(
+            file_id=item.get("artifact_version_id", item["name"]),
+            filename=filename,
+            path=target,
+            content_type=item.get("content_type"),
+        )
+        # handler 兼容槽位名、Artifact 类型与常见别名
+        for alias in {item["name"], item.get("artifact_type") or "", _ALIASES.get(item.get("artifact_type") or "", "")}:
+            if alias:
+                files[alias] = record
+    return files, items
+
+
+def _output_declarations(slug: str) -> list[dict[str, Any]]:
+    for model in TOOLCHAIN_TOOL_MODELS:
+        if model["slug"] == slug:
+            return model["config"]["tool_package_manifest"]["artifacts"]["outputs"]
+    raise RuntimeError(f"未知 toolchain 工具: {slug}")
+
+
+def _build_v2_result(result: Any, slug: str, task_id: str) -> dict[str, Any]:
+    if result.standard_result:
+        payload = dict(result.standard_result)
+        payload["result_version"] = RESULT_VERSION
+        return payload
+
+    outputs = _output_declarations(slug)
+    artifacts: dict[str, Any] = {}
+    for artifact in result.artifacts:
+        declared_type = _ALIASES.get(artifact.semantic_type, artifact.semantic_type)
+        declared = next((o for o in outputs if o["type"] == declared_type and o["name"] not in artifacts), None)
+        if declared is None:
+            continue
+        sha = hashlib.sha256(artifact.content).hexdigest()
+        files = {
+            _ROLE_BY_TYPE.get(declared_type, "structure_file"): {
+                "path": artifact.filename,
+                "sha256": sha,
+                "content_type": artifact.content_type or "application/octet-stream",
+            }
+        }
+        if declared_type == "molecule_table@1":
+            meta = json.dumps({"molecule_id_field": "ligand_id", "source_task_id": task_id}).encode("utf-8")
+            meta_name = f"{Path(artifact.filename).stem}_metadata.json"
+            files["metadata_json"] = {
+                "path": meta_name,
+                "sha256": hashlib.sha256(meta).hexdigest(),
+                "content_type": "application/json",
+            }
+            (Path(artifact.filename).parent / meta_name).write_bytes(meta)
+        artifacts[declared["name"]] = {
+            "type": declared_type,
+            "name": artifact.filename,
+            "files": files,
+            "metadata": {"source_task_id": task_id},
+        }
+    return {"result_version": RESULT_VERSION, "artifacts": artifacts}
+
+
+def main() -> int:
+    slug = os.environ["AIDD_TOOL_SLUG"]
+    task_id = os.environ.get("AIDD_TASK_ID", "unknown")
+    params = json.loads(os.environ.get("AIDD_PARAMETERS_JSON", "{}"))
+    manifest_path = Path(os.environ.get("AIDD_INPUT_MANIFEST", "/workspace/input/manifest.json"))
+    if not params and manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        params = manifest.get("parameters") or {}
+    output_prefix = os.environ["AIDD_EXECUTION_OUTPUT_PREFIX"].rstrip("/")
+
+    with tempfile.TemporaryDirectory(prefix="toolchain-") as tmp:
+        workdir = Path(tmp)
+        os.chdir(workdir)
+        files, _ = _download_inputs(workdir)
+        result = asyncio.run(run_toolchain_tool(slug, files, params))
+        for artifact in result.artifacts:
+            Path(artifact.filename).write_bytes(artifact.content)
+        payload = _build_v2_result(result, slug, task_id)
+        result_path = Path("result.json")
+        result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        client, bucket = _storage()
+        uploads = {artifact.filename for artifact in result.artifacts}
+        uploads.add("result.json")
+        for artifact in payload.get("artifacts", {}).values():
+            for ref in artifact.get("files", {}).values():
+                uploads.add(ref["path"])
+        for name in sorted(uploads):
+            client.fput_object(bucket, f"{output_prefix}/{name}", name)
+
+    print(json.dumps({"status": "succeeded", "result_object": f"{output_prefix}/result.json"}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
