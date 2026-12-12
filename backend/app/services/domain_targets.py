@@ -62,7 +62,10 @@ STRUCTURE_PREDICT_TOOL_SLUGS: tuple[str, ...] = (
 #: 口袋预测默认工具候选（``20260821_01`` 迁移已注册 lvpocket）。
 POCKET_PREDICT_TOOL_SLUGS: tuple[str, ...] = ("lvpocket-pocket-prediction",)
 #: 结构准备默认工具候选（``20260930_01`` 迁移已注册内置工具）。
-STRUCTURE_PREPARE_TOOL_SLUGS: tuple[str, ...] = ("builtin-protein-preparation",)
+STRUCTURE_PREPARE_TOOL_SLUGS: tuple[str, ...] = (
+    "protein-preparation",
+    "builtin-protein-preparation",
+)
 
 FILE_URN_PREFIX = "file:"
 
@@ -535,6 +538,18 @@ async def resolve_tool(
         )
         tool = result.scalar_one_or_none()
         if tool is not None and tool.current_version is not None:
+            return tool
+    # 兼容历史工作流/API：替换工具尚未就绪时允许旧 slug 继续使用。
+    for slug in candidates:
+        if not slug:
+            continue
+        result = await db.execute(
+            select(Tool)
+            .options(selectinload(Tool.current_version))
+            .where(Tool.slug == slug, Tool.current_version_id.is_not(None))
+        )
+        tool = result.scalar_one_or_none()
+        if tool is not None:
             return tool
     wanted = requested_slug or slugs[0]
     raise ConflictException(
