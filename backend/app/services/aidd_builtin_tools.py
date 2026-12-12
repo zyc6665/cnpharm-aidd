@@ -291,6 +291,8 @@ async def ensure_aidd_builtin_tool(
     )
     existing = result.scalar_one_or_none()
     if existing:
+        if existing.status == "deprecated" or not existing.is_public:
+            raise ValidationException(f"内置工具已下架，请改用标准工具: {tool_slug}")
         if not existing.current_version or existing.current_version.config.get("type") != "builtin":
             raise ValidationException(f"内置工具 slug 已被非内置工具占用: {tool_slug}")
         # 老版本内置工具缺少新增参数 schema：按当前定义补齐，避免升级后表单仍为空。
