@@ -44,13 +44,12 @@
 
 from __future__ import annotations
 
-import os
-
 import copy
 import importlib.util
 import inspect
 import json
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -61,7 +60,7 @@ import sqlalchemy as sa
 
 from app.common.time import utcnow
 from app.config import settings
-from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
+from app.services.toolchain_tool_definitions import TOOLCHAIN_IMAGE_PLACEHOLDER, TOOLCHAIN_TOOL_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -121,10 +120,22 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     "rdkit-properties": 60,
     "sdf-to-pdb": 60,
     "sdf-to-smiles-csv": 60,
-    "vina-docking": 60,
+    "vina-docking": 240,
 }
 
 DEFAULT_TOOL_TIMEOUT_MINUTES = 60
+
+# 旧 builtin slug -> 新标准 slug。迁移/播种只在新工具已发布时才下架旧工具，
+# 避免“新工具还没镜像、旧工具已不可用”的空窗。`builtin-vina-docking` 暂不列入：
+# 前端对接页仍以该 slug 判定内置 Vina，等 PR5 切换后再下架。
+RETIRED_BUILTIN_REPLACEMENTS: dict[str, str] = {
+    "builtin-ligand-preparation": "ligand-preparation",
+    "builtin-protein-preparation": "protein-preparation",
+    "builtin-rdkit-conformer": "rdkit-conformer",
+    "builtin-rdkit-properties": "rdkit-properties",
+    "builtin-sdf-to-pdb": "sdf-to-pdb",
+    "builtin-sdf-to-smiles-csv": "sdf-to-smiles-csv",
+}
 
 
 def timeout_minutes_for(slug: str) -> int:
@@ -167,6 +178,8 @@ class PlatformToolSpec:
     gpu_required: bool = True
     gpu_memory_mb: int = 0
     timeout_sec: int = 3600
+    status: str = "published"
+    is_public: bool = True
 
 
 # --------------------------------------------------------------------------- #
@@ -506,8 +519,41 @@ def _load_head_models() -> dict[str, dict]:
     image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
     for model in TOOLCHAIN_TOOL_MODELS:
         item = copy.deepcopy(model)
+        slug = item["slug"]
+        if slug in TOOL_TIMEOUT_MINUTES:
+            minutes = TOOL_TIMEOUT_MINUTES[slug]
+            item["timeout_sec"] = minutes * 60
+            config = item.setdefault("config", {})
+            config["timeout_sec"] = minutes * 60
+            profile = config.get("resource_profile")
+            if isinstance(profile, dict):
+                profile["timeout_minutes"] = minutes
+            manifest = config.get("tool_package_manifest")
+            if isinstance(manifest, dict):
+                metadata = manifest.get("metadata")
+                if isinstance(metadata, dict) and "timeout_minutes" in metadata:
+                    metadata["timeout_minutes"] = minutes
+                runtime_manifest = manifest.setdefault("runtime", {})
+                runtime_manifest.setdefault("selection_policy", "CPU 计算，优先调度到 CPU k8s 节点")
+                manifest.setdefault(
+                    "variants",
+                    [
+                        {
+                            "name": "cpu",
+                            "accelerator": "cpu",
+                            "executor_types": ["container"],
+                            "image": TOOLCHAIN_IMAGE_PLACEHOLDER,
+                            "entrypoint": ["/usr/bin/tini", "--", "/opt/aidd/toolchain/entrypoint.sh"],
+                            "validation_status": "validated",
+                            "hardware_validated": False,
+                        }
+                    ],
+                )
         if image and image != "__TOOLCHAIN_IMAGE__":
+            item["_seed_status"] = "published"
+            item["_seed_is_public"] = True
             item["config"]["image"] = image
+            digest = image.split("@", 1)[1] if "@sha256:" in image else ""
             manifest = item["config"].get("tool_package_manifest")
             if isinstance(manifest, dict):
                 runtime = manifest.setdefault("runtime", {})
@@ -515,7 +561,16 @@ def _load_head_models() -> dict[str, dict]:
                 for key in ("primary", "fallback"):
                     target = artifacts.setdefault(key, {})
                     target["image"] = image
-                    target["image_digest"] = image
+                    target["image_digest"] = digest
+                for variant in manifest.get("variants") or []:
+                    if isinstance(variant, dict):
+                        variant["image"] = image
+        else:
+            # 占位镜像不可公开：等部署注入 AIDD_TOOLCHAIN_IMAGE 后自动转正。
+            item["_seed_status"] = "draft"
+            item["_seed_is_public"] = False
+        if item["slug"] in models:
+            logger.warning("platform tool seeding 覆盖同名工具: %s", item["slug"])
         models[item["slug"]] = item
     return models
 
@@ -560,6 +615,8 @@ def _spec_from_model(model: dict) -> PlatformToolSpec:
         gpu_required=model.get("gpu_required", True),
         gpu_memory_mb=model.get("gpu_memory_mb", 0),
         timeout_sec=timeout_sec,
+        status=model.get("_seed_status", "published"),
+        is_public=bool(model.get("_seed_is_public", True)),
     )
 
 
@@ -572,17 +629,12 @@ def build_platform_tool_specs() -> list[PlatformToolSpec]:
     工具定义全部来自原始迁移模块，本函数按 ``REQUIRED_TOOL_SLUGS`` 顺序挑选并
     统一走 :func:`_spec_from_model`；缺失任何 slug 直接报错而非静默少种。
     """
-    global _SPECS_CACHE
-    if _SPECS_CACHE is not None:
-        return _SPECS_CACHE
-
     models = _load_head_models()
     missing = [slug for slug in REQUIRED_TOOL_SLUGS if slug not in models]
     if missing:
         raise KeyError(f"迁移里找不到这些必备工具的定义: {missing}")
 
-    _SPECS_CACHE = [_spec_from_model(models[slug]) for slug in REQUIRED_TOOL_SLUGS]
-    return _SPECS_CACHE
+    return [_spec_from_model(models[slug]) for slug in REQUIRED_TOOL_SLUGS]
 
 
 # --------------------------------------------------------------------------- #
@@ -678,7 +730,7 @@ def _insert_tool(bind, spec: PlatformToolSpec, owner_id: str, now: datetime) -> 
             "category, status, is_public, provider_type, review_status, current_version_id, "
             "gpu_required, gpu_memory_mb, timeout_sec) "
             "VALUES (:id, :now, :now, :owner_id, :name, :slug, :description, "
-            ":category, 'published', true, :provider, 'not_required', :version_id, "
+            ":category, :status, :is_public, :provider, 'not_required', :version_id, "
             ":gpu_required, :gpu_memory_mb, :timeout_sec)"
         ),
         {
@@ -694,6 +746,8 @@ def _insert_tool(bind, spec: PlatformToolSpec, owner_id: str, now: datetime) -> 
             "gpu_required": spec.gpu_required,
             "gpu_memory_mb": spec.gpu_memory_mb,
             "timeout_sec": spec.timeout_sec,
+            "status": spec.status,
+            "is_public": spec.is_public,
         },
     )
     bind.execute(
@@ -727,7 +781,7 @@ def _update_tool(
     bind.execute(
         sa.text(
             "UPDATE tools SET owner_id = :owner_id, name = :name, description = :description, "
-            "category = :category, status = 'published', is_public = true, "
+            "category = :category, status = :status, is_public = :is_public, "
             "provider_type = :provider, review_status = 'not_required', "
             "current_version_id = :version_id, gpu_required = :gpu_required, "
             "gpu_memory_mb = :gpu_memory_mb, timeout_sec = :timeout_sec, updated_at = :now "
@@ -743,6 +797,8 @@ def _update_tool(
             "gpu_required": spec.gpu_required,
             "gpu_memory_mb": spec.gpu_memory_mb,
             "timeout_sec": spec.timeout_sec,
+            "status": spec.status,
+            "is_public": spec.is_public,
             "now": now,
             "tool_id": tool_id,
         },
@@ -786,7 +842,8 @@ def _update_tool(
 def _is_up_to_date(bind, spec: PlatformToolSpec, tool_row) -> bool:
     """工具已存在时判断是否与期望（version/changelog/config/status）一致。"""
     current_version_id, status = tool_row[1], tool_row[2]
-    if status != "published" or not current_version_id:
+    is_public = tool_row[3]
+    if status != spec.status or bool(is_public) != spec.is_public or not current_version_id:
         return False
     row = bind.execute(
         sa.text(
@@ -923,7 +980,7 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
     for spec in build_platform_tool_specs():
         row = bind.execute(
             sa.text(
-                "SELECT id, current_version_id, status FROM tools WHERE slug = :slug"
+                "SELECT id, current_version_id, status, is_public FROM tools WHERE slug = :slug"
             ),
             {"slug": spec.slug},
         ).first()
@@ -945,8 +1002,28 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         )
         existing.append(spec.slug)
 
+    retired: list[str] = []
+    for old_slug, new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+        replacement_ready = bind.execute(
+            sa.text(
+                "SELECT 1 FROM tools WHERE slug = :slug AND status = 'published' AND is_public = true"
+            ),
+            {"slug": new_slug},
+        ).first()
+        if replacement_ready is None:
+            continue
+        result = bind.execute(
+            sa.text(
+                "UPDATE tools SET status = 'deprecated', is_public = false, updated_at = :now "
+                "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true)"
+            ),
+            {"slug": old_slug, "now": now},
+        )
+        if result.rowcount:
+            retired.append(old_slug)
+
     _sync_model_family_categories(bind, now)
-    return {"created": created, "existing": existing, "skipped": skipped}
+    return {"created": created, "existing": existing, "skipped": skipped, "retired": retired}
 
 
 # --------------------------------------------------------------------------- #

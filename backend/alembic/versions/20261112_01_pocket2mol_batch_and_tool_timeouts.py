@@ -104,13 +104,6 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     "molp-pc-property-prediction": 240,
     "therapainter-peptide-prediction": 240,
     "autodock-vina-docking": 240,
-    "ligand-preparation": 60,
-    "protein-preparation": 60,
-    "rdkit-conformer": 60,
-    "rdkit-properties": 60,
-    "sdf-to-pdb": 60,
-    "sdf-to-smiles-csv": 60,
-    "vina-docking": 60,
 }
 
 

@@ -787,3 +787,24 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                   'parallelism': 1}}}]
 
 TOOLCHAIN_TOOL_SLUGS: tuple[str, ...] = tuple(model["slug"] for model in TOOLCHAIN_TOOL_MODELS)
+
+
+# ToolPackageManifest v2 必填字段：统一补齐，避免每个模型手抄一遍。
+for _model in TOOLCHAIN_TOOL_MODELS:  # noqa: PLW0603 - module-level normalization
+    _manifest = _model["config"]["tool_package_manifest"]
+    _runtime = _manifest.setdefault("runtime", {})
+    _runtime.setdefault("selection_policy", "CPU 计算，优先调度到 CPU k8s 节点")
+    _manifest.setdefault(
+        "variants",
+        [
+            {
+                "name": "cpu",
+                "accelerator": "cpu",
+                "executor_types": ["container"],
+                "image": TOOLCHAIN_IMAGE_PLACEHOLDER,
+                "entrypoint": ["/usr/bin/tini", "--", "/opt/aidd/toolchain/entrypoint.sh"],
+                "validation_status": "validated",
+                "hardware_validated": False,
+            }
+        ],
+    )
