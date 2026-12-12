@@ -32,7 +32,8 @@ async def load_available_workflow_tool(
     tool = result.scalar_one_or_none()
     if not tool:
         raise ValidationException(f"Workflow tool is not configured: {tool_slug or tool_id}")
-    if tool.status != ToolStatus.PUBLISHED.value or (
+    # 已下架但历史工作流仍引用的工具继续可运行，避免升级瞬间断链。
+    if tool.status not in {ToolStatus.PUBLISHED.value, ToolStatus.DEPRECATED.value} or (
         tool.is_public is not True and tool.provider_type != ToolProviderType.PLATFORM.value
     ):
         raise ValidationException(f"Workflow tool is unavailable: {tool.slug}")
