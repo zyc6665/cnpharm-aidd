@@ -545,6 +545,7 @@ async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, 
 def test_each_toolchain_manifest_validates_as_standard_package() -> None:
     from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
     from app.tool_packages.schemas import ToolPackageManifest
+    from app.tool_packages.validator import validate_tool_package
 
     import copy
 
@@ -557,4 +558,6 @@ def test_each_toolchain_manifest_validates_as_standard_package() -> None:
             runtime["artifacts"][key]["image_digest"] = digest
         for variant in manifest["variants"]:
             variant["image"] = "10.0.0.1:5000/aidd/toolchain@" + digest
-        ToolPackageManifest.model_validate(manifest)
+        parsed = ToolPackageManifest.model_validate(manifest)
+        result = validate_tool_package(parsed)
+        assert result.is_valid, f"{model['slug']}: {result.errors}"

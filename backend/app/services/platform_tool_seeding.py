@@ -48,6 +48,7 @@ import copy
 import importlib.util
 import inspect
 import json
+import re
 import logging
 import os
 import uuid
@@ -519,6 +520,7 @@ def _load_head_models() -> dict[str, dict]:
     image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
     for model in TOOLCHAIN_TOOL_MODELS:
         item = copy.deepcopy(model)
+        item.setdefault("config", {})["seed_managed"] = True
         slug = item["slug"]
         if slug in TOOL_TIMEOUT_MINUTES:
             minutes = TOOL_TIMEOUT_MINUTES[slug]
@@ -549,7 +551,7 @@ def _load_head_models() -> dict[str, dict]:
                         }
                     ],
                 )
-        if image and image != "__TOOLCHAIN_IMAGE__" and "@sha256:" in image:
+        if image and image != "__TOOLCHAIN_IMAGE__" and re.fullmatch(r".+@sha256:[a-f0-9]{64}", image):
             item["_seed_status"] = "published"
             item["_seed_is_public"] = True
             item["config"]["image"] = image
@@ -987,6 +989,31 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         if row is None:
             _insert_tool(bind, spec, resolved_owner, now)
             created.append(spec.slug)
+            continue
+        existing_config: dict = {}
+        if row[1]:
+            version_row = bind.execute(
+                sa.text("SELECT config FROM tool_versions WHERE id = :id"), {"id": row[1]}
+            ).first()
+            if version_row and isinstance(version_row[0], str):
+                try:
+                    existing_config = json.loads(version_row[0])
+                except ValueError:
+                    existing_config = {}
+        if isinstance(existing_config, str):
+            try:
+                existing_config = json.loads(existing_config)
+            except ValueError:
+                existing_config = {}
+        if spec.slug in {model["slug"] for model in TOOLCHAIN_TOOL_MODELS} and not (
+            isinstance(existing_config, dict) and existing_config.get("seed_managed")
+        ):
+            # 已存在但不是本 seed 创建的注册（可能是管理员自建 Tool Package）：不覆盖。
+            skipped.append(f"{spec.slug}:slug-owned-by-other")
+            continue
+        if spec.status == "draft" and row[2] == "published":
+            # 镜像配置被移除时保留上一次可用版本，避免新工具与旧工具同时不可用。
+            existing.append(spec.slug)
             continue
         if _is_up_to_date(bind, spec, row):
             existing.append(spec.slug)
