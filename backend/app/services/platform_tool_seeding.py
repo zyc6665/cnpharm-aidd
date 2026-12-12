@@ -129,6 +129,8 @@ DEFAULT_TOOL_TIMEOUT_MINUTES = 60
 # 旧 builtin slug -> 新标准 slug。迁移/播种只在新工具已发布时才下架旧工具，
 # 避免“新工具还没镜像、旧工具已不可用”的空窗。`builtin-vina-docking` 暂不列入：
 # 前端对接页仍以该 slug 判定内置 Vina，等 PR5 切换后再下架。
+TOOLCHAIN_SLUGS = {model["slug"] for model in TOOLCHAIN_TOOL_MODELS}
+
 RETIRED_BUILTIN_REPLACEMENTS: dict[str, str] = {
     "builtin-ligand-preparation": "ligand-preparation",
     "builtin-protein-preparation": "protein-preparation",
@@ -551,7 +553,12 @@ def _load_head_models() -> dict[str, dict]:
                         }
                     ],
                 )
-        if image and image != "__TOOLCHAIN_IMAGE__" and re.fullmatch(r".+@sha256:[a-f0-9]{64}", image):
+        if (
+            image
+            and image != "__TOOLCHAIN_IMAGE__"
+            and re.fullmatch(r".+@sha256:[a-f0-9]{64}", image)
+            and os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").lower() == "true"
+        ):
             item["_seed_status"] = "published"
             item["_seed_is_public"] = True
             item["config"]["image"] = image
@@ -979,6 +986,7 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
     created: list[str] = []
     existing: list[str] = []
     skipped: list[str] = []
+    managed_ready: set[str] = set()
     now = utcnow()
 
     for spec in build_platform_tool_specs():
@@ -991,6 +999,8 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         if row is None:
             _insert_tool(bind, spec, resolved_owner, now)
             created.append(spec.slug)
+            if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
+                managed_ready.add(spec.slug)
             continue
         existing_config: dict = {}
         if row[1]:
@@ -1007,12 +1017,20 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
                 existing_config = json.loads(existing_config)
             except ValueError:
                 existing_config = {}
+        if not isinstance(existing_config, dict):
+            existing_config = {}
         if spec.slug in {model["slug"] for model in TOOLCHAIN_TOOL_MODELS} and not (
             isinstance(existing_config, dict) and existing_config.get("seed_managed")
         ):
             # 已存在但不是本 seed 创建的注册（可能是管理员自建 Tool Package）：不覆盖。
             skipped.append(f"{spec.slug}:slug-owned-by-other")
             continue
+        existing_version_number = None
+        if row[1]:
+            number_row = bind.execute(
+                sa.text("SELECT version FROM tool_versions WHERE id = :id"), {"id": row[1]}
+            ).first()
+            existing_version_number = number_row[0] if number_row else None
         if spec.status == "draft" and row[2] == "published":
             # 镜像配置被移除时保留上一次可用版本，避免新工具与旧工具同时不可用。
             existing.append(spec.slug)
@@ -1025,14 +1043,29 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             bind,
             spec,
             tool_id=str(row[0]),
-            version_id=str(row[1]) if row[1] else None,
+            # 版本号变化（镜像摘要变化）时新建版本，旧版本行保持不可变。
+            version_id=(
+                str(row[1])
+                if row[1] and (existing_version_number == spec.version or spec.slug not in TOOLCHAIN_SLUGS)
+                else None
+            ),
             owner_id=resolved_owner,
             now=now,
         )
+        if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
+            managed_ready.add(spec.slug)
         existing.append(spec.slug)
 
     retired: list[str] = []
+    bind.execute(
+        sa.text(
+            "CREATE TABLE IF NOT EXISTS deprecated_builtin_tool_backup ("
+            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+        )
+    )
     for old_slug, new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+        if new_slug not in managed_ready:
+            continue
         replacement_ready = bind.execute(
             sa.text(
                 "SELECT 1 FROM tools WHERE slug = :slug AND status = 'published' AND is_public = true"
