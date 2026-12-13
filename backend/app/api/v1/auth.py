@@ -28,12 +28,15 @@ from app.auth.password import verify_password
 from app.auth.dependencies import get_current_user
 from app.auth.cookies import (
     OIDC_STATE_COOKIE_NAME,
+    PORTAL_STATE_COOKIE_NAME,
     REFRESH_COOKIE_NAME,
     clear_auth_cookies,
     clear_oidc_state_cookie,
+    clear_portal_state_cookie,
     generate_csrf_token,
     set_auth_cookies,
     set_oidc_state_cookie,
+    set_portal_state_cookie,
 )
 from app.auth.ldap_provider import LdapAuthenticator, get_ldap_authenticator
 from app.auth.oidc_provider import (
@@ -49,7 +52,21 @@ from app.auth.oidc_provider import (
     oidc_public_config,
     oidc_state_matches,
     oidc_state_ttl_seconds,
-    sync_oidc_user,
+    sync_sso_user,
+)
+from app.auth.portal_provider import (
+    AUTH_SOURCE_PORTAL,
+    build_portal_authorize_url,
+    consume_portal_state,
+    create_portal_state,
+    exchange_portal_code_and_fetch_profile,
+    get_portal_http_client,
+    missing_portal_settings,
+    portal_enabled,
+    portal_public_config,
+    portal_state_matches,
+    portal_state_ttl_seconds,
+    portal_subject_key,
 )
 from app.schemas.users import UserLogin, UserResponse
 from app.schemas.verification import PasswordResetRequest
@@ -69,6 +86,7 @@ from app.common.exceptions import AppException, BusinessException, UnauthorizedE
 from app.common.request_meta import client_meta
 from app.common.time import isoformat_utc, utcnow
 from app.common.trace import get_trace_id
+from app.config import settings
 from app.logging.audit import AuditResult, get_audit_logger
 
 router = APIRouter()
@@ -102,6 +120,63 @@ def _login_failed() -> BusinessException:
     return BusinessException(_LOGIN_FAILED_MESSAGE, http_status=401, code=40101)
 
 
+async def _issue_login_session(
+    db: AsyncSession,
+    user: User,
+    request: Request,
+    response: Response,
+    *,
+    auth_source: str | None = None,
+    message: str = "登录成功",
+):
+    """为已认证用户签发 access/refresh Cookie 会话（本地与 SSO 共用）。"""
+    client_ip, user_agent = _client_meta(request)
+    access_token = jwt_handler.create_access_token(
+        user_id=user.id,
+        username=user.username,
+        email=user.email,
+        role=user.role,
+    )
+    refresh_token = jwt_handler.create_refresh_token(user_id=user.id)
+    refresh_payload = jwt_handler.decode_token(refresh_token) or {}
+    await store_refresh_token(
+        db,
+        jti=str(refresh_payload.get("jti") or ""),
+        user_id=str(user.id),
+        expires_at=expires_at_from_payload(refresh_payload),
+        user_agent=user_agent,
+        ip_address=client_ip,
+    )
+    await db.commit()
+
+    audit_kwargs = {"auth_source": auth_source} if auth_source else {}
+    get_audit_logger().log_login(
+        user_id=str(user.id),
+        email=user.email,
+        username=user.username,
+        result=AuditResult.SUCCESS,
+        client_ip=client_ip,
+        user_agent=user_agent,
+        **audit_kwargs,
+    )
+
+    set_auth_cookies(
+        response,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        csrf_token=generate_csrf_token(),
+    )
+    return success_response(
+        data={
+            "user": UserResponse.model_validate(user).model_dump(),
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer",
+        },
+        message=message,
+    )
+
+
 @router.post("/login", response_model=dict)
 async def login(
     login_data: UserLogin,
@@ -115,6 +190,23 @@ async def login(
     audit = get_audit_logger()
 
     username = (login_data.username or "").strip()
+
+    # 生产环境可强制只走统一身份认证：关闭后 local 与 LDAP 一律拒绝。
+    if not settings.AUTH_PASSWORD_LOGIN_ENABLED:
+        audit.log_login(
+            user_id=None,
+            email=None,
+            username=username,
+            result=AuditResult.FAILURE,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            reason="账号密码登录已停用",
+        )
+        raise BusinessException(
+            "账号密码登录已停用，请使用统一身份认证登录",
+            http_status=403,
+            code=40301,
+        )
 
     # 账户级锁定：username+IP 连续失败超阈值 -> 429；计数后端不可用 -> 503（fail-closed）。
     await login_throttle.ensure_not_locked(username, client_ip)
@@ -149,6 +241,20 @@ async def login(
             client_ip=client_ip,
             user_agent=user_agent,
             reason="账户已被禁用",
+        )
+        await login_throttle.register_failure(username, client_ip)
+        raise _login_failed()
+
+    if user.auth_source in (AUTH_SOURCE_OIDC, AUTH_SOURCE_PORTAL):
+        # 单点登录账号不持有本地口令，即使历史数据残留 hash 也不允许走口令登录。
+        audit.log_login(
+            user_id=str(user.id),
+            email=user.email,
+            username=user.username,
+            result=AuditResult.FAILURE,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            reason="单点登录账号不允许口令登录",
         )
         await login_throttle.register_failure(username, client_ip)
         raise _login_failed()
@@ -207,54 +313,23 @@ async def login(
         user.last_login_at = utcnow()
         await db.commit()
 
-    access_token = jwt_handler.create_access_token(
-        user_id=user.id,
-        username=user.username,
-        email=user.email,
-        role=user.role,
-    )
-    refresh_token = jwt_handler.create_refresh_token(user_id=user.id)
-
-    # 落库 refresh 的 jti：后续 refresh 走轮换 + 复用检测，logout 可吊销。
-    refresh_payload = jwt_handler.decode_token(refresh_token) or {}
-    await store_refresh_token(
-        db,
-        jti=str(refresh_payload.get("jti") or ""),
-        user_id=str(user.id),
-        expires_at=expires_at_from_payload(refresh_payload),
-        user_agent=user_agent,
-        ip_address=client_ip,
-    )
-    await db.commit()
-
     # 成功登录清零账户级失败计数。
     await login_throttle.reset(username, client_ip)
 
-    audit.log_login(
-        user_id=str(user.id),
-        email=user.email,
-        username=user.username,
-        result=AuditResult.SUCCESS,
-        client_ip=client_ip,
-        user_agent=user_agent,
-    )
+    return await _issue_login_session(db, user, request, response)
 
-    # 新契约：httpOnly Cookie + CSRF；body 里的 token 为兼容旧客户端保留（逐步弃用）。
-    set_auth_cookies(
-        response,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        csrf_token=generate_csrf_token(),
-    )
 
+@router.get("/config", response_model=dict)
+async def auth_config():
+    """登录页探测：密码登录开关与各统一认证入口（均不含密钥）。"""
     return success_response(
         data={
-            "user": UserResponse.model_validate(user).model_dump(),
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-        },
-        message="登录成功",
+            "password_login_enabled": bool(
+                settings.AUTH_PASSWORD_LOGIN_ENABLED
+            ),
+            "oidc": oidc_public_config(),
+            "portal": portal_public_config(),
+        }
     )
 
 
@@ -434,9 +509,9 @@ async def oidc_authorize(response: Response):
     )
 
 
-def _oidc_callback_failure(exc: AppException) -> JSONResponse:
+def _sso_callback_failure(exc: AppException, clear_cookie) -> JSONResponse:
     """回调失败：返回与全局 ``app_exception_handler`` 同结构的错误信封（状态码不变），
-    并在这条错误响应上删除 OIDC state Cookie——全局处理器不带 Cookie 头，失败后若不清除，
+    并在这条错误响应上删除对应的 state Cookie——全局处理器不带 Cookie 头，失败后若不清除，
     残留的绑定 Cookie 会一直挂到 TTL 过期。"""
     failure = JSONResponse(
         status_code=getattr(exc, "http_status", None) or exc.code,
@@ -449,8 +524,12 @@ def _oidc_callback_failure(exc: AppException) -> JSONResponse:
             "timestamp": isoformat_utc(utcnow()),
         },
     )
-    clear_oidc_state_cookie(failure)
+    clear_cookie(failure)
     return failure
+
+
+def _oidc_callback_failure(exc: AppException) -> JSONResponse:
+    return _sso_callback_failure(exc, clear_oidc_state_cookie)
 
 
 @router.post("/oidc/callback", response_model=dict)
@@ -515,52 +594,133 @@ async def _oidc_callback_impl(
         profile = await exchange_oidc_code_and_fetch_profile(
             payload.code, client=oidc_client, expected_nonce=nonce
         )
-        user = await sync_oidc_user(db, profile)
+        user = await sync_sso_user(
+            db, profile, auth_source=AUTH_SOURCE_OIDC
+        )
     except OidcError as exc:
         await db.rollback()
         _audit_failure(exc.reason, profile.username if profile else None)
         raise BusinessException("统一门户登录失败", http_status=401, code=40101) from None
 
-    access_token = jwt_handler.create_access_token(
-        user_id=user.id,
-        username=user.username,
-        email=user.email,
-        role=user.role,
-    )
-    refresh_token = jwt_handler.create_refresh_token(user_id=user.id)
-    refresh_payload = jwt_handler.decode_token(refresh_token) or {}
-    await store_refresh_token(
+    return await _issue_login_session(
         db,
-        jti=str(refresh_payload.get("jti") or ""),
-        user_id=str(user.id),
-        expires_at=expires_at_from_payload(refresh_payload),
-        user_agent=user_agent,
-        ip_address=client_ip,
-    )
-    await db.commit()
-
-    audit.log_login(
-        user_id=str(user.id),
-        email=user.email,
-        username=user.username,
-        result=AuditResult.SUCCESS,
-        client_ip=client_ip,
-        user_agent=user_agent,
-        auth_source=AUTH_SOURCE_OIDC,
-    )
-
-    set_auth_cookies(
+        user,
+        request,
         response,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        csrf_token=generate_csrf_token(),
-    )
-    return success_response(
-        data={
-            "user": UserResponse.model_validate(user).model_dump(),
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-        },
+        auth_source=AUTH_SOURCE_OIDC,
         message="统一门户登录成功",
+    )
+
+
+# ==================== 统一认证门户（甲方 UAA OAuth2 变体）====================
+
+
+def _ensure_portal_available() -> None:
+    if not portal_enabled():
+        raise BusinessException("统一认证登录未启用", http_status=404, code=40400)
+    if missing_portal_settings():
+        raise BusinessException(
+            "统一认证登录配置不完整，请联系管理员", http_status=503, code=50300
+        )
+
+
+@router.get("/portal/config", response_model=dict)
+async def portal_config():
+    """前端探测是否展示「统一认证登录」入口；绝不返回 app_secret。"""
+    return success_response(data=portal_public_config())
+
+
+@router.get("/portal/authorize", response_model=dict)
+async def portal_authorize(response: Response):
+    """生成一次性 state 并返回门户登录地址，由前端整页跳转。"""
+    _ensure_portal_available()
+    try:
+        state = await create_portal_state()
+    except OidcError:
+        raise BusinessException(
+            "统一认证登录暂不可用，请稍后重试", http_status=503, code=50300
+        ) from None
+    set_portal_state_cookie(response, state, max_age=portal_state_ttl_seconds())
+    return success_response(
+        data={"authorize_url": build_portal_authorize_url(state), "state": state}
+    )
+
+
+@router.post("/portal/callback", response_model=dict)
+async def portal_callback(
+    payload: OidcCallbackRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    portal_client=Depends(get_portal_http_client),
+):
+    """门户回调：浏览器绑定 -> 一次性 state -> 换令牌/校验/userinfo -> 同步用户 -> 会话。"""
+    try:
+        return await _portal_callback_impl(payload, request, response, db, portal_client)
+    except AppException as exc:
+        return _sso_callback_failure(exc, clear_portal_state_cookie)
+
+
+async def _portal_callback_impl(
+    payload: OidcCallbackRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession,
+    portal_client,
+):
+    _ensure_portal_available()
+    client_ip, user_agent = _client_meta(request)
+    audit = get_audit_logger()
+
+    def _audit_failure(reason: str, username: str | None = None) -> None:
+        audit.log_login(
+            user_id=None,
+            email=None,
+            username=username,
+            result=AuditResult.FAILURE,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            reason=f"统一认证: {reason}",
+            auth_source=AUTH_SOURCE_PORTAL,
+        )
+
+    state = payload.state
+    if not portal_state_matches(
+        request.cookies.get(PORTAL_STATE_COOKIE_NAME), state
+    ):
+        _audit_failure("state 与发起登录的浏览器不匹配")
+        raise BusinessException(
+            "登录状态已失效，请重新发起统一认证登录", http_status=400, code=40001
+        )
+    if not await consume_portal_state(state):
+        _audit_failure("state 校验失败")
+        raise BusinessException(
+            "登录状态已失效，请重新发起统一认证登录", http_status=400, code=40001
+        )
+    clear_portal_state_cookie(response)
+
+    profile = None
+    try:
+        profile = await exchange_portal_code_and_fetch_profile(
+            payload.code, client=portal_client
+        )
+        user = await sync_sso_user(
+            db,
+            profile,
+            auth_source=AUTH_SOURCE_PORTAL,
+            subject_key=portal_subject_key(profile.subject),
+            source_label="统一认证",
+        )
+    except OidcError as exc:
+        await db.rollback()
+        _audit_failure(exc.reason, profile.username if profile else None)
+        raise BusinessException("统一认证登录失败", http_status=401, code=40101) from None
+
+    return await _issue_login_session(
+        db,
+        user,
+        request,
+        response,
+        auth_source=AUTH_SOURCE_PORTAL,
+        message="统一认证登录成功",
     )

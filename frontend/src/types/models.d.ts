@@ -21,8 +21,8 @@ export interface UserInfo {
   display_name?: string
   /** 账号名，本地与 LDAP 用户必填 */
   username: string
-  /** 认证来源：本地口令或企业 LDAP 目录 */
-  auth_source: 'local' | 'ldap'
+  /** 认证来源：本地口令、企业 LDAP、标准 OIDC 或统一认证门户 */
+  auth_source: 'local' | 'ldap' | 'oidc' | 'portal'
   /** 最近一次登录时间，未登录过为 null */
   last_login_at?: string | null
   avatar_url?: string

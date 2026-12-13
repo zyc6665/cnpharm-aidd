@@ -25,9 +25,11 @@ class UserStatus(str, enum.Enum):
 
 
 class AuthSource(str, enum.Enum):
-    """认证来源：local=平台本地口令，ldap=企业目录校验。"""
+    """认证来源：local=平台本地口令，ldap=企业目录，oidc=标准 OIDC，portal=甲方统一认证门户。"""
     LOCAL = "local"
     LDAP = "ldap"
+    OIDC = "oidc"
+    PORTAL = "portal"
 
 
 #: 用户名允许的字符集（其余替换为 ``_``）。

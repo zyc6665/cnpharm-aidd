@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, onScopeDispose } from 'vue'
-import type { UserInfo, LoginParams } from '@/types/models'
+import type { UserInfo, LoginParams, LoginResponse } from '@/types/models'
 import {
   changePassword as apiChangePassword,
   updateUserProfile
@@ -58,6 +58,17 @@ export const useUserStore = defineStore('user', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  /**
+   * 单点登录回调已由后端种下 Cookie 并返回用户信息，直接落 store，
+   * 避免再打一次 /users/me（回调 code 一次性，失败重试成本高）。
+   */
+  const applySsoLogin = (response: LoginResponse) => {
+    clearTokens()
+    userInfo.value = normalizeUserInfo(response.user)
+    authReady.value = true
+    return userInfo.value
   }
 
   /**
@@ -174,6 +185,7 @@ export const useUserStore = defineStore('user', () => {
     role,
     // Actions
     login,
+    applySsoLogin,
     logout,
     fetchUserInfo,
     bootstrapAuthState,
