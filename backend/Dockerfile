@@ -37,10 +37,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ========== 生产依赖构建阶段 ==========
 FROM builder-base AS builder-prod
 
+ARG INSTALL_DM8=false
+
 # 只编译生产依赖；pytest/flake8/flower/pypdf 等开发 wheel 不进入此层。
 # watchfiles 不在此列：它是 uvicorn[standard] 的生产传递依赖，会随 requirements.txt 一起编译。
-COPY requirements.txt ./
-RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
+COPY requirements.txt requirements-dm8.txt ./
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt && \
+    if [ "$INSTALL_DM8" = "true" ]; then \
+        pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-dm8.txt; \
+    fi
 
 # ========== 开发依赖构建阶段 ==========
 FROM builder-base AS builder-dev
@@ -87,6 +92,8 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload
 # ========== 生产阶段 ==========
 FROM python:3.11-slim AS production
 
+ARG INSTALL_DM8=false
+
 WORKDIR /app
 
 # 仅安装运行时必需的系统包（SSH 相关系统包经核实未被应用引用，已移除）
@@ -97,14 +104,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 只从 builder-prod 复制生产依赖 wheels，镜像内不携带开发依赖
 COPY --from=builder-prod /wheels /wheels
-COPY requirements.txt .
+COPY requirements.txt requirements-dm8.txt ./
 
-# 安装依赖（使用预编译的 wheels）
+# 安装依赖（使用预编译的 wheels；INSTALL_DM8=true 时同步安装达梦 DM8 驱动）
 RUN pip install --no-cache --no-index --find-links=/wheels -r requirements.txt && \
+    if [ "$INSTALL_DM8" = "true" ]; then \
+        pip install --no-cache --no-index --find-links=/wheels -r requirements-dm8.txt; \
+    fi && \
     rm -rf /wheels
 
 # 复制应用代码
 COPY . .
+
+# 安装统一角色入口脚本（支持 SERVICE_ROLE=api|worker|beat|migrate 与 AUTO_MIGRATE=true）
+RUN cp /app/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh && \
+    sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && \
+    chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # 创建非 root 用户和必要的可写目录
 RUN mkdir -p storage/uploads storage/logs && \
@@ -121,8 +136,9 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
 
 USER scitool
 
-# 生产模式默认命令（多进程）
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# 生产模式默认入口：透传显式命令，否则按 SERVICE_ROLE（默认 api）启动
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD []
 
 # ============================================================================
 # 构建命令参考
@@ -133,6 +149,10 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--worker
 #
 # 生产环境构建:
 #   docker build --target production -t scitool-backend:prod .
+#
+# 达梦 DM8 + ARM64 生产镜像构建:
+#   docker buildx build --platform linux/arm64 --target production \
+#     --build-arg INSTALL_DM8=true -t cnpharm-aidd-backend:arm64 --load .
 #
 # 查看镜像大小:
 #   docker images | grep scitool-backend
