@@ -106,7 +106,12 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/auth/login` | 登录，返回 access/refresh token；请求体 `{username, password}`（`username` 大小写不敏感，**email 不再作为登录名**）；失败统一 `40101`，不区分「用户不存在/口令错/LDAP 未启用」 |
+| POST | `/api/v1/auth/login` | 登录，返回 access/refresh token；请求体 `{username, password}`（`username` 大小写不敏感，**email 不再作为登录名**）；失败统一 `40101`，不区分「用户不存在/口令错/LDAP 未启用」；`AUTH_PASSWORD_LOGIN_ENABLED=false` 时返回 `40301` |
+| GET | `/api/v1/auth/config` | 公开的登录方式开关：`password_login_enabled`、`oidc.enabled/configured`、`portal.enabled/configured`，不含任何密钥 |
+| GET | `/api/v1/auth/oidc/authorize` | 标准 OIDC：生成一次性 `state` 并下发绑定 Cookie，返回 `{authorize_url, state}`，由前端整页跳转 |
+| POST | `/api/v1/auth/oidc/callback` | 标准 OIDC 回调：body `{code, state}`；校验浏览器绑定后换 `id_token`、同步用户并种会话 Cookie |
+| GET | `/api/v1/auth/portal/authorize` | 统一认证门户：生成一次性 `state` 并下发绑定 Cookie，返回 `{authorize_url, state}` |
+| POST | `/api/v1/auth/portal/callback` | 统一认证门户回调：body `{code, state}`；服务端按 `appId/clientSecret` 换 `accessToken`、校验并拉取 `userInfo` 后同步用户、种会话 Cookie；失败统一 `40101` |
 | POST | `/api/v1/auth/refresh` | 刷新 token |
 | POST | `/api/v1/auth/logout` | 登出 |
 | GET | `/api/v1/auth/me` | 当前用户信息与全局角色 |
@@ -114,7 +119,7 @@
 | POST | `/api/v1/users` | 创建用户（管理员，需 `user.write`）；body `{username, displayName, email?, password?, authSource, role}`；`password` 缺省时由服务端生成临时口令并在响应中一次性返回，同时置 `mustChangePassword=true` |
 | PUT | `/api/v1/users/{id}` | 更新显示名 / 邮箱 / 系统角色（`ADMIN`↔`USER`，需 `user.write`）；**`sys_user_role` 的增删只能经此接口**，不提供独立接口（`04` §5.0） |
 | PUT | `/api/v1/users/{id}/status` | 启停用户（`ACTIVE`/`DISABLED`，需 `user.write`） |
-| POST | `/api/v1/users/{id}:reset-password` | **管理员重置本地用户口令**（需 `user.reset_password`）；body `{tempPassword?}`，缺省由服务端生成；返回 `{tempPassword, mustChangePassword:true}`；置 `password_reset_by` 并写 `audit_log.action=PASSWORD_RESET`；**LDAP 用户返回 `40002`**（口令由目录服务管理） |
+| POST | `/api/v1/users/{id}:reset-password` | **管理员重置本地用户口令**（需 `user.reset_password`）；body `{tempPassword?}`，缺省由服务端生成；返回 `{tempPassword, mustChangePassword:true}`；置 `password_reset_by` 并写 `audit_log.action=PASSWORD_RESET`；**LDAP / 单点登录用户返回 `40002`**（口令由目录服务或统一身份认证管理） |
 | POST | `/api/v1/auth/change-password` | **用户自助改密**；body `{oldPassword, newPassword}`；成功后置 `must_change_password=false`、更新 `password_updated_at`，并**吊销该用户全部 refresh token**（Redis `jti` 黑名单）；`oldPassword` 错误返回 `40101` |
 
 > **v1.2 补齐说明**：此前只有「创建/启停」，`16` §14.1 却承诺「重置密码」，导致开发无处落接口。现补 `:reset-password` 与 `auth/change-password` 两个动作，并在 `04` §5.0 补 `must_change_password` / `password_reset_by` 两个字段。**口令一律不落明文、不由服务端回显历史口令**；临时口令只在创建/重置的响应中出现一次。

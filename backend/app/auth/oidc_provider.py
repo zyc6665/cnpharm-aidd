@@ -578,8 +578,13 @@ async def _username_taken(db: AsyncSession, username: str) -> bool:
     return result.first() is not None
 
 
-async def _allocate_oidc_username(db: AsyncSession, profile: OidcUserProfile) -> str:
-    """为新门户身份分配用户名；绝不复用其他 sub 已占用的账号。"""
+async def _allocate_sso_username(
+    db: AsyncSession,
+    profile: OidcUserProfile,
+    *,
+    source_label: str = "OIDC",
+) -> str:
+    """为新门户身份分配用户名；绝不复用其他认证源的账号。"""
     base = profile.username
     result = await db.execute(
         select(User).where(func.lower(User.username) == base.lower())
@@ -587,9 +592,10 @@ async def _allocate_oidc_username(db: AsyncSession, profile: OidcUserProfile) ->
     clash = result.scalar_one_or_none()
     if clash is None:
         return base
-    if clash.auth_source != AUTH_SOURCE_OIDC:
-        raise OidcError("同名账号已存在且认证源不是 OIDC")
-    # 同名 OIDC 账号属于其他门户身份（或未绑定 sub）：不接管，派生带 sub 指纹的用户名。
+    if clash.auth_source in ("local", "ldap"):
+        # 本地/LDAP 账号绝不能被门户身份接管（否则等于凭门户账号登录他人账号）。
+        raise OidcError(f"同名账号已存在且认证源不是{source_label}")
+    # 同名 SSO 账号属于其他门户身份（或未绑定 sub）：不接管，派生带 sub 指纹的用户名。
     digest = hashlib.sha256(profile.subject.encode("utf-8")).hexdigest()
     for length in (8, 12, 16):
         candidate = f"{base[:64 - length - 1]}_{digest[:length]}"
@@ -598,17 +604,25 @@ async def _allocate_oidc_username(db: AsyncSession, profile: OidcUserProfile) ->
     raise OidcError("无法为门户身份分配唯一用户名")
 
 
-async def sync_oidc_user(db: AsyncSession, profile: OidcUserProfile) -> User:
-    """按门户 sub 映射或创建 OIDC 用户，并同步角色/资料。
+async def sync_sso_user(
+    db: AsyncSession,
+    profile: OidcUserProfile,
+    *,
+    auth_source: str = AUTH_SOURCE_OIDC,
+    subject_key: Optional[str] = None,
+    source_label: str = "OIDC",
+) -> User:
+    """按门户身份键映射或创建 SSO 用户，并同步角色/资料。
 
-    身份归属以「issuer + sub」为准（``ldap_dn = oidc_subject_key(sub)``，部分唯一
-    索引兜底），username 只是展示名：
+    身份归属以传入的 ``subject_key`` 为准（OIDC 为 issuer+sub；统一认证门户为
+    portal 命名空间+userName），username 只是展示名：
 
-    * sub 已绑定账号：该账号认证源必须是 oidc 且状态为 active；
-    * sub 未绑定：同名本地/LDAP 账号拒绝登录；同名 OIDC 账号属于其他 sub 时不接管，
-      改用带 sub 指纹后缀的用户名新建，保证不同 sub 绝不撞到同一账号。
+    * 身份键已绑定账号：该账号认证源必须与 ``auth_source`` 一致且状态为 active；
+    * 身份键未绑定：同名本地/LDAP 账号拒绝登录；同名其他 SSO 账号属于其他身份时
+      不接管，改用带身份指纹后缀的用户名新建，保证不同身份绝不撞到同一账号。
     """
-    subject_key = oidc_subject_key(profile.subject)
+    if subject_key is None:
+        subject_key = oidc_subject_key(profile.subject)
     role = UserRole.ADMIN.value if profile.is_admin else UserRole.USER.value
     now = utcnow()
 
@@ -616,12 +630,14 @@ async def sync_oidc_user(db: AsyncSession, profile: OidcUserProfile) -> User:
     user = result.scalar_one_or_none()
 
     if user is None:
-        username = await _allocate_oidc_username(db, profile)
+        username = await _allocate_sso_username(
+            db, profile, source_label=source_label
+        )
         user = User(
             username=username,
             email=profile.email,
             display_name=profile.display_name,
-            auth_source=AUTH_SOURCE_OIDC,
+            auth_source=auth_source,
             ldap_dn=subject_key,
             role=role,
             status=UserStatus.ACTIVE.value,
@@ -629,8 +645,8 @@ async def sync_oidc_user(db: AsyncSession, profile: OidcUserProfile) -> User:
         )
         db.add(user)
     else:
-        if user.auth_source != AUTH_SOURCE_OIDC:
-            raise OidcError("门户身份绑定的账号认证源不是 OIDC")
+        if user.auth_source != auth_source:
+            raise OidcError(f"门户身份绑定的账号认证源不是{source_label}")
         if user.status != UserStatus.ACTIVE.value:
             raise OidcError("账户已被禁用")
         user.role = role
@@ -647,3 +663,8 @@ async def sync_oidc_user(db: AsyncSession, profile: OidcUserProfile) -> User:
         await db.rollback()
         raise OidcError("门户账号写入冲突") from None
     return await _load_user_with_statistics(db, user.id)
+
+
+async def sync_oidc_user(db: AsyncSession, profile: OidcUserProfile) -> User:
+    """OIDC 用户同步（兼容旧调用点）；身份键固定为 issuer+sub。"""
+    return await sync_sso_user(db, profile, auth_source=AUTH_SOURCE_OIDC)
