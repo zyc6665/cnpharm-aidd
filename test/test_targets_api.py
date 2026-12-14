@@ -23,6 +23,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.api.v1 import targets as targets_api  # noqa: E402
 from app.auth.dependencies import get_current_user  # noqa: E402
+from app.common.exceptions import ConflictException  # noqa: E402
 from app.common.time import utcnow  # noqa: E402
 from app.database.base import Base  # noqa: E402
 from app.database.session import get_db  # noqa: E402
@@ -33,7 +34,7 @@ from app.models.files import FileSourceType  # noqa: E402
 from app.models.projects import Organization, Project, ProjectMember  # noqa: E402
 from app.models.targets import Pocket, PocketResidue, Protein, ProteinStructure, Target  # noqa: E402
 from app.models.tasks import Task  # noqa: E402
-from app.models.tools import Tool, ToolStatus, ToolVersion  # noqa: E402
+from app.models.tools import Tool, ToolProviderType, ToolStatus, ToolVersion  # noqa: E402
 from app.models.users import User, UserRole, UserStatus  # noqa: E402
 from app.services import domain_targets  # noqa: E402
 
@@ -768,6 +769,42 @@ async def _register_tool(
     await db.commit()
     await db.refresh(tool)
     return tool
+
+
+@pytest.mark.asyncio
+async def test_resolve_tool_rejects_draft_candidate(
+    db_session: AsyncSession,
+    users: dict[str, User],
+):
+    tool = await _register_tool(db_session, slug="protein-preparation", owner_id=users[OWNER].id)
+    tool.status = ToolStatus.DRAFT.value
+    await db_session.commit()
+
+    with pytest.raises(ConflictException):
+        await domain_targets.resolve_tool(
+            db_session,
+            slugs=("protein-preparation",),
+            requested_slug=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_resolve_tool_allows_deprecated_platform_fallback(
+    db_session: AsyncSession,
+    users: dict[str, User],
+):
+    tool = await _register_tool(db_session, slug="builtin-protein-preparation", owner_id=users[OWNER].id)
+    tool.status = ToolStatus.DEPRECATED.value
+    tool.is_public = False
+    tool.provider_type = ToolProviderType.PLATFORM.value
+    await db_session.commit()
+
+    resolved = await domain_targets.resolve_tool(
+        db_session,
+        slugs=("protein-preparation", "builtin-protein-preparation"),
+        requested_slug=None,
+    )
+    assert resolved.id == tool.id
 
 
 @pytest.mark.asyncio
