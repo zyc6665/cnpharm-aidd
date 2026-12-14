@@ -1,4 +1,5 @@
 import request, { type RequestOptions } from '@/api/request'
+import { getApiPrefixCandidates } from '@/utils/app-base'
 import { trackDownload } from '@/utils/download-history'
 
 interface ObjectUrlApi {
@@ -48,7 +49,17 @@ export interface ProtectedFileDownloadOptions {
   requireContent?: boolean
 }
 
-const API_PREFIX = '/api/v1'
+function stripProtectedApiPrefix(pathname: string): string {
+  for (const prefix of getApiPrefixCandidates()) {
+    if (pathname === prefix) {
+      return '/'
+    }
+    if (pathname.startsWith(`${prefix}/`)) {
+      return pathname.slice(prefix.length) || '/'
+    }
+  }
+  return pathname
+}
 
 const defaultObjectUrlApi: ObjectUrlApi = {
   createObjectURL(blob) {
@@ -71,12 +82,14 @@ const defaultDownloadDomApi: DownloadDomApi = {
 function normalizeProtectedRequestUrl(url: string): string {
   try {
     const parsedUrl = new URL(url, typeof window === 'undefined' ? 'http://localhost' : window.location.origin)
-    if (parsedUrl.pathname.startsWith(API_PREFIX)) {
-      return `${parsedUrl.pathname.slice(API_PREFIX.length) || '/'}${parsedUrl.search}${parsedUrl.hash}`
+    const stripped = stripProtectedApiPrefix(parsedUrl.pathname)
+    if (stripped !== parsedUrl.pathname) {
+      return `${stripped}${parsedUrl.search}${parsedUrl.hash}`
     }
   } catch {
-    if (url.startsWith(API_PREFIX)) {
-      return url.slice(API_PREFIX.length) || '/'
+    const stripped = stripProtectedApiPrefix(url)
+    if (stripped !== url) {
+      return stripped
     }
   }
 
@@ -119,9 +132,11 @@ function isBrowserObjectUrl(url: string): boolean {
 export function isProtectedFileDownloadUrl(url: string): boolean {
   try {
     const pathname = new URL(url, window.location.origin).pathname
-    return /^\/api\/v1\/files\/[^/]+\/download$/.test(pathname)
+    const stripped = stripProtectedApiPrefix(pathname)
+    return stripped !== pathname && /^\/files\/[^/]+\/download$/.test(stripped)
   } catch {
-    return /^\/api\/v1\/files\/[^/]+\/download$/.test(url)
+    const stripped = stripProtectedApiPrefix(url)
+    return stripped !== url && /^\/files\/[^/]+\/download$/.test(stripped)
   }
 }
 
@@ -131,10 +146,12 @@ function resolveProtectedFileId(url: string): string | null {
       url,
       typeof window === 'undefined' ? 'http://localhost' : window.location.origin
     ).pathname
-    const match = pathname.match(/^\/api\/v1\/files\/([^/]+)\/download$/)
+    const stripped = stripProtectedApiPrefix(pathname)
+    const match = stripped !== pathname ? stripped.match(/^\/files\/([^/]+)\/download$/) : null
     return match?.[1] ? decodeURIComponent(match[1]) : null
   } catch {
-    const match = url.match(/^\/api\/v1\/files\/([^/]+)\/download(?:\?|#|$)/)
+    const stripped = stripProtectedApiPrefix(url)
+    const match = stripped !== url ? stripped.match(/^\/files\/([^/]+)\/download(?:\?|#|$)/) : null
     return match?.[1] ? decodeURIComponent(match[1]) : null
   }
 }

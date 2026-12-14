@@ -4,6 +4,7 @@ import type { ApiResponse, ApiError } from '@/types/api'
 import { shouldAttemptTokenRefresh } from './auth-request-policy'
 import { redirectToLogin } from './auth-redirect'
 import { clearAuthStorage } from '@/utils/auth-storage'
+import { stripAppBase } from '@/utils/app-base'
 import { buildCsrfHeader } from '@/utils/cookies'
 
 export interface RequestOptions extends AxiosRequestConfig {
@@ -162,7 +163,8 @@ request.interceptors.response.use(
         clearTokens()
         rejectRefreshSubscribers(refreshError)
         if (!originalRequest.skipAuthRedirect) {
-          redirectToLogin(`${window.location.pathname}${window.location.search}${window.location.hash}`)
+          const currentPath = stripAppBase(`${window.location.pathname}${window.location.search}${window.location.hash}`)
+          redirectToLogin(currentPath)
         }
         return Promise.reject(error)
       } finally {

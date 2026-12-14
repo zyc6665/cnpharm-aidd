@@ -23,6 +23,7 @@
 
 <script setup lang="ts">
   import { useRouter } from 'vue-router'
+  import { stripAppBase } from '@/utils/app-base'
   import { isSamePath } from '@/utils/navigation'
   import { useI18n } from 'vue-i18n'
   import { ArrowLeftOutlined } from '@ant-design/icons-vue'
@@ -57,7 +58,7 @@
       : null
     const backTarget = historyState?.back
     // 同路由仅 query 不同的交接跳转不要走 back()，否则可能被上一页再重定向回来。
-    if (backTarget && !isSamePath(backTarget, window.location.pathname)) {
+    if (backTarget && !isSamePath(backTarget, stripAppBase(window.location.pathname))) {
       router.back()
       return
     }
