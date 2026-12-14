@@ -29,6 +29,10 @@ CSRF_COOKIE_PATH = "/"
 OIDC_STATE_COOKIE_NAME = "cpumodel_oidc_state"
 OIDC_STATE_COOKIE_PATH = "/api/v1/auth/oidc"
 
+#: 统一认证门户登录浏览器绑定 Cookie：只发往 portal 端点。
+PORTAL_STATE_COOKIE_NAME = "cpumodel_portal_state"
+PORTAL_STATE_COOKIE_PATH = "/api/v1/auth/portal"
+
 
 def generate_csrf_token() -> str:
     """生成不可预测的 CSRF token。"""
@@ -120,28 +124,66 @@ def _oidc_state_samesite() -> str:
     return "none" if settings.COOKIE_SAMESITE == "none" else "lax"
 
 
-def set_oidc_state_cookie(response: Response, state: str, *, max_age: int) -> None:
-    """下发 HttpOnly 短期 Cookie，把本次 OIDC state 绑定到发起登录的浏览器（防登录 CSRF）。
-
-    ``secure`` 取 ``COOKIE_SECURE``（生产环境由配置校验强制开启）。
-    """
+def _set_state_cookie(
+    response: Response, *, name: str, path: str, state: str, max_age: int
+) -> None:
+    """下发 HttpOnly 短期 Cookie，把一次性 state 绑定到发起登录的浏览器（防登录 CSRF）。"""
     response.set_cookie(
-        key=OIDC_STATE_COOKIE_NAME,
+        key=name,
         value=state,
         max_age=max_age,
         httponly=True,
         samesite=_oidc_state_samesite(),
-        path=OIDC_STATE_COOKIE_PATH,
+        path=path,
         **_common_kwargs(),
     )
 
 
-def clear_oidc_state_cookie(response: Response) -> None:
-    """删除 OIDC 浏览器绑定 Cookie（Path/Domain 与设置时一致）。"""
+def _clear_state_cookie(response: Response, *, name: str, path: str) -> None:
+    """删除浏览器绑定 Cookie（Path/Domain 与设置时一致）。"""
     response.delete_cookie(
-        key=OIDC_STATE_COOKIE_NAME,
-        path=OIDC_STATE_COOKIE_PATH,
+        key=name,
+        path=path,
         httponly=True,
         samesite=_oidc_state_samesite(),
         **_common_kwargs(),
+    )
+
+
+def set_oidc_state_cookie(response: Response, state: str, *, max_age: int) -> None:
+    """下发 HttpOnly 短期 Cookie，把本次 OIDC state 绑定到发起登录的浏览器。
+
+    ``secure`` 取 ``COOKIE_SECURE``（生产环境由配置校验强制开启）。
+    """
+    _set_state_cookie(
+        response,
+        name=OIDC_STATE_COOKIE_NAME,
+        path=OIDC_STATE_COOKIE_PATH,
+        state=state,
+        max_age=max_age,
+    )
+
+
+def clear_oidc_state_cookie(response: Response) -> None:
+    """删除 OIDC 浏览器绑定 Cookie。"""
+    _clear_state_cookie(
+        response, name=OIDC_STATE_COOKIE_NAME, path=OIDC_STATE_COOKIE_PATH
+    )
+
+
+def set_portal_state_cookie(response: Response, state: str, *, max_age: int) -> None:
+    """下发 HttpOnly 短期 Cookie，把本次统一认证门户 state 绑定到浏览器。"""
+    _set_state_cookie(
+        response,
+        name=PORTAL_STATE_COOKIE_NAME,
+        path=PORTAL_STATE_COOKIE_PATH,
+        state=state,
+        max_age=max_age,
+    )
+
+
+def clear_portal_state_cookie(response: Response) -> None:
+    """删除统一认证门户浏览器绑定 Cookie。"""
+    _clear_state_cookie(
+        response, name=PORTAL_STATE_COOKIE_NAME, path=PORTAL_STATE_COOKIE_PATH
     )

@@ -123,8 +123,8 @@
             {{ record.username || '-' }}
           </template>
           <template v-else-if="column.key === 'auth_source'">
-            <a-tag :color="record.auth_source === 'ldap' ? 'gold' : 'default'">
-              {{ record.auth_source === 'ldap' ? t('admin.authSourceLdap') : t('admin.authSourceLocal') }}
+            <a-tag :color="authSourceColor(record.auth_source)">
+              {{ authSourceLabel(record.auth_source) }}
             </a-tag>
           </template>
           <template v-else-if="column.key === 'role'">
@@ -146,8 +146,8 @@
               <a-button
                 type="link"
                 size="small"
-                :disabled="record.auth_source === 'ldap'"
-                :title="record.auth_source === 'ldap' ? t('admin.resetPasswordLdapDisabled') : undefined"
+                :disabled="record.auth_source !== 'local'"
+                :title="record.auth_source !== 'local' ? t('admin.resetPasswordSsoDisabled') : undefined"
                 @click="openResetPasswordModal(record)"
               >
                 {{ t('admin.resetPassword') }}
@@ -415,6 +415,23 @@ const getUserInitial = (user: UserInfo) => {
   return displayName ? displayName.charAt(0).toUpperCase() : 'U'
 }
 
+const AUTH_SOURCE_META: Record<string, { label: string; color: string }> = {
+  local: { label: 'admin.authSourceLocal', color: 'default' },
+  ldap: { label: 'admin.authSourceLdap', color: 'gold' },
+  oidc: { label: 'admin.authSourceOidc', color: 'blue' },
+  portal: { label: 'admin.authSourcePortal', color: 'green' }
+}
+
+const LOCAL_AUTH_SOURCE = { label: 'admin.authSourceLocal', color: 'default' }
+
+const authSourceLabel = (source: string) => {
+  return t((AUTH_SOURCE_META[source] ?? LOCAL_AUTH_SOURCE).label)
+}
+
+const authSourceColor = (source: string) => {
+  return (AUTH_SOURCE_META[source] ?? LOCAL_AUTH_SOURCE).color
+}
+
 const getRoleColor = (role: string) => {
   const colors: Record<string, string> = {
     admin: 'red',
@@ -569,8 +586,8 @@ const handleSaveUser = async () => {
 }
 
 const openResetPasswordModal = (record: UserInfo) => {
-  if (record.auth_source === 'ldap') {
-    message.warning(t('admin.resetPasswordLdapDisabled'))
+  if (record.auth_source !== 'local') {
+    message.warning(t('admin.resetPasswordSsoDisabled'))
     return
   }
   resetPasswordUser.value = record
@@ -580,8 +597,8 @@ const openResetPasswordModal = (record: UserInfo) => {
 
 const handleResetPassword = async () => {
   if (!resetPasswordUser.value) return
-  if (resetPasswordUser.value.auth_source === 'ldap') {
-    message.warning(t('admin.resetPasswordLdapDisabled'))
+  if (resetPasswordUser.value.auth_source !== 'local') {
+    message.warning(t('admin.resetPasswordSsoDisabled'))
     return
   }
 

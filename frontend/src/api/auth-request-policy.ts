@@ -3,7 +3,12 @@ import { getApiPrefixCandidates } from '@/utils/app-base'
 const PUBLIC_AUTH_PATHS = [
   '/auth/login',
   '/auth/logout',
-  '/auth/refresh'
+  '/auth/refresh',
+  // SSO 发起与回调本身不依赖平台会话：401 时既不能去刷新，更不能重放已消费的 code/state。
+  '/auth/oidc/authorize',
+  '/auth/oidc/callback',
+  '/auth/portal/authorize',
+  '/auth/portal/callback'
 ] as const
 
 const stripApiPrefix = (path: string, apiBaseUrl?: string): string => {

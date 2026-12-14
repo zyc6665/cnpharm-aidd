@@ -310,6 +310,13 @@ class Settings(BaseSettings):
     COOKIE_DOMAIN: Optional[str] = None
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
+    # ==================== 账号口令登录总开关 ====================
+    # 关闭后 /auth/login 对 local 与 LDAP 一律拒绝（403），生产环境应配合统一身份
+    # 认证使用，确保用户只能走 SSO。开发环境默认开启，便于本地账号调试。
+    # 注意：关闭前必须确认至少启用 AUTH_OIDC_ENABLED 或 AUTH_PORTAL_ENABLED，
+    # 否则会导致任何人都无法登录（启动校验会拒绝这种组合）。
+    AUTH_PASSWORD_LOGIN_ENABLED: bool = True
+
     # ==================== LDAP（企业内网目录认证）====================
     # 全部有默认值；LDAP_ENABLED=False 时登录链路完全不触发 LDAP。
     LDAP_ENABLED: bool = False
@@ -354,6 +361,49 @@ class Settings(BaseSettings):
     AUTH_OIDC_JWKS_URL: str = ""
     AUTH_OIDC_JWKS_JSON: str = ""
 
+    # ==================== 统一认证门户（甲方 UAA OAuth2 变体）====================
+    # 与上面的标准 OIDC 是两套协议，按门户实际能力二选一启用：
+    # * 门户令牌接口为表单 POST，参数 appId/clientSecret/code/grantType；
+    # * 成功响应为 {"code": "9001", "data": {"accessToken": "..."}}；
+    # * userinfo 为表单 POST（appId + accessToken），返回 userInfo.userName /
+    #   fullname / orgs[0].deptCode。字段名以甲方接口规范为准，拿到文档后只需
+    #   调整本段配置与 portal_provider.py 的映射常量。
+    # 默认关闭；关闭时 /auth/portal/* 返回 404，不影响 local / LDAP / OIDC。
+    AUTH_PORTAL_ENABLED: bool = False
+    # 门户登录页地址。可写成含占位符的模板（{app_id}/{appId}/{redirect_uri}/
+    # {redirectUri}/{state}），也可只写基地址，由后端追加 appId/redirectUri/state。
+    AUTH_PORTAL_AUTHORIZE_URL: str = ""
+    AUTH_PORTAL_TOKEN_URL: str = ""
+    # 可选的令牌校验接口（Java 参考实现会单独校验一次）；留空则跳过。
+    AUTH_PORTAL_CHECK_TOKEN_URL: str = ""
+    AUTH_PORTAL_USERINFO_URL: str = ""
+    AUTH_PORTAL_APP_ID: str = ""
+    # 仅服务端换令牌时使用；绝不经 /auth/portal/config 或日志外泄。
+    AUTH_PORTAL_APP_SECRET: str = ""
+    AUTH_PORTAL_REDIRECT_URI: str = ""
+    # 门户响应信封里的成功码（字符串或数字均可，按字符串比较）。
+    AUTH_PORTAL_SUCCESS_CODE: str = "9001"
+    AUTH_PORTAL_TIMEOUT_SECONDS: float = 5.0
+    # state（防登录 CSRF）在缓存中的有效期，一次性使用。
+    AUTH_PORTAL_STATE_TTL_SECONDS: int = 600
+    # 账号外部键命名空间：默认取 authorize 地址的 scheme://host；门户更换域名后
+    # 需要显式固定该值，否则同一用户会被当成新身份。持久化为
+    # ldap_dn = portal:{sha256(issuer)[:16]}:{subject}。
+    AUTH_PORTAL_ISSUER: str = ""
+    # 外部身份字段。默认 ``userName`` 是门户可回收/复用的登录名：一旦门户把离职
+    # 账号回收给新人，新人会继承旧人的平台账号与数据。生产必须优先配置不可变
+    # 字段（如 ``userCode`` / ``userId`` / ``accountId``），并由门户方书面确认
+    # 该字段永不复用；确无不可变字段时才保留默认值。
+    AUTH_PORTAL_SUBJECT_FIELD: str = "userName"
+    # 门户角色 claim。默认 ``roles``；若门户角色词表与平台权限语义不同，改成
+    # 门户专用键（如 ``platformRole``），避免通用业务角色被误映射。
+    AUTH_PORTAL_ROLE_CLAIM: str = "roles"
+    # 管理员角色映射默认关闭：``admin`` 是常见业务角色名，默认开启会在角色词表
+    # 未确认时把普通用户提成平台管理员。启用前必须显式配置本项。
+    # 另可用 AUTH_PORTAL_ADMIN_USERS 直接指定用户名（逗号分隔，大小写不敏感）。
+    AUTH_PORTAL_ADMIN_ROLES: str = ""
+    AUTH_PORTAL_ADMIN_USERS: str = ""
+
     # ==================== 业务消息通知网关（附件1 §3.5.1）====================
     # 默认关闭；关闭时任务终态不发起任何外呼。失败只记脱敏日志，绝不阻断任务主流程。
     NOTIFY_GATEWAY_ENABLED: bool = False
@@ -394,6 +444,73 @@ class Settings(BaseSettings):
             if jwks_url and not jwks_url.lower().startswith("https://"):
                 raise ValueError(
                     "AUTH_OIDC_JWKS_URL must use https:// in production environment"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_sso_login_settings(self):
+        """统一认证门户与登录方式开关的启动校验。"""
+        if self.AUTH_PORTAL_ENABLED:
+            required = {
+                "AUTH_PORTAL_AUTHORIZE_URL": self.AUTH_PORTAL_AUTHORIZE_URL,
+                "AUTH_PORTAL_TOKEN_URL": self.AUTH_PORTAL_TOKEN_URL,
+                "AUTH_PORTAL_USERINFO_URL": self.AUTH_PORTAL_USERINFO_URL,
+                "AUTH_PORTAL_APP_ID": self.AUTH_PORTAL_APP_ID,
+                "AUTH_PORTAL_APP_SECRET": self.AUTH_PORTAL_APP_SECRET,
+                "AUTH_PORTAL_REDIRECT_URI": self.AUTH_PORTAL_REDIRECT_URI,
+            }
+            missing = [
+                name for name, value in required.items() if not str(value or "").strip()
+            ]
+            if missing:
+                raise ValueError(
+                    "AUTH_PORTAL_ENABLED requires: " + ", ".join(sorted(missing))
+                )
+            if self.ENVIRONMENT == "production":
+                for name in (
+                    "AUTH_PORTAL_AUTHORIZE_URL",
+                    "AUTH_PORTAL_TOKEN_URL",
+                    "AUTH_PORTAL_CHECK_TOKEN_URL",
+                    "AUTH_PORTAL_USERINFO_URL",
+                    "AUTH_PORTAL_REDIRECT_URI",
+                ):
+                    value = str(getattr(self, name) or "").strip().lower()
+                    if value and not value.startswith("https://"):
+                        raise ValueError(
+                            f"{name} must use https:// when AUTH_PORTAL_ENABLED is true "
+                            "in production environment"
+                        )
+
+        if not self.AUTH_PASSWORD_LOGIN_ENABLED:
+            # 「启用」不等于「可用」：必须至少有一个 SSO 提供方配置完整，
+            # 否则登录页既无口令表单也无 SSO 按钮，部署后无人能登录。
+            portal_ready = self.AUTH_PORTAL_ENABLED and all(
+                str(getattr(self, name, "") or "").strip()
+                for name in (
+                    "AUTH_PORTAL_AUTHORIZE_URL",
+                    "AUTH_PORTAL_TOKEN_URL",
+                    "AUTH_PORTAL_USERINFO_URL",
+                    "AUTH_PORTAL_APP_ID",
+                    "AUTH_PORTAL_APP_SECRET",
+                    "AUTH_PORTAL_REDIRECT_URI",
+                )
+            )
+            oidc_ready = self.AUTH_OIDC_ENABLED and all(
+                str(getattr(self, name, "") or "").strip()
+                for name in (
+                    "AUTH_OIDC_AUTHORIZE_URL",
+                    "AUTH_OIDC_TOKEN_URL",
+                    "AUTH_OIDC_USERINFO_URL",
+                    "AUTH_OIDC_CLIENT_ID",
+                    "AUTH_OIDC_CLIENT_SECRET",
+                    "AUTH_OIDC_REDIRECT_URI",
+                    "AUTH_OIDC_ISSUER",
+                )
+            )
+            if not (portal_ready or oidc_ready):
+                raise ValueError(
+                    "AUTH_PASSWORD_LOGIN_ENABLED=false requires at least one fully "
+                    "configured SSO provider (AUTH_PORTAL_* or AUTH_OIDC_*)"
                 )
         return self
 

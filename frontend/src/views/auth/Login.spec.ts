@@ -2,11 +2,23 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/locales'
 
-const loginMock = vi.fn()
+const { loginMock, getAuthConfigMock, startPortalLoginMock } = vi.hoisted(() => ({
+  loginMock: vi.fn(),
+  getAuthConfigMock: vi.fn(),
+  startPortalLoginMock: vi.fn()
+}))
 
 vi.mock('@/stores', () => ({
   useUserStore: () => ({ login: loginMock })
 }))
+
+vi.mock('@/api/auth', () => ({
+  getAuthConfig: getAuthConfigMock,
+  startPortalLogin: startPortalLoginMock,
+  startOidcLogin: vi.fn()
+}))
+
+vi.mock('@/utils/sso', () => ({ saveSsoRedirect: vi.fn() }))
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -52,7 +64,13 @@ function mountLogin() {
         'a-input': AInput,
         'a-input-password': AInput,
         'a-checkbox': { props: ['checked'], template: '<label><slot /></label>' },
-        'a-button': { template: '<button type="submit"><slot /></button>' },
+        'a-button': {
+          props: ['loading', 'disabled'],
+          emits: ['click'],
+          template: '<button type="submit" @click="$emit(\'click\')"><slot /><slot name="icon" /></button>'
+        },
+        'a-alert': { props: ['message'], template: '<div class="alert">{{ message }}</div>' },
+        SafetyOutlined: true,
         UserOutlined: true,
         LockOutlined: true
       }
@@ -63,10 +81,20 @@ function mountLogin() {
 describe('Login.vue', () => {
   beforeEach(() => {
     loginMock.mockReset()
+    getAuthConfigMock.mockReset()
+    startPortalLoginMock.mockReset()
+    getAuthConfigMock.mockResolvedValue({
+      data: {
+        password_login_enabled: true,
+        oidc: { enabled: false },
+        portal: { enabled: false }
+      }
+    })
   })
 
   it('以账号（username）而非邮箱提交登录', async () => {
     const wrapper = mountLogin()
+    await flushPromises()
     const inputs = wrapper.findAll('input')
     expect(inputs.length).toBeGreaterThanOrEqual(2)
 
@@ -88,5 +116,29 @@ describe('Login.vue', () => {
     expect(text).toContain('账号')
     expect(text).not.toContain('忘记密码')
     expect(text).not.toContain('立即注册')
+  })
+
+  it('密码登录停用时隐藏表单，只显示统一认证入口', async () => {
+    getAuthConfigMock.mockResolvedValue({
+      data: {
+        password_login_enabled: false,
+        oidc: { enabled: false },
+        portal: { enabled: true, configured: true }
+      }
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.text()).toContain('统一认证门户登录')
+    expect(wrapper.text()).toContain('账号密码登录已停用')
+  })
+
+  it('配置接口失败时保留账号密码表单，避免把用户锁在门外', async () => {
+    getAuthConfigMock.mockRejectedValue(new Error('network'))
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    expect(wrapper.find('form').exists()).toBe(true)
   })
 })

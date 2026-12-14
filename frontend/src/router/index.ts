@@ -88,6 +88,19 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/auth/Login.vue'),
     meta: { title: 'auth.login', redirectAuthenticated: true }
   },
+  // 单点登录回调：门户/ OIDC 授权后回到前端，由页面换会话再回跳。
+  {
+    path: '/auth/oidc/callback',
+    name: 'OidcCallback',
+    component: () => import('@/views/auth/SsoCallback.vue'),
+    meta: { titleLiteral: '统一门户登录', ssoProvider: 'oidc' }
+  },
+  {
+    path: '/auth/portal/callback',
+    name: 'PortalCallback',
+    component: () => import('@/views/auth/SsoCallback.vue'),
+    meta: { titleLiteral: '统一认证登录', ssoProvider: 'portal' }
+  },
   // 工具相关
   {
     path: '/tools',
@@ -505,5 +518,6 @@ declare module 'vue-router' {
     requiresAdmin?: boolean
     redirectAuthenticated?: boolean
     focusMode?: boolean
+    ssoProvider?: 'oidc' | 'portal'
   }
 }
