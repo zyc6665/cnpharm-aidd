@@ -25,6 +25,12 @@ def test_dockerfile_relaxes_directory_permissions_for_drop_all() -> None:
     assert "PYTHONPATH=/opt/aidd/backend:/opt/aidd/toolchain" in text
 
 
+def test_dockerfile_pins_backend_runtime_dependencies() -> None:
+    text = (IMAGE_DIR / "Dockerfile").read_text(encoding="utf-8")
+    # registry.py 启动即 import yaml；缺 PyYAML 会让镜像一起来就 ModuleNotFoundError。
+    assert "pyyaml==6.0.2" in text
+
+
 def test_vendored_handlers_use_new_slugs_only() -> None:
     text = (IMAGE_DIR / "vendor" / "toolchain_handlers.py").read_text(encoding="utf-8")
     for slug in ("sdf-to-pdb", "vina-docking", "ligand-preparation", "rdkit-conformer"):
@@ -42,7 +48,8 @@ def test_runner_separates_bucket_and_key() -> None:
     sys.modules["toolchain_runner"] = module
     spec.loader.exec_module(module)
     assert module._split_uri("s3://bucket/a/b.csv", "fallback") == ("bucket", "a/b.csv")
-    assert module._split_uri("prefix/a.csv", "fallback") == ("prefix", "a.csv")
+    assert module._split_uri("results/x.csv", "fallback") == ("fallback", "results/x.csv")
+    assert module._split_uri("fallback/results/x.csv", "fallback") == ("fallback", "results/x.csv")
     assert module._split_uri("a.csv", "fallback") == ("fallback", "a.csv")
 
 
@@ -56,4 +63,7 @@ def test_every_toolchain_tool_declares_outputs() -> None:
         assert manifest["artifacts"]["outputs"], model["slug"]
         runtime = manifest["runtime"]["artifacts"]["primary"]
         assert runtime["kind"] == "container"
-        assert runtime["image"] == "__TOOLCHAIN_IMAGE__"
+        # 这里是构建前模板，占位镜像不能作为发布态预期；真实 digest
+        # 由 AIDD_TOOLCHAIN_IMAGE 注入，见 test_platform_tool_seeding.py。
+        assert runtime["image"]
+        assert runtime["image_digest"]

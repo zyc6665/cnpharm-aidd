@@ -17,6 +17,7 @@ RUN apt-get update \
 # 运行时依赖：只保留工具需要的包；版本钉死，避免与旧实现漂移。
 RUN pip install --no-cache-dir \
         pydantic==2.9.2 \
+        pyyaml==6.0.2 \
         numpy==1.26.4 \
         rdkit==2024.9.6 \
         minio==7.2.10 \

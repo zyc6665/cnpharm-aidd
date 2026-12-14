@@ -52,15 +52,21 @@ def _storage() -> tuple[Minio, str]:
 
 
 def _split_uri(uri: str, default_bucket: str) -> tuple[str, str]:
+    """Resolve an input URI to ``(bucket, key)``.
+
+    平台注入的 ``uri`` 是对象 key（不含 bucket）；只有显式 ``s3://`` /
+    ``minio://`` 才带 bucket。历史上可能存在 ``<default_bucket>/<key>`` 的
+    冗余写法，这里只剥掉已知的默认桶前缀，**不再把首段猜成 bucket**，
+    否则 ``results/x.csv`` 这类带目录的 key 会被误判为 bucket ``results``。
+    """
     if uri.startswith("s3://") or uri.startswith("minio://"):
         parsed = urlparse(uri)
         return parsed.netloc, parsed.path.lstrip("/")
-    if uri.startswith("/"):
-        uri = uri.lstrip("/")
-    parts = uri.split("/", 1)
-    if len(parts) == 2 and "." not in parts[0]:
-        return parts[0], parts[1]
-    return default_bucket, uri
+    key = uri.lstrip("/")
+    prefix = f"{default_bucket}/"
+    if default_bucket and key.startswith(prefix):
+        key = key[len(prefix) :]
+    return default_bucket, key
 
 
 def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
