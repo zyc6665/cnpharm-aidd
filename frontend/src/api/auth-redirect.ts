@@ -1,3 +1,5 @@
+import { withAppBase } from '@/utils/app-base'
+
 type LoginRedirectHandler = (redirectPath: string) => void
 
 let loginRedirectHandler: LoginRedirectHandler | null = null
@@ -12,5 +14,5 @@ export const redirectToLogin = (redirectPath: string) => {
     return
   }
 
-  window.location.assign(`/login?redirect=${encodeURIComponent(redirectPath)}`)
+  window.location.assign(withAppBase(`/login?redirect=${encodeURIComponent(redirectPath)}`))
 }

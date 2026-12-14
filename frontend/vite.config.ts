@@ -47,8 +47,18 @@ function splitMolstarChunk(id: string): string | undefined {
   return 'molstar-extensions'
 }
 
+function normalizeAppBase(raw?: string): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed === '/') {
+    return '/'
+  }
+  const withoutEdgeSlashes = trimmed.replace(/^\/+|\/+$/g, '')
+  return withoutEdgeSlashes ? `/${withoutEdgeSlashes}/` : '/'
+}
+
 // https://vite.dev/config/
 export default defineConfig({
+  base: normalizeAppBase(process.env.VITE_APP_BASE),
   plugins: [vue()],
   resolve: {
     alias: {
