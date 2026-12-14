@@ -23,8 +23,8 @@ Create Date: 2026-12-13
 
 迁移链协作
 ----------
-待合的 #419 中 ``20261212_01_deprecate_builtin_tools`` 也挂在 ``20261211_02``
-下。两个 PR 谁后合，谁负责把自己的 ``down_revision`` 接到对方头上，避免双头。
+#419 的 ``20261212_01_deprecate_builtin_tools`` 已改为挂在本迁移 ``20261213_01``
+之下；本迁移是当前 main 头，后合只需保持单头，不要再把 #419 接回 ``20261211_02``。
 """
 
 from __future__ import annotations

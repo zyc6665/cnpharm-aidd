@@ -1,7 +1,7 @@
 """下架旧 builtin 工具，改用标准 toolchain 工具
 
 Revision ID: 20261212_01
-Revises: 20261211_02
+Revises: 20261213_01
 Create Date: 2026-12-12
 
 平台不再保留「内置工具」：7 个 ``builtin-*`` 工具由通用 toolchain 镜像的
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20261212_01"
-down_revision = "20261211_02"
+down_revision = "20261213_01"
 branch_labels = None
 depends_on = None
 

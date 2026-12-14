@@ -34,7 +34,7 @@ def test_deprecates_six_slugs_but_keeps_builtin_vina_until_frontend_switch() -> 
     )
     assert "builtin-vina-docking" not in module.DEPRECATED_BUILTIN_SLUGS
     assert module.BACKUP_TABLE == "builtin_tool_deprecation_backup"
-    assert module.down_revision == "20261211_02"
+    assert module.down_revision == "20261213_01"
 
 
 def test_upgrade_keeps_builtin_vina_and_downgrade_restores_original_status(tmp_path) -> None:

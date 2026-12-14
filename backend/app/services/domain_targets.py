@@ -22,7 +22,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import func, select, update as sa_update
+from sqlalchemy import func, or_, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -36,7 +36,7 @@ from app.models.files import File as FileModel
 from app.models.prediction_results import PredictionResult
 from app.models.targets import Pocket, PocketResidue, Protein, ProteinStructure, Target
 from app.models.tasks import Task, TaskStatus
-from app.models.tools import Tool, ToolStatus
+from app.models.tools import Tool, ToolProviderType, ToolStatus
 from app.models.users import User
 from app.schemas.tasks import TaskCreate
 from app.schemas.targets import PocketCreate, StructurePredict, StructurePrepareRequest
@@ -65,6 +65,12 @@ POCKET_PREDICT_TOOL_SLUGS: tuple[str, ...] = ("lvpocket-pocket-prediction",)
 STRUCTURE_PREPARE_TOOL_SLUGS: tuple[str, ...] = (
     "protein-preparation",
     "builtin-protein-preparation",
+)
+#: 历史工作流兼容回落只允许「已发布」或「已下架但可运行」的工具；
+#: draft/disabled 不能被提交入口选中，否则会用占位镜像或禁用实现建任务。
+_DISPATCHABLE_HISTORY_STATUSES: tuple[str, ...] = (
+    ToolStatus.PUBLISHED.value,
+    ToolStatus.DEPRECATED.value,
 )
 
 FILE_URN_PREFIX = "file:"
@@ -540,13 +546,23 @@ async def resolve_tool(
         if tool is not None and tool.current_version is not None:
             return tool
     # 兼容历史工作流/API：替换工具尚未就绪时允许旧 slug 继续使用。
+    # 只放行已发布/已下架的平台工具（下架行 is_public 已置 false），
+    # draft/disabled 或他人私有工具不得进入新任务。
     for slug in candidates:
         if not slug:
             continue
         result = await db.execute(
             select(Tool)
             .options(selectinload(Tool.current_version))
-            .where(Tool.slug == slug, Tool.current_version_id.is_not(None))
+            .where(
+                Tool.slug == slug,
+                Tool.current_version_id.is_not(None),
+                Tool.status.in_(_DISPATCHABLE_HISTORY_STATUSES),
+                or_(
+                    Tool.provider_type == ToolProviderType.PLATFORM.value,
+                    Tool.is_public.is_(True),
+                ),
+            )
         )
         tool = result.scalar_one_or_none()
         if tool is not None:
