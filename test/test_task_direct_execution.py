@@ -85,6 +85,49 @@ def test_workflow_reconciliation_settings_are_exposed() -> None:
     assert settings.WORKFLOW_RECONCILE_BATCH_SIZE > 0
 
 
+@pytest.mark.asyncio
+async def test_historical_tool_version_only_allowed_for_workflow_replay(
+    db_session: AsyncSession,
+    admin_user: User,
+) -> None:
+    """普通提交拒绝 deprecated/inactive 版本；工作流历史重放明确允许。"""
+    from app.common.exceptions import ValidationException
+    from app.tasks.service import _load_tool_and_version
+
+    tool = Tool(
+        owner_id=admin_user.id,
+        name="historical-tool",
+        slug="historical-tool",
+        status=ToolStatus.PUBLISHED.value,
+    )
+    db_session.add(tool)
+    await db_session.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={"type": "k8s_job", "image": "registry.example/historical:1"},
+        is_active=False,
+        deprecated=True,
+    )
+    db_session.add(version)
+    await db_session.flush()
+    tool.current_version_id = version.id
+    await db_session.commit()
+
+    task_data = SimpleNamespace(tool_id=tool.id, tool_version_id=version.id)
+    with pytest.raises(ValidationException, match="不可运行"):
+        await _load_tool_and_version(db_session, task_data)
+
+    loaded_tool, loaded_version, version_id = await _load_tool_and_version(
+        db_session,
+        task_data,
+        allow_historical_version=True,
+    )
+    assert loaded_tool.id == tool.id
+    assert loaded_version.id == version.id
+    assert version_id == version.id
+
+
 @pytest_asyncio.fixture
 async def db_session() -> AsyncSession:
     """创建隔离数据库会话。"""

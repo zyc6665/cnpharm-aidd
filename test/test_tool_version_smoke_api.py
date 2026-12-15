@@ -17,6 +17,7 @@ from app.main import app
 from app.models.tasks import Task, TaskStatus
 from app.models.tools import Tool, ToolStatus, ToolVersion
 from app.models.users import User, UserRole, UserStatus
+from app.tools.version_manager import ToolVersionManager, VersionError
 
 
 @pytest_asyncio.fixture
@@ -324,6 +325,33 @@ async def test_retired_builtin_version_cannot_be_promoted(smoke_context):
     assert response.status_code == 422
     assert "内置执行器已下线" in response.json()["message"]
     assert context["tool"].current_version_id == context["ssh_version"].id
+
+
+@pytest.mark.asyncio
+async def test_internal_version_manager_rejects_retired_builtin(smoke_context):
+    """内部切换/创建路径与公开 promote 共用 builtin 守卫，不能绕过。"""
+    context = smoke_context
+    manager = ToolVersionManager(context["db"])
+    builtin_version = ToolVersion(
+        tool_id=context["tool"].id,
+        version="0.8.0-builtin",
+        config={"type": "builtin"},
+        is_active=True,
+        deprecated=False,
+    )
+    context["db"].add(builtin_version)
+    await context["db"].commit()
+
+    with pytest.raises(VersionError, match="内置执行器已下线"):
+        await manager.switch_current_version(context["tool"].id, builtin_version.id)
+
+    with pytest.raises(VersionError, match="内置执行器已下线"):
+        await manager.create_version(
+            context["tool"].id,
+            "0.7.0-builtin",
+            {"type": "builtin"},
+            set_as_current=True,
+        )
 
 
 @pytest.mark.asyncio

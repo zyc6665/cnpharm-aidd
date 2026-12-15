@@ -35,19 +35,30 @@ runner 下载输入 → 按 slug 分派到 `toolchain_handlers.py` → 上传产
 
 1. **先发布镜像再放开工具**：必须用包含本轮 runner 修复的源码重新构建并推送镜像，
    再通过 `AIDD_TOOLCHAIN_IMAGE` + `AIDD_TOOLCHAIN_IMAGE_VERIFIED=true` 播种为
-   `published`。库里若已有旧 digest 的 published 版本，镜像缺失时播种会保留旧版本，
-   旧 runner 不含本轮输入槽修复——不要在这种情况下启用新工具。
+   `published`。库里若已有旧 digest 的 published 版本，镜像缺失/未验证时播种会把该
+   toolchain 工具降为 `draft` + 私有（不再保留公开的旧 digest），等新镜像验证后再发布。
 2. **旧内置工具无条件下架**：旧执行器已从后端删除，`builtin-*` 行即使保留也无法执行；
    播种不再等待替代镜像就绪，避免“公开目录可选、提交必 422”。镜像未就绪期间宁可
-   暂时没有该轻工具。
+   暂时没有该轻工具。播种只下架当前版本仍是旧 builtin 执行器的行；管理员已切到
+   `k8s_job`/`ssh` 等同名工具不会被误伤。
 3. **Vina 评分语义变更为交付变更**：`vina-docking` 产物只有 `ranking`（CSV/JSON），
    生成任务不再由 Worker 现场重跑 vina/obabel 补算；`molecule_scoring` 只读取 SDF 中
    已有的 `vina_score` / `vina_affinity` 属性。没有该属性时 `vina_score` 为空，Top N
    回退按 QED/SA 排序。需要按对接分数排序时，请把对接任务产出的 ranking 分数按稳定
    候选标识回填（后续 Issue 跟进）。
-4. **回滚范围**：迁移 `20261215_01` 的 `downgrade()` 会恢复该迁移下架的
+4. **Vina 输入不能直传原始 PDB**：`protein` 槽声明了必需角色 `receptor_pdbqt`；
+   标准直传只能物化一个原始文件（`structure_file`），无法满足该角色，因此上传阶段
+   会直接拒绝并提示先走蛋白制备（`protein-preparation`）。不要用 `.pdb`/PDB 直传
+   Vina 任务，也不要给标准提交额外塞未声明的 `input_bindings` 别名——后端会过滤
+   未声明槽位，runner 也不会再把额外别名映射给 handler；若绑定里没有任何声明槽位，
+   提交阶段直接返回 `422`，不会静默生成缺少输入的任务。
+5. **历史 run 使用固化版本**：工作流节点按 run 创建时写入的 `tool_version_id` 执行；
+   该版本后来被标记 deprecated/inactive 不影响已存在 run 的继续调度，但新提交仍严格
+   校验当前版本可用性。
+6. **回滚范围**：迁移 `20261215_01` 的 `downgrade()` 会恢复该迁移下架的
    `builtin-vina-docking`，并同时从 `deprecated_builtin_tool_backup` 恢复播种期
-   下架的其余旧行；完整回滚不能只还原代码而跳过这一步。
+   下架的其余旧行，随后丢弃该备份表，避免下一次回滚再次套用最早快照；完整回滚不能
+   只还原代码而跳过这一步。
 
 ## 目录
 

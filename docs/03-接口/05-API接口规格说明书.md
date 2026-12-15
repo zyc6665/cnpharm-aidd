@@ -88,7 +88,7 @@
 
 > `gromacs-md` 自 1.1.0+（迁移 `20261130_02`）起 `nsteps.maximum=100000000`（模拟时长为 `nsteps × dt`，2 fs 下即 200 ns），并新增 `output_interval`（默认 500 步，长时程模拟可调大以控制轨迹体积）。
 
-历史任务仍可查询。若工具版本的 `config.type` 为 `builtin`，新建任务和重试已失败、超时或取消的历史任务时，接口返回 HTTP `422`，提示“该工具的内置执行器已下线，请用新工具重新提交”。重试不会增加重试次数。请选用对应的标准工具并重新绑定输入，平台不会自动转换旧参数。升级前已排队的此类任务由 Worker 标记为失败并记录原因。管理接口也不能再把此类工具改回 `published` 或 `is_public=true`（同返回 422）；`POST /api/v1/tools/{tool_id}/versions/{version_id}/promote` 同样拒绝把 `config.type=builtin` 的版本提升为当前版本。新建工作流 run 固化版本时与调度实际解析出的版本（run 快照优先）都按同一规则校验，仅快照仍固定合法版本的历史 run 不受实时工具版本影响。
+历史任务仍可查询。若工具版本的 `config.type` 为 `builtin`，新建任务和重试已失败、超时或取消的历史任务时，接口返回 HTTP `422`，提示“该工具的内置执行器已下线，请用新工具重新提交”。重试不会增加重试次数。请选用对应的标准工具并重新绑定输入，平台不会自动转换旧参数。升级前已排队的此类任务由 Worker 标记为失败并记录原因。管理接口也不能再把此类工具改回 `published` 或 `is_public=true`（同返回 422）；`POST /api/v1/tools/{tool_id}/versions/{version_id}/promote` 同样拒绝把 `config.type=builtin` 的版本提升为当前版本（内部切换/回滚/创建版本路径也共用该守卫）。新建工作流 run 固化版本时与调度实际解析出的版本（run 快照优先）都按同一规则校验，仅快照仍固定合法版本的历史 run 不受实时工具版本影响：节点任务按 run 内固化的 `tool_version_id` 调度，该版本后来被标记 `deprecated`/`inactive` 不会阻断已存在 run 的继续执行；普通新提交仍严格校验版本可用性。标准输入直传时，若工具输入槽声明了 `required_roles` 且规范必填主角色不在其中（例如 Vina 的 `protein` 槽要求 `receptor_pdbqt`），上传阶段返回 `422` 与可执行提示，必须在建任务前先走蛋白制备；标准提交中未声明的 `input_bindings`/`standard_input_uploads` 槽位会被丢弃，若提交的绑定全部为未声明槽位则返回 `422`（不会静默丢掉全部输入）。
 
 ### 1.6 工具参数校验（parameters_schema）
 

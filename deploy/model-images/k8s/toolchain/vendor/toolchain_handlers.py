@@ -289,8 +289,10 @@ def _parse_vina_score(stdout: str) -> float | None:
     return float(fallback.group(1)) if fallback else None
 
 
-VINA_PROTEIN_INPUT_KEYS = ("protein_pdb", "protein_structure@1", "protein")
-VINA_LIGAND_INPUT_KEYS = ("ligand_pdb", "ligand_structure@1", "ligand")
+# 契约槽位键优先；旧别名放最后，避免标准提交里的额外别名（例如报告 JSON
+# 被挂在 protein_pdb 下）抢在真正的 receptor 前面被选中。
+VINA_PROTEIN_INPUT_KEYS = ("protein", "protein_structure@1", "protein_pdb")
+VINA_LIGAND_INPUT_KEYS = ("ligand", "ligand_structure@1", "ligand_pdb")
 
 
 def _vina_input_file(

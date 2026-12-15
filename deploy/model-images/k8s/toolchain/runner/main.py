@@ -81,10 +81,21 @@ _DEFAULT_ROLE_PREFERENCES = {
 
 
 def _input_declarations(slug: str) -> list[dict[str, Any]]:
-    """当前工具声明的输入槽（含 role_preferences / required_roles）。"""
+    """当前工具声明的输入槽（含 role_preferences / required_roles）。
+
+    工具定义来自镜像内静态常量，但仍按「不可信 JSON」防御：任何一层不是
+    对象时都退化为空列表，避免非对象 manifest 触发 ``.get``/下标异常。
+    """
     for model in TOOLCHAIN_TOOL_MODELS:
-        if model["slug"] == slug:
-            return model["config"]["tool_package_manifest"]["artifacts"]["inputs"]
+        if model.get("slug") != slug:
+            continue
+        config = model.get("config")
+        manifest = config.get("tool_package_manifest") if isinstance(config, dict) else None
+        artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+        inputs = artifacts.get("inputs") if isinstance(artifacts, dict) else None
+        if not isinstance(inputs, list):
+            return []
+        return [item for item in inputs if isinstance(item, dict)]
     return []
 
 
@@ -114,7 +125,15 @@ def _download_inputs(
     workdir: Path, slug: str | None = None
 ) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
     client, bucket = _storage()
-    items = json.loads(os.environ.get("AIDD_INPUTS_JSON", "[]"))
+    try:
+        raw_items = json.loads(os.environ.get("AIDD_INPUTS_JSON", "[]"))
+    except ValueError as exc:
+        raise RuntimeError("AIDD_INPUTS_JSON 不是合法 JSON") from exc
+    if not isinstance(raw_items, list):
+        raise RuntimeError("AIDD_INPUTS_JSON 必须是数组")
+    items = [item for item in raw_items if isinstance(item, dict)]
+    if len(items) != len(raw_items):
+        raise RuntimeError("AIDD_INPUTS_JSON 的每一项都必须是对象")
     records: list[tuple[dict[str, Any], ToolchainInputFile]] = []
     for item in items:
         bucket_name, key = _split_uri(item["uri"], bucket)
@@ -133,7 +152,8 @@ def _download_inputs(
 
     files: dict[str, ToolchainInputFile] = {}
     used: set[int] = set()
-    for declaration in _input_declarations(slug or ""):
+    declarations = _input_declarations(slug or "")
+    for declaration in declarations:
         slot = str(declaration.get("name") or "")
         if not slot:
             continue
@@ -144,8 +164,9 @@ def _download_inputs(
         group.sort(key=lambda pair: _role_rank(pair[0].get("role"), ordered))
         item, record = group[0]
         actual_role = str(item.get("role") or "").strip().lower()
-        has_role_metadata = any(str(pair[0].get("role") or "").strip() for pair in group)
-        if required and has_role_metadata and actual_role not in required:
+        if required and actual_role not in required:
+            # 已知工具声明了必需角色时，绝不回退到「同槽位任意文件」：报告 JSON
+            # 或非对应格式一旦被当作主输入，会在 handler 里以错误格式执行。
             raise RuntimeError(
                 f"工具 {slug} 的输入槽 {slot} 缺少必需角色 {required}，"
                 f"实际角色为 {actual_role or '未提供'}"
@@ -157,26 +178,24 @@ def _download_inputs(
                 files[alias] = record
         used.add(id(item))
 
-    # 未声明槽位（或工具定义未知）保留通用别名回退；同一槽位元数据附件不覆盖主文件。
-    fallback: dict[str, tuple[int, ToolchainInputFile]] = {}
-    for item, record in records:
-        if id(item) in used:
-            continue
-        role = str(item.get("role") or "").strip().lower()
-        priority = 2 if role.startswith("metadata") else 0
-        aliases = {
-            item["name"],
-            item.get("artifact_type") or "",
-            _ALIASES.get(item.get("artifact_type") or "", ""),
-        }
-        for alias in aliases:
-            if not alias or alias in files:
+    # 工具声明已知时，未声明的输入名不再进入通用别名：标准提交里的额外
+    # input_bindings 键（例如 protein_pdb 指向报告 JSON）不能绕开必需角色校验。
+    # 只有查不到工具定义（旧 runner 或未知 slug）时才保留 legacy 回退。
+    if not declarations:
+        for item, record in records:
+            if id(item) in used:
                 continue
-            current = fallback.get(alias)
-            if current is None or priority < current[0]:
-                fallback[alias] = (priority, record)
-    for alias, (_, record) in fallback.items():
-        files.setdefault(alias, record)
+            role = str(item.get("role") or "").strip().lower()
+            priority = 2 if role.startswith("metadata") else 0
+            aliases = {
+                item["name"],
+                item.get("artifact_type") or "",
+                _ALIASES.get(item.get("artifact_type") or "", ""),
+            }
+            for alias in aliases:
+                if not alias or alias in files:
+                    continue
+                files.setdefault(alias, record)
     return files, items
 
 

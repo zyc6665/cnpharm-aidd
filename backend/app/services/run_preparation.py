@@ -155,6 +155,38 @@ async def prepare_run(db: AsyncSession, *, input: RunPreparationInput) -> Prepar
     accepts_standard_bindings = tool_accepts_standard_input_bindings(
         tool_version_config(input.tool_version)
     )
+    if accepts_standard_bindings:
+        # 标准绑定的入参只认工具契约声明过的槽位；未声明键（例如前端把旧
+        # protein_pdb 别名和 protein 一起提交）既不能进入 task_input_bindings，
+        # 也不能进入 staging，否则 runner 可能把它当成同槽位的另一个文件。
+        declared_bindings = {
+            slot_name: version_id
+            for slot_name, version_id in input_bindings.items()
+            if slot_name in artifact_inputs_by_name
+        }
+        if input_bindings and not declared_bindings:
+            raise ValidationException(
+                "输入绑定缺少工具声明的输入槽位",
+                detail={
+                    "provided": sorted(input_bindings),
+                    "declared": sorted(artifact_inputs_by_name),
+                },
+            )
+        input_bindings = declared_bindings
+        declared_uploads = {
+            slot_name: file_id
+            for slot_name, file_id in standard_input_uploads.items()
+            if slot_name in artifact_inputs_by_name
+        }
+        if standard_input_uploads and not declared_uploads:
+            raise ValidationException(
+                "标准输入上传缺少工具声明的输入槽位",
+                detail={
+                    "provided": sorted(standard_input_uploads),
+                    "declared": sorted(artifact_inputs_by_name),
+                },
+            )
+        standard_input_uploads = declared_uploads
     input_bindings_to_validate = input_bindings_requiring_validation(
         input_bindings,
         artifact_inputs_by_name,
@@ -173,9 +205,12 @@ async def prepare_run(db: AsyncSession, *, input: RunPreparationInput) -> Prepar
 
     for slot_name, version_id in input_bindings.items():
         slot = artifact_inputs_by_name.get(slot_name)
-        if not slot or accepts_standard_bindings:
+        if not slot:
             continue
 
+        # 标准绑定也必须走同一份 required_roles/readiness 校验：否则把 PDB
+        # 直接绑到 Vina 的 protein 槽会绕过 receptor_pdbqt 要求，直到容器里
+        # 才失败。标准上传（standard_input_uploads）另由上传计划校验。
         decision = await resolve_artifact_binding(
             db,
             input_slot=slot,

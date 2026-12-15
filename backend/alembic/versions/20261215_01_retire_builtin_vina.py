@@ -84,6 +84,9 @@ def downgrade() -> None:
                 "WHERE EXISTS (SELECT 1 FROM deprecated_builtin_tool_backup AS b WHERE b.id = tools.id)"
             )
         )
+        # 恢复后立即丢弃播种备份。若保留，下一次「升级→播种→回滚」会再次用最早
+        # 的快照覆盖管理员后来手工改成的 draft/private，造成回滚幂等性错误。
+        bind.execute(sa.text("DROP TABLE deprecated_builtin_tool_backup"))
     if BACKUP_TABLE not in tables:
         # 没有备份说明本次 upgrade 没有备份过任何行，不擅自改状态。
         return

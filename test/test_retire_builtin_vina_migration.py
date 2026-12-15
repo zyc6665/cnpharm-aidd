@@ -153,6 +153,47 @@ def test_downgrade_restores_rows_retired_by_seeding(tmp_path) -> None:
         assert rows["builtin-sdf-to-pdb"] == "published:1"
 
 
+def test_downgrade_drops_seeding_backup_to_avoid_stale_replay(tmp_path) -> None:
+    """恢复播种备份后丢弃它；再次升级/回滚不会用最早快照覆盖后来的 draft 状态。"""
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','builtin-vina-docking','published',1)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('2','builtin-sdf-to-pdb','deprecated',0)"
+        )
+        conn.exec_driver_sql(
+            "CREATE TABLE deprecated_builtin_tool_backup ("
+            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO deprecated_builtin_tool_backup VALUES "
+            "('2','builtin-sdf-to-pdb','published',1)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.downgrade()
+        assert "deprecated_builtin_tool_backup" not in sa.inspect(conn).get_table_names()
+        # 管理员回滚后手工改为私有 draft。
+        conn.exec_driver_sql(
+            "UPDATE tools SET status='draft', is_public=0 WHERE slug='builtin-sdf-to-pdb'"
+        )
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+        module.downgrade()
+        status, is_public = conn.exec_driver_sql(
+            "SELECT status, is_public FROM tools WHERE slug='builtin-sdf-to-pdb'"
+        ).one()
+        assert (status, is_public) in (("draft", 0), ("draft", False))
+
+
 def test_missing_slug_is_noop(tmp_path) -> None:
     module = _load()
     engine = _make_engine(tmp_path)

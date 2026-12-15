@@ -133,6 +133,11 @@ class ToolVersionManager:
                 "VERSION_DEPRECATED"
             )
 
+        # 旧内置执行器已从代码删除；内部切换/回滚与公开 promote 一样必须拒绝，
+        # 否则 rollback_version 等路径仍可把「可选但提交必 422」的版本设为 current。
+        if is_retired_builtin(version.config):
+            raise VersionError(RETIRED_BUILTIN_MESSAGE, "VERSION_RETIRED_BUILTIN")
+
         # 验证版本是否激活
         if not version.is_active:
             raise VersionError(
@@ -372,6 +377,11 @@ class ToolVersionManager:
             ToolVersion: 新创建的版本对象
         """
         tool = await self._get_tool(tool_id)
+
+        # builtin 执行器已下线，任何内部路径都不应再创建/激活该类型版本；
+        # 公开 API 与内部 create_version(set_as_current=...) 共用同一守卫。
+        if is_retired_builtin(config):
+            raise VersionError(RETIRED_BUILTIN_MESSAGE, "VERSION_RETIRED_BUILTIN")
 
         # 检查版本号是否已存在
         result = await self.db.execute(

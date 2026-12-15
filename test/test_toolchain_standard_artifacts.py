@@ -236,6 +236,85 @@ def test_download_inputs_rejects_missing_required_role(runner, tmp_path, monkeyp
         runner._download_inputs(tmp_path, "vina-docking")
 
 
+def test_download_inputs_ignores_extra_alias_for_known_tool(runner, tmp_path, monkeypatch):
+    """已知工具下，额外 input_bindings 别名（如 protein_pdb 指向报告）不得绕开槽位。"""
+    payloads = {
+        "input/protein_receptor.pdbqt": b"REMARK receptor\n",
+        "input/ligand.sdf": b"CCO\n$$$$\n",
+        "input/preparation_report.json": b"{}",
+    }
+
+    class Storage:
+        def fget_object(self, bucket, key, target):
+            Path(target).write_bytes(payloads[key])
+
+    monkeypatch.setattr(runner, "_storage", lambda: (Storage(), "files"))
+    receptor = {
+        "name": "protein",
+        "artifact_type": "protein_structure@1",
+        "role": "receptor_pdbqt",
+        "uri": "input/protein_receptor.pdbqt",
+        "artifact_version_id": "version-protein",
+    }
+    ligand = {
+        "name": "ligand",
+        "artifact_type": "ligand_structure@1",
+        "role": "structure_3d_sdf",
+        "uri": "input/ligand.sdf",
+        "artifact_version_id": "version-ligand",
+    }
+    report_alias = {
+        "name": "protein_pdb",
+        "artifact_type": "protein_structure@1",
+        "role": "preparation_report_json",
+        "uri": "input/preparation_report.json",
+        "artifact_version_id": "version-report",
+    }
+
+    monkeypatch.setenv(
+        "AIDD_INPUTS_JSON", json.dumps([receptor, ligand, report_alias])
+    )
+    files, _ = runner._download_inputs(tmp_path, "vina-docking")
+
+    assert files["protein"].filename == "protein_receptor.pdbqt"
+    assert "protein_pdb" not in files
+
+
+def test_input_declarations_tolerate_malformed_manifest(runner, monkeypatch):
+    """非对象 manifest / inputs 不应触发 .get 异常。"""
+    monkeypatch.setattr(
+        runner,
+        "TOOLCHAIN_TOOL_MODELS",
+        [{"slug": "broken", "config": {"tool_package_manifest": []}}],
+    )
+    assert runner._input_declarations("broken") == []
+
+
+def test_download_inputs_rejects_non_object_manifest_items(runner, tmp_path, monkeypatch):
+    class Storage:
+        def fget_object(self, bucket, key, target):
+            Path(target).write_bytes(b"x")
+
+    monkeypatch.setattr(runner, "_storage", lambda: (Storage(), "files"))
+    monkeypatch.setenv(
+        "AIDD_INPUTS_JSON",
+        json.dumps(
+            [
+                {
+                    "name": "protein",
+                    "artifact_type": "protein_structure@1",
+                    "role": "receptor_pdbqt",
+                    "uri": "input/protein.pdbqt",
+                    "artifact_version_id": "v1",
+                },
+                "not-an-object",
+            ]
+        ),
+    )
+    with pytest.raises(RuntimeError, match="每一项都必须是对象"):
+        runner._download_inputs(tmp_path, "vina-docking")
+
+
 def test_toolchain_main_dispatches_required_roles_to_vina(runner, tmp_path, monkeypatch):
     """平台请求 → 多角色附件 → main() 分派，Vina 拿到 receptor_pdbqt 而不是 prepared_pdb。"""
     import toolchain_handlers as handlers
