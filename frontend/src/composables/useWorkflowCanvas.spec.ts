@@ -131,7 +131,7 @@ describe('useWorkflowCanvas', () => {
           {
             id: 'tool-protein-preparation',
             name: 'Protein Preparation',
-            slug: 'builtin-protein-preparation',
+            slug: 'protein-preparation',
             description: '使用开源组件完成蛋白结构预处理。',
             status: 'published',
             is_recommended: true,
@@ -147,16 +147,16 @@ describe('useWorkflowCanvas', () => {
         {
           id: 'protein-preparation-node',
           type: 'tool',
-          titleKey: 'builtin-protein-preparation',
-          descriptionKey: 'builtin-protein-preparation',
-          toolSlugs: ['builtin-protein-preparation'],
-          recommendedToolSlug: 'builtin-protein-preparation',
+          titleKey: 'protein-preparation',
+          descriptionKey: 'protein-preparation',
+          toolSlugs: ['protein-preparation'],
+          recommendedToolSlug: 'protein-preparation',
           position: { x: 0, y: 0 },
         },
       ],
     })
 
-    canvas.handleNodeToolSelect('protein-preparation-node', 'builtin-protein-preparation')
+    canvas.handleNodeToolSelect('protein-preparation-node', 'protein-preparation')
 
     expect(canvas.workflowStore.canvasNodes[0]).toMatchObject({
       titleKey: 'Protein Preparation',
@@ -337,7 +337,7 @@ describe('useWorkflowCanvas', () => {
     expect(nodesById.get('input-ligand')).toMatchObject({ kind: 'input', type: 'input' })
     expect(nodesById.get('input-ligand')?.tool_slug).toBeUndefined()
     expect(nodesById.get('tool-sdf-to-smiles')).toMatchObject({
-      tool_slug: 'builtin-sdf-to-smiles-csv',
+      tool_slug: 'sdf-to-smiles-csv',
       artifact_input_slots: [{ name: 'ligand', type: 'ligand_structure@1', required: true }],
       artifact_inputs: { ligand: 'node:tool-ligand-preparation:ligand' },
       artifact_outputs: [
@@ -345,7 +345,7 @@ describe('useWorkflowCanvas', () => {
       ],
     })
     expect(nodesById.get('tool-rdkit-properties')).toMatchObject({
-      tool_slug: 'builtin-rdkit-properties',
+      tool_slug: 'rdkit-properties',
       artifact_inputs: { molecules: 'node:tool-sdf-to-smiles:molecules' },
       artifact_outputs: [
         { name: 'properties', type: 'molecule_table@1', cardinality: 'one', required: true },
@@ -376,13 +376,13 @@ describe('useWorkflowCanvas', () => {
           {
             id: 'tool-prepare',
             name: 'Protein Preparation',
-            slug: 'builtin-protein-preparation',
+            slug: 'protein-preparation',
             status: 'published',
             is_recommended: true,
             sort_order: 1,
             contract: {
               contract_version: '1.0',
-              slug: 'builtin-protein-preparation',
+              slug: 'protein-preparation',
               name: 'Protein Preparation',
               status: 'published',
               executor: { type: 'builtin' },
@@ -420,7 +420,7 @@ describe('useWorkflowCanvas', () => {
               type: 'protein_structure@1',
               required: true,
               readinessPolicy: 'require_receptor',
-              suggestedPreparationTool: 'builtin-protein-preparation',
+              suggestedPreparationTool: 'protein-preparation',
             },
           ],
         },
@@ -435,7 +435,7 @@ describe('useWorkflowCanvas', () => {
     canvas.handleApplyWorkflowAutoRepair()
 
     const repairNode = canvas.workflowStore.canvasNodes.find(
-      node => node.recommendedToolSlug === 'builtin-protein-preparation'
+      node => node.recommendedToolSlug === 'protein-preparation'
     )
     expect(repairNode).toBeDefined()
     expect(canvas.workflowStore.canvasEdges).not.toContainEqual(expect.objectContaining({ id: 'edge-fetch-dock' }))

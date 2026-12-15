@@ -22,7 +22,8 @@ import {
   POCKET_PREDICT_TOOL_SLUG,
 } from '@/types/design'
 import { ADMET_TOOL_SLUG, AFFINITY_TOOL_SLUGS } from '@/types/predict'
-import { GNINA_TOOL_SLUG, VINA_TOOL_SLUG } from '@/types/screening'
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
+import { GNINA_TOOL_SLUG, TOOLCHAIN_VINA_TOOL_SLUG, VINA_TOOL_SLUG } from '@/types/screening'
 import { FREE_ENERGY_TOOL_SLUG, MD_TOOL_SLUG } from '@/api/md'
 
 export interface DesignRunCategory {
@@ -61,7 +62,7 @@ export const DESIGN_RUN_CATEGORIES: readonly DesignRunCategory[] = [
   },
   {
     key: 'screening',
-    slugs: [VINA_TOOL_SLUG, GNINA_TOOL_SLUG],
+    slugs: [VINA_TOOL_SLUG, GNINA_TOOL_SLUG, TOOLCHAIN_VINA_TOOL_SLUG],
     resultPath: taskId => `/tasks/${taskId}/screening`
   },
   {
@@ -83,7 +84,8 @@ export const ALL_DESIGN_TOOL_SLUGS: readonly string[] = DESIGN_RUN_CATEGORIES.fl
 
 export function findDesignRunCategory(toolSlug: string | undefined): DesignRunCategory | null {
   if (!toolSlug) return null
-  return DESIGN_RUN_CATEGORIES.find(category => category.slugs.includes(toolSlug)) ?? null
+  const slug = resolveToolchainSlug(toolSlug)
+  return DESIGN_RUN_CATEGORIES.find(category => category.slugs.includes(slug)) ?? null
 }
 
 /**

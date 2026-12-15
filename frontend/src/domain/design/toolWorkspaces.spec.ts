@@ -11,8 +11,13 @@ describe('resolveToolWorkspace', () => {
 
   it('routes each capability family to its dedicated page', () => {
     expect(resolveToolWorkspace({ slug: 'therapainter-peptide-prediction' })?.path).toBe('/design/peptides')
-    expect(resolveToolWorkspace({ slug: 'builtin-vina-docking' })?.path).toBe('/screen')
+    expect(resolveToolWorkspace({ slug: 'vina-docking' })?.path).toBe('/screen')
     expect(resolveToolWorkspace({ slug: 'gromacs-md' })?.path).toBe('/md')
+  })
+
+  it('opens retired tools in their replacement workspaces', () => {
+    expect(resolveToolWorkspace({ slug: 'builtin-vina-docking' })).toEqual({ path: '/screen', query: { tool: 'vina-docking' } })
+    expect(resolveToolWorkspace({ slug: 'builtin-rdkit-properties' })?.query).toEqual({ type: 'property', tool: 'rdkit-properties' })
   })
 
   it('keeps property prediction types apart on the shared predict page', () => {
@@ -24,9 +29,9 @@ describe('resolveToolWorkspace', () => {
       path: '/predict',
       query: { type: 'affinity', tool: 'msign-affinity-prediction' }
     })
-    expect(resolveToolWorkspace({ slug: 'builtin-rdkit-properties' })).toEqual({
+    expect(resolveToolWorkspace({ slug: 'rdkit-properties' })).toEqual({
       path: '/predict',
-      query: { type: 'property', tool: 'builtin-rdkit-properties' }
+      query: { type: 'property', tool: 'rdkit-properties' }
     })
   })
 

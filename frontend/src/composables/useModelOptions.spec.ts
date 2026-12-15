@@ -24,6 +24,27 @@ describe('useModelOptions', () => {
     expect(m.hasChoice.value).toBe(true)
   })
 
+  it('upgrades a stored Vina choice and filters retired tools even if still published', async () => {
+    localStorage.setItem('design:model:docking', 'builtin-vina-docking')
+    const items = ['autodock-vina-docking', 'builtin-vina-docking', 'vina-docking'].map(slug => tool(slug, 'docking'))
+    vi.mocked(getToolList).mockResolvedValue({ data: { items } } as never)
+    const m = useModelOptions('docking', { defaultSlug: 'autodock-vina-docking' })
+    await m.load()
+    expect(m.options.value.map(option => option.slug)).toEqual(['autodock-vina-docking', 'vina-docking'])
+    expect(m.selectedOption.value?.slug).toBe('vina-docking')
+    expect(localStorage.getItem('design:model:docking')).toBe('vina-docking')
+  })
+
+  it.each(['builtin-vina-docking', 'vina-docking'])('keeps %s unavailable when only AutoDock is published', async initialSlug => {
+    const items = [tool('autodock-vina-docking', 'docking')]
+    vi.mocked(getToolList).mockResolvedValue({ data: { items } } as never)
+    const m = useModelOptions('docking', { defaultSlug: 'autodock-vina-docking', initialSlug, preserveInitialSlug: true })
+    await m.load()
+    expect(m.selectedSlug.value).toBe('vina-docking')
+    expect(m.selectedOption.value).toBeNull()
+    expect(localStorage.getItem('design:model:docking')).toBeNull()
+  })
+
   it('remembers the last selection from localStorage', async () => {
     vi.mocked(getToolList).mockResolvedValue({ data: { items: [tool('a', 'molecule_generation'), tool('b', 'molecule_generation')] } } as never)
     localStorage.setItem('design:model:molecule_generation', 'b')

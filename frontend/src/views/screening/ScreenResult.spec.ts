@@ -240,6 +240,22 @@ describe('ScreenResult', () => {
     expect(wrapper.find(byTestId('screen-result-empty')).exists()).toBe(true)
   })
 
+  it.each(['vina-docking', 'builtin-vina-docking'])('renders ranking headers for %s', async tool_slug => {
+    const keys = ['rank', 'ligand_id', 'vina_score', 'center_x']
+    loadMoleculeTable.mockResolvedValue({
+      rows: [{ __rowKey: '0', rank: '1', ligand_id: 'example', vina_score: '-1', center_x: '0' }],
+      columns: keys.map(key => ({ key })),
+      detail: { tool_slug }
+    })
+    const wrapper = mountResult()
+    await flushPromises()
+    const table = wrapper.getComponent(resultTableStub)
+    expect(table.props('columns').map((column: { key: string }) => column.key)).toEqual(keys)
+    expect(wrapper.find(byTestId('screen-zero-pass-alert')).exists()).toBe(false)
+    expect(wrapper.find(byTestId('screen-result-funnel')).exists()).toBe(false)
+    expect(wrapper.get(byTestId('screen-result-export')).attributes('disabled')).toBeUndefined()
+  })
+
   it('shows and exports GNINA columns from result headers and saves minimized affinity', async () => {
     mockRows([{ ...passed, docking_score: '', minimized_affinity: '-8.4', cnn_score: '0.7', cnn_affinity: '8.1', core_rmsd: '0.4', mode: '1', stage_docked: 'true', stage_core_rmsd: 'true' }])
     vi.mocked(createCandidate).mockResolvedValue({ data: { id: 'gnina-c1' } } as never)

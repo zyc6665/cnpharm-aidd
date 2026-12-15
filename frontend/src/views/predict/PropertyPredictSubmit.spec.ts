@@ -90,7 +90,7 @@ vi.mock('@/composables/useModelOptions', async () => {
       options: ref([]),
       selectedSlug: ref(
         family === 'property_prediction'
-          ? 'builtin-rdkit-properties'
+          ? 'rdkit-properties'
           : family === 'affinity'
             ? mockedAffinitySlug
             : 'tool-slug'
@@ -337,13 +337,13 @@ describe('PropertyPredictSubmit', () => {
     )
   })
 
-  it('RDKit 描述符模式：提交 builtin-rdkit-properties 并走 molecules 标准输入槽', async () => {
+  it('RDKit 描述符模式：提交 rdkit-properties 并走 molecules 标准输入槽', async () => {
     route.query = {
       project_id: 'p1',
       file_id: 'file-generated',
       filename: 'molecules.csv',
       type: 'property',
-      tool: 'builtin-rdkit-properties'
+      tool: 'rdkit-properties'
     }
     const wrapper = mountPage()
     await flushPromises()
@@ -356,7 +356,7 @@ describe('PropertyPredictSubmit', () => {
 
     expect(submitToolTaskMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolSlug: 'builtin-rdkit-properties',
+        toolSlug: 'rdkit-properties',
         params: {},
         standardInputUploads: { molecules: 'file-generated' }
       })

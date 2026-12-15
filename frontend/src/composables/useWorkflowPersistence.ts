@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import { parseServerDate } from '@/utils/datetime'
 import { computed, ref, watch, type ComputedRef } from 'vue'
 import { Modal, message } from 'ant-design-vue'
@@ -796,10 +797,11 @@ function resolveWorkflowNodeToolSlug(
   node: WorkflowDefinitionNode,
   selectedToolByNode: Record<string, string>,
 ): string | undefined {
-  return selectedToolByNode[node.id]
+  const slug = selectedToolByNode[node.id]
     ?? stringValue(node.tool_slug)
     ?? stringValue(node.recommendedToolSlug)
     ?? stringArrayValue(node.toolSlugs)[0]
+  return slug ? resolveToolchainSlug(slug) : undefined
 }
 
 function buildNodeTaskSnapshot(taskByNode: Record<string, WorkflowTaskRef | undefined>): Record<string, string> {
@@ -921,10 +923,9 @@ function mapCanvasDefinitionNode(
     }
   }
 
-  const toolSlug = selectedToolSlug ?? stringValue(node.tool_slug)
-  const toolSlugs = toolSlug
-    ? Array.from(new Set([toolSlug, ...stringArrayValue(node.toolSlugs)]))
-    : stringArrayValue(node.toolSlugs)
+  const toolSlug = selectedToolSlug ?? resolveWorkflowNodeToolSlug(node, {})
+  const alternatives = stringArrayValue(node.toolSlugs).map(resolveToolchainSlug)
+  const toolSlugs = Array.from(new Set(toolSlug ? [toolSlug, ...alternatives] : alternatives))
   const tool = toolSlug ? toolsBySlug?.[toolSlug] : undefined
   const toolName = stringValue(tool?.name)
   const toolDescription = stringValue(tool?.description)

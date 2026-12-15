@@ -68,7 +68,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+  import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useRoute, useRouter } from 'vue-router'
   import { LoadingOutlined } from '@ant-design/icons-vue'
@@ -78,17 +78,19 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import TaskContextBar from '@/components/tasks/TaskContextBar.vue'
   import { getTaskDetail } from '@/api/tasks'
-  import { getTaskProgressColor, getTaskProgressStatus } from '@/domain/tasks'
+  import { getTaskProgressColor, getTaskProgressStatus } from '@/domain/tasks/status'
   import { resolveTaskResultKind } from '@/domain/tasks/result'
   import type { Task } from '@/types/models'
-  import StructureTaskResult from './StructureTaskResult.vue'
-  import PocketTaskResult from './PocketTaskResult.vue'
-  import GenericTaskResult from './GenericTaskResult.vue'
-  import GenerationResults from '@/views/design/GenerationResults.vue'
-  import PropertyPredictResult from '@/views/predict/PropertyPredictResult.vue'
   import ScreenResult from '@/views/screening/ScreenResult.vue'
-  import MdResult from '@/views/md/MdResult.vue'
-  import FreeEnergyResult from '@/views/md/FreeEnergyResult.vue'
+
+  // 按结果类型加载，避免查看排名表时初始化其他结果页的三维渲染依赖。
+  const StructureTaskResult = defineAsyncComponent(() => import('./StructureTaskResult.vue'))
+  const PocketTaskResult = defineAsyncComponent(() => import('./PocketTaskResult.vue'))
+  const GenericTaskResult = defineAsyncComponent(() => import('./GenericTaskResult.vue'))
+  const GenerationResults = defineAsyncComponent(() => import('@/views/design/GenerationResults.vue'))
+  const PropertyPredictResult = defineAsyncComponent(() => import('@/views/predict/PropertyPredictResult.vue'))
+  const MdResult = defineAsyncComponent(() => import('@/views/md/MdResult.vue'))
+  const FreeEnergyResult = defineAsyncComponent(() => import('@/views/md/FreeEnergyResult.vue'))
 
   const route = useRoute()
   const router = useRouter()

@@ -14,7 +14,8 @@ import { downloadCsv } from '@/views/predict/csv-export'
 import { getTaskDetail } from '@/api/tasks'
 import { addCandidateSetItems, createCandidate, createCandidateSet } from '@/api/compounds'
 import { uploadMoleculeHandoff, isValidHandoffSmiles } from '@/domain/molecules/result-handoff'
-import { GNINA_RANKED_COLUMNS, GNINA_TOOL_SLUG, SCREENING_RANKED_COLUMNS, SCREENING_RANKED_COLUMN_I18N } from '@/types/screening'
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
+import { GNINA_RANKED_COLUMNS, GNINA_TOOL_SLUG, TOOLCHAIN_VINA_TOOL_SLUG, SCREENING_RANKED_COLUMNS, SCREENING_RANKED_COLUMN_I18N } from '@/types/screening'
 import type { CsvPreviewRow } from '@/domain/tasks/csv-result'
 import type { Task } from '@/types/models'
 import { resolveMdProvenance } from './md-provenance'
@@ -149,16 +150,18 @@ async function sendToMd(): Promise<void> {
     await router.push({ path: '/md', query })
   } finally { mdBusy.value = false }
 }
-const NUMERIC_KEYS = ['pharmacophore_features', 'pharmacophore_score', 'mol_weight', 'logp', 'tpsa', 'qed', 'docking_score', 'minimized_affinity', 'cnn_score', 'cnn_affinity', 'core_rmsd', 'rmsd_lb', 'rmsd_ub', 'num_poses', 'rank', 'pose_index']
+const NUMERIC_KEYS = ['vina_score', 'center_x', 'center_y', 'center_z', 'size_x', 'size_y', 'size_z', 'pharmacophore_features', 'pharmacophore_score', 'mol_weight', 'logp', 'tpsa', 'qed', 'docking_score', 'minimized_affinity', 'cnn_score', 'cnn_affinity', 'core_rmsd', 'rmsd_lb', 'rmsd_ub', 'num_poses', 'rank', 'pose_index']
 const isGnina = ref(false)
-const rankedColumns = computed(() => isGnina.value ? GNINA_RANKED_COLUMNS : SCREENING_RANKED_COLUMNS)
+const rankingHeaders = ref<string[] | null>(null)
+const isToolchainRanking = computed(() => rankingHeaders.value !== null)
+const rankedColumns = computed(() => rankingHeaders.value ?? (isGnina.value ? GNINA_RANKED_COLUMNS : SCREENING_RANKED_COLUMNS))
 function columnTitle(key: string): string {
   const suffix = SCREENING_RANKED_COLUMN_I18N[key]
   return suffix ? t(`screening.result.${suffix}`) : key
 }
 function isStageColumn(key: string): boolean { return ['stage_pharmacophore', 'stage_docking', 'stage_pharmacophore_3d', 'stage_cutoff', 'stage_docked', 'stage_core_rmsd'].includes(key) }
 const tableColumns = computed(() => [
-  { title: t('screening.result.poseAction'), key: 'pose', width: 160 },
+  ...(isToolchainRanking.value ? [] : [{ title: t('screening.result.poseAction'), key: 'pose', width: 160 }]),
   ...rankedColumns.value.map(key => ({
     title: columnTitle(key), dataIndex: key, key,
     width: key === 'smiles' || key === 'error' ? 220 : 120,
@@ -197,12 +200,17 @@ async function load(): Promise<void> {
   const id = taskId.value
   const request = ++requestId
   loading.value = true; errorMessage.value = ''; rows.value = []; selectedRowKeys.value = []; taskProjectId.value = ''; taskDetail.value = null
+  rankingHeaders.value = null
   let loadError: unknown = null
   try {
     const data = await loadMoleculeTable(id)
     if (request !== requestId) return
     rows.value = data.rows
     const taskSlug = data.detail.tool_slug
+    if (resolveToolchainSlug(taskSlug ?? '') === TOOLCHAIN_VINA_TOOL_SLUG ||
+        data.rows.some(row => 'vina_score' in row && 'ligand_id' in row && !('passes' in row))) {
+      rankingHeaders.value = data.columns.map(column => column.key)
+    }
     isGnina.value = data.rows.some(row => 'stage_docked' in row || 'minimized_affinity' in row) || taskSlug === GNINA_TOOL_SLUG
     taskProjectId.value = data.detail.project_id ?? ''
   } catch (error) {
@@ -227,11 +235,11 @@ watch(taskId, () => { void load() }, { immediate: true })
 
 <template>
   <main class="screen-result" data-testid="screen-result-page">
-    <AppPageHeader :title="t('screening.result.title')" :subtitle="t('screening.result.subtitle')">
+    <AppPageHeader :title="t('screening.result.title')" :subtitle="t(isToolchainRanking ? 'screening.result.rankingHint' : 'screening.result.subtitle')">
       <template #actions><a-space wrap>
-        <a-button :disabled="!handoffRows.length" data-testid="screen-save-candidates" @click="openSaveModal">{{ selectedRowKeys.length ? t('screening.result.saveSelected', { count: handoffRows.length }) : t('screening.result.saveCandidates') }}</a-button>
-        <a-button :disabled="!handoffRows.length" :loading="handoffBusy" data-testid="screen-send-admet" @click="sendToAdmet">{{ t('screening.result.sendAdmet', { count: handoffRows.length }) }}</a-button>
-        <a-button :disabled="!rows.length" :loading="mdBusy" data-testid="screen-send-md" @click="sendToMd">{{ t('screening.result.useReceptorMd') }}</a-button>
+        <a-button v-if="!isToolchainRanking" :disabled="!handoffRows.length" data-testid="screen-save-candidates" @click="openSaveModal">{{ selectedRowKeys.length ? t('screening.result.saveSelected', { count: handoffRows.length }) : t('screening.result.saveCandidates') }}</a-button>
+        <a-button v-if="!isToolchainRanking" :disabled="!handoffRows.length" :loading="handoffBusy" data-testid="screen-send-admet" @click="sendToAdmet">{{ t('screening.result.sendAdmet', { count: handoffRows.length }) }}</a-button>
+        <a-button v-if="!isToolchainRanking" :disabled="!rows.length" :loading="mdBusy" data-testid="screen-send-md" @click="sendToMd">{{ t('screening.result.useReceptorMd') }}</a-button>
         <a-button type="primary" :disabled="!rows.length" data-testid="screen-result-export" @click="handleExport">{{ t('screening.result.exportCsv') }}</a-button>
       </a-space></template>
     </AppPageHeader>
@@ -248,13 +256,13 @@ watch(taskId, () => { void load() }, { immediate: true })
     <div v-if="loading" data-testid="screen-result-loading"><a-spin /> {{ t('screening.result.loading') }}</div>
     <a-empty v-else-if="!errorMessage && !rows.length && !taskFailed" data-testid="screen-result-empty" :description="t('screening.result.empty')" />
     <template v-else-if="!errorMessage && (rows.length || !taskFailed)">
-      <a-row :gutter="16">
+      <a-row v-if="!isToolchainRanking" :gutter="16">
         <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.funnel')" data-testid="screen-result-funnel"><FunnelChart :stages="funnelStages" :labels="stageLabels" /></a-card></a-col>
         <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.stats')"><a-statistic :title="t('screening.result.count')" :value="rows.length" /><a-statistic :title="t('screening.result.kept')" :value="keptCount" /><a-table :columns="[{ title: '', dataIndex: 'label', key: 'label' }, { title: t('screening.result.passed'), dataIndex: 'remaining', key: 'remaining', align: 'right' }, { title: t('screening.result.eliminated'), dataIndex: 'eliminated', key: 'eliminated', align: 'right' }]" :data-source="stageRows" :pagination="false" row-key="key" size="small" /></a-card></a-col>
       </a-row>
-      <a-alert v-if="rows.length && !passedRows.length" type="info" show-icon data-testid="screen-zero-pass-alert" :message="t('screening.result.zeroPassNotice')" />
+      <a-alert v-if="!isToolchainRanking && rows.length && !passedRows.length" type="info" show-icon data-testid="screen-zero-pass-alert" :message="t('screening.result.zeroPassNotice')" />
       <a-card :title="t('screening.result.table')">
-        <a-table :columns="tableColumns" :data-source="rows" :row-selection="rowSelection" :pagination="{ pageSize: 20, showSizeChanger: true }" :scroll="{ x: 'max-content' }" :row-key="rowStableKey" size="small" data-testid="screen-result-table">
+        <a-table :columns="tableColumns" :data-source="rows" :row-selection="isToolchainRanking ? undefined : rowSelection" :pagination="{ pageSize: 20, showSizeChanger: true }" :scroll="{ x: 'max-content' }" :row-key="rowStableKey" size="small" data-testid="screen-result-table">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'pose'">
               <a-button v-if="canViewPose(record)" size="small" data-testid="screen-view-pose" @click="openPose(record)">{{ t('screening.result.viewPose') }}</a-button>

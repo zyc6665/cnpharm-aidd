@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import { resolveModelFamily } from './modelFamilies'
 
 export interface ToolWorkspaceTarget {
@@ -18,8 +19,8 @@ interface WorkspaceTool {
  * 同一套页面组织，避免同一个工具从「工具」页和项目内进入时界面能力不一致。
  */
 export function resolveToolWorkspace(tool: WorkspaceTool): ToolWorkspaceTarget | null {
-  const slug = tool.slug
-  if (!slug) return null
+  if (!tool.slug) return null
+  const slug = resolveToolchainSlug(tool.slug)
   const family = resolveModelFamily(tool)
   switch (family) {
     case 'molecule_generation':

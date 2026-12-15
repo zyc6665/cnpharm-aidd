@@ -45,8 +45,8 @@ const WORKFLOW_NODE_LIBRARY = {
   ligandPreparation: {
     id: 'tool-ligand-preparation',
     type: 'tool',
-    toolSlugs: ['builtin-ligand-preparation'],
-    recommendedToolSlug: 'builtin-ligand-preparation',
+    toolSlugs: ['ligand-preparation'],
+    recommendedToolSlug: 'ligand-preparation',
     titleKey: 'workflow.nodes.ligandPreparation.title',
     descriptionKey: 'workflow.nodes.ligandPreparation.description',
     position: { x: 300, y: 360 },
@@ -63,8 +63,8 @@ const WORKFLOW_NODE_LIBRARY = {
   sdfToSmiles: {
     id: 'tool-sdf-to-smiles',
     type: 'tool',
-    toolSlugs: ['builtin-sdf-to-smiles-csv'],
-    recommendedToolSlug: 'builtin-sdf-to-smiles-csv',
+    toolSlugs: ['sdf-to-smiles-csv'],
+    recommendedToolSlug: 'sdf-to-smiles-csv',
     titleKey: 'workflow.nodes.sdfToSmiles.title',
     descriptionKey: 'workflow.nodes.sdfToSmiles.description',
     position: { x: 560, y: 360 },
@@ -80,8 +80,8 @@ const WORKFLOW_NODE_LIBRARY = {
   rdkitProperties: {
     id: 'tool-rdkit-properties',
     type: 'tool',
-    toolSlugs: ['builtin-rdkit-properties'],
-    recommendedToolSlug: 'builtin-rdkit-properties',
+    toolSlugs: ['rdkit-properties'],
+    recommendedToolSlug: 'rdkit-properties',
     titleKey: 'workflow.nodes.rdkitProperties.title',
     descriptionKey: 'workflow.nodes.rdkitProperties.description',
     position: { x: 820, y: 360 },
@@ -174,8 +174,8 @@ const WORKFLOW_NODE_LIBRARY = {
   proteinPreparation: {
     id: 'tool-protein-preparation',
     type: 'tool',
-    toolSlugs: ['builtin-protein-preparation'],
-    recommendedToolSlug: 'builtin-protein-preparation',
+    toolSlugs: ['protein-preparation'],
+    recommendedToolSlug: 'protein-preparation',
     titleKey: 'workflow.nodes.proteinPreparation.title',
     descriptionKey: 'workflow.nodes.proteinPreparation.description',
     position: { x: 280, y: 160 },

@@ -13,7 +13,7 @@ const testArtifactRoleLabels: ArtifactRoleLabels = {
 }
 
 const proteinPreparationTool = {
-  slug: 'builtin-protein-preparation',
+  slug: 'protein-preparation',
   name: 'Protein Preparation',
   inputSemanticTypes: ['protein_structure@1'],
   outputSemanticTypes: ['protein_structure@1'],
@@ -24,7 +24,7 @@ const proteinPreparationTool = {
 }
 
 const ligandConformerTool = {
-  slug: 'builtin-rdkit-conformer',
+  slug: 'rdkit-conformer',
   name: 'RDKit Conformer',
   inputSemanticTypes: ['ligand_structure@1'],
   outputSemanticTypes: ['ligand_structure@1'],
@@ -96,7 +96,7 @@ describe('buildWorkflowAutoRepairPlan', () => {
               type: 'protein_structure@1',
               required: true,
               readinessPolicy: 'require_receptor',
-              suggestedPreparationTool: 'builtin-protein-preparation',
+              suggestedPreparationTool: 'protein-preparation',
             },
           ],
         },
@@ -119,7 +119,7 @@ describe('buildWorkflowAutoRepairPlan', () => {
         sourceNodeId: 'fetch-pdb',
         targetNodeId: 'dock',
         inputSlotName: 'receptor',
-        toolSlug: 'builtin-protein-preparation',
+        toolSlug: 'protein-preparation',
         artifactType: 'protein_structure@1',
       }),
     ])
@@ -143,7 +143,7 @@ describe('buildWorkflowAutoRepairPlan', () => {
           type: 'tool',
           titleKey: 'Protein Preparation',
           position: { x: 220, y: 0 },
-          recommendedToolSlug: 'builtin-protein-preparation',
+          recommendedToolSlug: 'protein-preparation',
           producedOutputTypes: ['protein_structure@1'],
         },
         {
@@ -204,7 +204,7 @@ describe('buildWorkflowAutoRepairPlan', () => {
         sourceEdgeId: 'edge-ligand-dock',
         sourceNodeId: 'fetch-ligand',
         targetNodeId: 'dock',
-        toolSlug: 'builtin-rdkit-conformer',
+        toolSlug: 'rdkit-conformer',
         artifactType: 'ligand_structure@1',
       }),
     ])

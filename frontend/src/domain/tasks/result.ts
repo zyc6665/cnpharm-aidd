@@ -27,17 +27,7 @@ const CATEGORY_KIND: Record<string, TaskResultKind> = {
   freeEnergy: 'freeEnergy',
 }
 
-/**
- * 同一能力族里可能存在未进入设计类别的历史 slug（例如内置 Vina 与
- * autodock-vina 并存）。这里只补「结果视图相同」的别名，不新增任务类别。
- */
-const KIND_ALIAS: Record<string, TaskResultKind> = {
-  'builtin-vina-docking': 'screening',
-  'gnina-docking': 'screening',
-}
-
 export function resolveTaskResultKind(toolSlug: string | undefined): TaskResultKind {
-  if (toolSlug && KIND_ALIAS[toolSlug]) return KIND_ALIAS[toolSlug]
   const category = findDesignRunCategory(toolSlug)
   return category ? (CATEGORY_KIND[category.key] ?? 'generic') : 'generic'
 }

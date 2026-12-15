@@ -96,7 +96,7 @@ describe('WorkflowToolPalette', () => {
   it('统一工具目录不按部署方式展示工具', () => {
     const wrapper = mountPalette([
       {
-        slug: 'builtin-protein-preparation',
+        slug: 'protein-preparation',
         name: 'Protein Preparation',
         category: '蛋白与配体预处理',
         deployment: { kind: 'platform_builtin', executor_type: 'builtin' },

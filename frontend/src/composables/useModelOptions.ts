@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 /**
  * 按「模型能力族（model_family）」列出可选的同类模型，供设计流程各页的「模型选择」使用。
  *
@@ -13,6 +14,7 @@ import { isToolSchema } from '@/domain/tools/parameterSchema'
 import type { Tool, ToolSchema } from '@/types/models'
 
 export interface ModelOption {
+  id?: string
   slug: string
   name: string
   description?: string
@@ -48,12 +50,13 @@ export function useModelOptions(
     storageKey?: string
     includeSlugs?: string[]
     initialSlug?: string
+    preserveInitialSlug?: boolean
     toolFilter?: (tool: Tool) => boolean
   }
 ): UseModelOptionsResult {
   const storageKey = config.storageKey ?? `${STORAGE_PREFIX}${family}`
   const defaultSlug = config.defaultSlug
-  const initialSlug = config.initialSlug
+  const initialSlug = resolveToolchainSlug(config.initialSlug ?? '')
   const extraSlugs = new Set(config.includeSlugs ?? [])
   const options: Ref<ModelOption[]> = ref([])
   const selectedSlug: Ref<string> = ref(initialSlug || defaultSlug)
@@ -84,10 +87,12 @@ export function useModelOptions(
       const tools: Tool[] = (response.data.items ?? []).filter(
         tool =>
           tool.status === 'published' &&
+          resolveToolchainSlug(tool.slug) === tool.slug &&
           (resolveModelFamily(tool) === family || extraSlugs.has(tool.slug)) &&
           (config.toolFilter?.(tool) ?? true)
       )
       const next: ModelOption[] = tools.map(tool => ({
+        id: tool.id,
         slug: tool.slug,
         name: tool.name,
         description: tool.description,
@@ -107,14 +112,13 @@ export function useModelOptions(
       }))
       options.value = next
 
-      const stored = readStored()
+      const stored = resolveToolchainSlug(readStored())
       const storedValid = next.some(option => option.slug === stored)
-      const initialValid = Boolean(initialSlug) && next.some(option => option.slug === initialSlug)
       const fallback = next.find(option => option.slug === defaultSlug)?.slug ?? next[0]?.slug ?? defaultSlug
-      if (initialValid) {
+      if (initialSlug && (config.preserveInitialSlug || next.some(option => option.slug === initialSlug))) {
         // URL 指定的模型只作为本次打开页面的预选，不覆盖用户记住的默认模型；
         // 用户之后手动切换时仍由下面的 watch 正常持久化。
-        selectedSlug.value = initialSlug as string
+        selectedSlug.value = initialSlug
       } else {
         selectedSlug.value = storedValid ? stored : fallback
         if (selectedSlug.value) persist(selectedSlug.value)

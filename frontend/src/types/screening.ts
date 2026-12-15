@@ -6,7 +6,7 @@ export const VINA_TOOL_SLUG = 'autodock-vina-docking'
 
 /** GNINA（CNN 打分）对接工具的 slug。后端需先导入并发布该工具包后才可用。 */
 export const GNINA_TOOL_SLUG = 'gnina-docking'
-export const BUILTIN_VINA_TOOL_SLUG = 'builtin-vina-docking'
+export const TOOLCHAIN_VINA_TOOL_SLUG = 'vina-docking'
 
 export const GNINA_RANKED_COLUMNS = [
   'molecule_id', 'pose_id', 'pose_index', 'smiles', 'mode', 'minimized_affinity', 'cnn_score', 'cnn_affinity',
@@ -14,8 +14,8 @@ export const GNINA_RANKED_COLUMNS = [
   'pharmacophore_score', 'stage_pharmacophore_3d', 'rank', 'passes', 'error'
 ] as const
 
-/** 对接引擎：AutoDock Vina 或 GNINA（CNN 打分）。 */
-export type DockingEngine = 'vina' | 'gnina' | 'builtin-vina'
+/** 对接引擎：AutoDock Vina、GNINA 或工具链 Vina。 */
+export type DockingEngine = 'vina' | 'gnina' | 'toolchain-vina'
 
 /** 模板对接模式：MCS 骨架约束或形状叠合。 */
 export type TemplateDockMode = 'mcs' | 'shape'
