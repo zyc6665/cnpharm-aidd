@@ -103,6 +103,32 @@ async def test_retired_builtin_guard_runs_on_resolved_version_not_live_one(
 
 
 @pytest.mark.asyncio
+async def test_historical_snapshot_is_not_blocked_by_live_version_status(
+    db_session: AsyncSession,
+) -> None:
+    """历史 run 固定了合法版本时，实时 current_version 被停用也不应误拒。"""
+    tool = await _create_tool(
+        db_session,
+        slug="snapshot-tool",
+        provider_type=ToolProviderType.PLATFORM.value,
+        config={"type": "k8s_job"},
+    )
+    version = await db_session.get(ToolVersion, tool.current_version_id)
+    version.is_active = False
+    await db_session.commit()
+
+    with pytest.raises(ValidationException, match="no active version"):
+        await load_available_workflow_tool(db_session, node={"tool_slug": tool.slug})
+
+    loaded = await load_available_workflow_tool(
+        db_session,
+        node={"tool_slug": tool.slug},
+        pinned_version_id=version.id,
+    )
+    assert loaded.id == tool.id
+
+
+@pytest.mark.asyncio
 async def test_load_available_workflow_tool_rejects_private_user_tool(
     db_session: AsyncSession,
 ) -> None:

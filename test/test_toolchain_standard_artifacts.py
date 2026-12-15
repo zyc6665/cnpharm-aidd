@@ -160,10 +160,155 @@ def test_download_inputs_metadata_does_not_override_primary_file(runner, tmp_pat
 
     for order in ([primary, metadata], [metadata, primary]):
         monkeypatch.setenv("AIDD_INPUTS_JSON", json.dumps(order))
-        files, _ = runner._download_inputs(tmp_path)
+        files, _ = runner._download_inputs(tmp_path, "ligand-preparation")
         for alias in ("molecules", "molecule_table@1"):
             assert files[alias].filename == "molecules.csv", (order, alias)
             assert files[alias].path.read_bytes() == b"smiles\nCCO\n"
+
+
+def test_download_inputs_prefers_required_role_per_slot(runner, tmp_path, monkeypatch):
+    """同一蛋白槽同时有 prepared_pdb 与 receptor_pdbqt 时，Vina 必须选中必需角色。"""
+    payloads = {
+        "input/protein_prepared.pdb": b"REMARK prepared\n",
+        "input/protein_receptor.pdbqt": b"REMARK receptor\n",
+        "input/ligand.sdf": b"CCO\n$$$$\n",
+    }
+
+    class Storage:
+        def fget_object(self, bucket, key, target):
+            Path(target).write_bytes(payloads[key])
+
+    monkeypatch.setattr(runner, "_storage", lambda: (Storage(), "files"))
+    prepared = {
+        "name": "protein",
+        "artifact_type": "protein_structure@1",
+        "role": "prepared_pdb",
+        "uri": "input/protein_prepared.pdb",
+        "artifact_version_id": "version-protein",
+    }
+    receptor = {
+        "name": "protein",
+        "artifact_type": "protein_structure@1",
+        "role": "receptor_pdbqt",
+        "uri": "input/protein_receptor.pdbqt",
+        "artifact_version_id": "version-protein",
+    }
+    ligand = {
+        "name": "ligand",
+        "artifact_type": "ligand_structure@1",
+        "role": "structure_3d_sdf",
+        "uri": "input/ligand.sdf",
+        "artifact_version_id": "version-ligand",
+    }
+
+    for order in ([prepared, receptor, ligand], [receptor, prepared, ligand]):
+        monkeypatch.setenv("AIDD_INPUTS_JSON", json.dumps(order))
+        files, _ = runner._download_inputs(tmp_path, "vina-docking")
+        for alias in ("protein", "protein_structure@1"):
+            assert files[alias].filename == "protein_receptor.pdbqt", (order, alias)
+        assert files["ligand"].filename == "ligand.sdf"
+
+
+def test_download_inputs_rejects_missing_required_role(runner, tmp_path, monkeypatch):
+    payloads = {"input/protein_prepared.pdb": b"REMARK prepared\n"}
+
+    class Storage:
+        def fget_object(self, bucket, key, target):
+            Path(target).write_bytes(payloads[key])
+
+    monkeypatch.setattr(runner, "_storage", lambda: (Storage(), "files"))
+    monkeypatch.setenv(
+        "AIDD_INPUTS_JSON",
+        json.dumps(
+            [
+                {
+                    "name": "protein",
+                    "artifact_type": "protein_structure@1",
+                    "role": "prepared_pdb",
+                    "uri": "input/protein_prepared.pdb",
+                    "artifact_version_id": "version-protein",
+                }
+            ]
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="缺少必需角色"):
+        runner._download_inputs(tmp_path, "vina-docking")
+
+
+def test_toolchain_main_dispatches_required_roles_to_vina(runner, tmp_path, monkeypatch):
+    """平台请求 → 多角色附件 → main() 分派，Vina 拿到 receptor_pdbqt 而不是 prepared_pdb。"""
+    import toolchain_handlers as handlers
+
+    payloads = {
+        "input/protein_prepared.pdb": b"REMARK prepared\n",
+        "input/protein_receptor.pdbqt": b"REMARK receptor\n",
+        "input/ligand.sdf": b"CCO\n$$$$\n",
+    }
+
+    class Storage:
+        def fget_object(self, bucket, key, target):
+            Path(target).write_bytes(payloads[key])
+
+        def fput_object(self, bucket, object_name, file_path):
+            return None
+
+    monkeypatch.setattr(runner, "_storage", lambda: (Storage(), "files"))
+    monkeypatch.setenv(
+        "AIDD_REQUEST_JSON",
+        json.dumps(
+            {
+                "task": {"id": "task-vina", "tool_slug": "vina-docking", "tool_version": "1.0.0"},
+                "inputs": {},
+                "parameters": {"center_x": 1.0},
+            }
+        ),
+    )
+    monkeypatch.setenv("AIDD_EXECUTION_OUTPUT_PREFIX", "results/task-vina/")
+    monkeypatch.setenv(
+        "AIDD_INPUTS_JSON",
+        json.dumps(
+            [
+                {
+                    "name": "protein",
+                    "artifact_type": "protein_structure@1",
+                    "role": "prepared_pdb",
+                    "uri": "input/protein_prepared.pdb",
+                    "artifact_version_id": "version-protein",
+                },
+                {
+                    "name": "protein",
+                    "artifact_type": "protein_structure@1",
+                    "role": "receptor_pdbqt",
+                    "uri": "input/protein_receptor.pdbqt",
+                    "artifact_version_id": "version-protein",
+                },
+                {
+                    "name": "ligand",
+                    "artifact_type": "ligand_structure@1",
+                    "role": "structure_3d_sdf",
+                    "uri": "input/ligand.sdf",
+                    "artifact_version_id": "version-ligand",
+                },
+            ]
+        ),
+    )
+    captured = {}
+
+    async def fake_run(slug, files, params):
+        captured["slug"] = slug
+        captured["files"] = files
+        captured["params"] = params
+        return handlers.ToolchainResult(artifacts=())
+
+    monkeypatch.setattr(runner, "run_toolchain_tool", fake_run)
+
+    assert runner.main() == 0
+    assert captured["slug"] == "vina-docking"
+    assert captured["files"]["protein"].filename == "protein_receptor.pdbqt"
+    assert captured["files"]["protein_structure@1"].filename == "protein_receptor.pdbqt"
+    assert captured["files"]["ligand"].filename == "ligand.sdf"
+    assert captured["params"] == {"center_x": 1.0}
 
 
 def test_toolchain_main_runs_from_k8s_request_json(runner, monkeypatch):

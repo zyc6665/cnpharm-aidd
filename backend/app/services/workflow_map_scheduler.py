@@ -23,7 +23,11 @@ from app.services.run_preparation import (
 from app.services.workflow_map_items import resolve_map_items
 from app.services.workflow_task_lookup import find_existing_workflow_node_task
 from app.services.workflow_tool_lookup import load_available_workflow_tool
-from app.services.workflow_tool_version import load_resolved_tool_version, resolve_tool_version
+from app.services.workflow_tool_version import (
+    load_resolved_tool_version,
+    resolve_tool_version,
+    snapshot_tool_version_id,
+)
 
 
 ScheduleTaskFn = Callable[..., Awaitable[Any]]
@@ -85,7 +89,9 @@ async def schedule_map_node(
         node_states[node_id] = state
         return False
 
-    tool = await load_available_workflow_tool(db, node=node)
+    tool = await load_available_workflow_tool(
+        db, node=node, pinned_version_id=snapshot_tool_version_id(state, node)
+    )
     resolved_version_id, _ = resolve_tool_version(state, node, tool)
     resolved_version = await load_resolved_tool_version(
         db, tool=tool, resolved_version_id=resolved_version_id

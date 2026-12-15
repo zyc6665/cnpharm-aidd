@@ -22,7 +22,11 @@ from app.services.run_preparation import (
 from app.services.workflow_loop_convergence import evaluate_loop_convergence
 from app.services.workflow_task_lookup import find_existing_workflow_node_task
 from app.services.workflow_tool_lookup import load_available_workflow_tool
-from app.services.workflow_tool_version import load_resolved_tool_version, resolve_tool_version
+from app.services.workflow_tool_version import (
+    load_resolved_tool_version,
+    resolve_tool_version,
+    snapshot_tool_version_id,
+)
 
 
 ScheduleTaskFn = Callable[..., Awaitable[Any]]
@@ -77,7 +81,9 @@ async def schedule_loop_node(
         if existing.get("status") in ("pending", "waiting_task", "running", "success", "failure"):
             continue
 
-        tool = await load_available_workflow_tool(db, node=body_node)
+        tool = await load_available_workflow_tool(
+            db, node=body_node, pinned_version_id=snapshot_tool_version_id(existing, body_node)
+        )
         resolved_version_id, _ = resolve_tool_version(
             body_states.get(body_node_id) or {}, body_node, tool
         )

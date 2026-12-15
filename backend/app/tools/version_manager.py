@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.time import utcnow
+from app.execution.executor_types import RETIRED_BUILTIN_MESSAGE, is_retired_builtin
 from app.models.tasks import Task, TaskStatus
 from app.models.tools import Tool, ToolVersion
 
@@ -194,6 +195,10 @@ class ToolVersionManager:
                 "Cannot promote a deprecated version",
                 "VERSION_DEPRECATED",
             )
+        if is_retired_builtin(version.config):
+            # 旧内置执行器已下线；把它提升为当前版本会让公开目录里的工具
+            # 再次可选但提交必 422。
+            raise VersionError(RETIRED_BUILTIN_MESSAGE, "VERSION_RETIRED_BUILTIN")
 
         if not version.is_active:
             if (version.config or {}).get("type") != "k8s_job":

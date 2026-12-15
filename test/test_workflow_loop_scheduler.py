@@ -60,7 +60,7 @@ async def test_schedule_loop_node_prepares_all_body_nodes_before_scheduling(
             binding_decisions={},
         )
 
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id="tool-1", slug=node.get("tool_slug"))
 
     def fake_resolve(state, node, tool):
@@ -116,7 +116,7 @@ async def test_schedule_loop_node_prepares_all_body_nodes_before_scheduling(
 async def test_schedule_loop_node_submits_each_body_node_with_its_own_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id=f"tool-{node.get('tool_slug')}", slug=node.get("tool_slug"))
 
     def fake_resolve(state, node, tool):
@@ -206,7 +206,7 @@ async def test_schedule_loop_node_submits_each_body_node_with_its_own_tool(
 async def test_schedule_loop_node_keeps_partial_batch_on_quota_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id=f"tool-{node.get('id')}", slug=node.get("tool_slug"))
 
     def fake_resolve(state, node, tool):
