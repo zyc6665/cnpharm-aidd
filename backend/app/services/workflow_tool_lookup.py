@@ -17,7 +17,12 @@ async def load_available_workflow_tool(
     *,
     node: dict[str, Any],
 ) -> Tool:
-    """Load the active tool version a workflow node is allowed to run."""
+    """Load the active tool version a workflow node is allowed to run.
+
+    这里只做工具与实时版本的可用性校验；「内置执行器已下线」必须由调用方对
+    **实际解析出的版本**（run 快照优先于实时 current_version）校验，否则快照
+    固定了合法 k8s_job 版本的历史 run 会被实时 builtin 版本误拒。
+    """
     tool_id = node.get("tool_id")
     tool_slug = node.get("tool_slug")
     query = select(Tool).options(selectinload(Tool.current_version))
@@ -32,7 +37,7 @@ async def load_available_workflow_tool(
     tool = result.scalar_one_or_none()
     if not tool:
         raise ValidationException(f"Workflow tool is not configured: {tool_slug or tool_id}")
-    # 已下架但历史工作流仍引用的工具继续可运行，避免升级瞬间断链。
+    # 仅在执行器仍受支持时允许历史工作流引用已下架的平台工具。
     if tool.status not in {ToolStatus.PUBLISHED.value, ToolStatus.DEPRECATED.value} or (
         tool.is_public is not True and tool.provider_type != ToolProviderType.PLATFORM.value
     ):

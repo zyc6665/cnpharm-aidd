@@ -18,6 +18,7 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
 from app.database.base import Base  # noqa: E402
 from app.common.exceptions import ValidationException  # noqa: E402
 from app.execution.request_builder import (  # noqa: E402
@@ -259,7 +260,8 @@ def test_task_input_schema_accepts_standard_input_uploads():
 
 
 @pytest.mark.asyncio
-async def test_create_task_projects_standard_uploads_to_builtin_inputs(
+async def test_create_task_materializes_toolchain_standard_upload(
+    tmp_path: Path,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -277,7 +279,7 @@ async def test_create_task_projects_standard_uploads_to_builtin_inputs(
     tool = ToolModel(
         owner_id=owner.id,
         name="Protein Preparation",
-        slug="builtin-protein-preparation",
+        slug="protein-preparation",
         status=ToolStatus.PUBLISHED.value,
         is_public=True,
         provider_type=ToolProviderType.PLATFORM.value,
@@ -287,16 +289,7 @@ async def test_create_task_projects_standard_uploads_to_builtin_inputs(
     version = ToolVersionModel(
         tool_id=tool.id,
         version="1.0.0",
-        config={
-            "type": "builtin",
-            "builtin_slug": "builtin-protein-preparation",
-            "artifacts": {
-                "inputs": [
-                    {"name": "protein", "type": "protein_structure@1", "required": True}
-                ],
-                "outputs": [],
-            },
-        },
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
         is_active=True,
         deprecated=False,
     )
@@ -305,13 +298,15 @@ async def test_create_task_projects_standard_uploads_to_builtin_inputs(
     tool.current_version_id = version.id
     tool.current_version = version
 
+    path = tmp_path / "uploaded-protein.pdb"
+    path.write_bytes(b"ATOM upload\n")
     protein_file = FileModel(
         owner_id=owner.id,
         filename="uploaded-protein.pdb",
         content_type="chemical/x-pdb",
         size_bytes=12,
         sha256=hashlib.sha256(b"ATOM upload\n").hexdigest(),
-        storage_path="/tmp/uploaded-protein.pdb",
+        storage_path=str(path),
         source_type=FileSourceType.UPLOAD.value,
     )
     db_session.add(protein_file)
@@ -342,8 +337,16 @@ async def test_create_task_projects_standard_uploads_to_builtin_inputs(
 
     assert scheduled == [(str(task.id), str(version.id))]
     assert task.extra_data["standard_input_uploads"] == {"protein": protein_file.id}
-    assert task_input.file_ids == [protein_file.id]
-    assert task_input.params["builtin_inputs"] == {"protein_structure@1": protein_file.id}
+    assert task_input.file_ids == []
+    assert "builtin_inputs" not in task_input.params
+    binding = task.extra_data["input_bindings"]["protein"]
+    linked = await db_session.scalar(
+        select(ArtifactVersionFileModel).where(
+            ArtifactVersionFileModel.artifact_version_id == binding,
+            ArtifactVersionFileModel.is_primary.is_(True),
+        )
+    )
+    assert linked.file_id == protein_file.id
 
 
 @pytest.mark.asyncio

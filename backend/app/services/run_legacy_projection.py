@@ -30,17 +30,6 @@ async def project_file_to_legacy_params(
 ) -> None:
     config = tool_version_config(tool_version)
     executor_type = str(config.get("type") or "")
-    if executor_type == "builtin":
-        builtin_inputs = (
-            params.get("builtin_inputs")
-            if isinstance(params.get("builtin_inputs"), dict)
-            else {}
-        )
-        params["builtin_inputs"] = {
-            **builtin_inputs,
-            str(input_slot.get("type") or input_slot.get("name")): file_id,
-        }
-        return
     if executor_type != "ssh_job":
         return
 

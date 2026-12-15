@@ -90,7 +90,7 @@ async def _create_file(
 
 
 @pytest.mark.asyncio
-async def test_project_file_to_legacy_params_projects_builtin_inputs(
+async def test_project_file_to_legacy_params_leaves_retired_builtin_untouched(
     db_session: AsyncSession,
 ) -> None:
     params = {"builtin_inputs": {"existing": "file-0"}}
@@ -103,10 +103,7 @@ async def test_project_file_to_legacy_params_projects_builtin_inputs(
         params=params,
     )
 
-    assert params["builtin_inputs"] == {
-        "existing": "file-0",
-        "protein_structure@1": "file-1",
-    }
+    assert params == {"builtin_inputs": {"existing": "file-0"}}
 
 
 @pytest.mark.asyncio

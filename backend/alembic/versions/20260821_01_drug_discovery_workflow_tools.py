@@ -16,7 +16,7 @@ import sqlalchemy as sa
 import yaml
 from alembic import op
 
-from app.services.aidd_builtin_tools import _capability_config
+from app.services.legacy_builtin_capabilities import _capability_config
 
 
 revision = "20260821_01"

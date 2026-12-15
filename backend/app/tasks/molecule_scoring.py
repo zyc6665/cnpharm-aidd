@@ -8,9 +8,7 @@ import json
 import logging
 import math
 import mimetypes
-import shutil
-import subprocess
-import tempfile
+import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,9 +23,9 @@ from app.common.archive_limits import (
 )
 from app.common.exceptions import ValidationException
 from app.execution.standard_contracts import is_supported_result_version
-from app.files.content import ensure_local_file, read_file_bytes
+from app.files.content import read_file_bytes
 from app.models.files import File as FileModel, FileSourceType
-from app.models.tasks import Task, TaskInput
+from app.models.tasks import Task
 from app.models.tools import Tool, ToolVersion
 from app.tasks.attempts import attempt_output_file_id
 from app.files.writer import store_file_bytes
@@ -255,53 +253,29 @@ def score_molecule_descriptors(candidate: MoleculeCandidate) -> DescriptorScores
     return DescriptorScores(smiles=smiles, qed=qed, sa=sa, error=error)
 
 
-def _find_receptor_file(input_files: list[FileModel]) -> FileModel | None:
-    preferred: list[FileModel] = []
-    fallback: list[FileModel] = []
-    for file_record in input_files:
-        if not file_record.storage_path:
+def _artifact_vina_score(sdf_record: str) -> float | None:
+    """只读当前记录的评分属性，避免按文件顺序将别的分数配给该记录。
+
+    平台进程不再调用本机 Vina/OpenBabel 补算对接分数，``vina_score`` 完全来自
+    上游产物 SDF 中的 ``> <vina_score>`` / ``> <vina_affinity>`` 属性；未携带该
+    属性的候选（例如 toolchain ``vina-docking`` 只输出 ranking CSV 与 report JSON）
+    该列为空，排序回落到 QED 降序、SA 升序。
+
+    TODO: toolchain vina-docking 的 ``report``/``ranking`` 产物改读 ranking CSV 的
+    对接分数列回填 ``vina_score``，届时 ``vina_enabled`` 才会对对接结果生效。
+    """
+    lines = sdf_record.splitlines()
+    for index, line in enumerate(lines[:-1]):
+        # RDKit may append a record number after the field name.
+        if not re.match(r"^>\s*<(?:vina_score|vina_affinity)>", line, re.IGNORECASE):
             continue
-        if Path(file_record.filename).suffix.lower() not in {".pdb", ".ent"}:
+        try:
+            value = float(lines[index + 1])
+        except ValueError:
             continue
-        name = (file_record.filename + " " + _relative_name(file_record)).lower()
-        if any(token in name for token in ("protein", "receptor", "pocket")):
-            preferred.append(file_record)
-        else:
-            fallback.append(file_record)
-
-    selected = (preferred or fallback)[0] if (preferred or fallback) else None
-    return selected if selected and selected.storage_path else None
-
-
-def _convert_candidate_to_pdb(candidate: MoleculeCandidate, output_path: Path) -> None:
-    with tempfile.NamedTemporaryFile("w", suffix=".sdf", delete=False) as source_file:
-        source_file.write(candidate.sdf_record)
-        source_path = Path(source_file.name)
-
-    try:
-        command = ["obabel", "-isdf", str(source_path), "-opdb", "-O", str(output_path)]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-    finally:
-        source_path.unlink(missing_ok=True)
-
-    if result.returncode != 0 or not output_path.exists():
-        message = (result.stderr or result.stdout or "OpenBabel conversion failed").strip()
-        raise RuntimeError(message)
-
-
-def score_molecule_vina(candidate: MoleculeCandidate, receptor_path: Path | None) -> float | None:
-    """使用 Vina 对接评分；没有受体或工具链时跳过。"""
-    if receptor_path is None or not shutil.which("vina") or not shutil.which("obabel"):
-        return None
-
-    from app.tools.builtin_tools import run_vina_docking_with_tool
-
-    with tempfile.TemporaryDirectory(prefix="molecule-scoring-") as tmp_dir:
-        ligand_path = Path(tmp_dir) / "ligand.pdb"
-        _convert_candidate_to_pdb(candidate, ligand_path)
-        report = run_vina_docking_with_tool(receptor_path, ligand_path)
-        score = report.get("vina_score")
-        return float(score) if isinstance(score, (int, float)) else None
+        if math.isfinite(value):
+            return value
+    return None
 
 
 def _composite_score(qed: float | None, sa: float | None, vina_score: float | None) -> float:
@@ -324,23 +298,11 @@ def _sort_key(score: MoleculeScore) -> tuple[float, float, float, int]:
     )
 
 
-def score_candidates(
-    candidates: list[MoleculeCandidate],
-    *,
-    receptor_path: Path | None,
-) -> list[MoleculeScore]:
+def score_candidates(candidates: list[MoleculeCandidate]) -> list[MoleculeScore]:
     scores: list[MoleculeScore] = []
     for candidate in candidates:
         descriptor = score_molecule_descriptors(candidate)
-        vina_score: float | None = None
-        error = descriptor.error
-
-        try:
-            vina_score = score_molecule_vina(candidate, receptor_path)
-        except Exception as exc:
-            logger.warning("Vina scoring failed for %s: %s", candidate.sdf_file, exc)
-            error = "; ".join(part for part in (error, f"Vina failed: {exc}") if part)
-
+        vina_score = _artifact_vina_score(candidate.sdf_record)
         scores.append(
             MoleculeScore(
                 candidate=candidate,
@@ -349,7 +311,7 @@ def score_candidates(
                 sa=descriptor.sa,
                 vina_score=vina_score,
                 composite_score=_composite_score(descriptor.qed, descriptor.sa, vina_score),
-                error=error,
+                error=descriptor.error,
             )
         )
 
@@ -397,13 +359,6 @@ async def _load_files_by_ids(db: AsyncSession, file_ids: list[str]) -> list[File
     result = await db.execute(select(FileModel).where(FileModel.id.in_(file_ids)))
     files = {str(file.id): file for file in result.scalars().all()}
     return [files[file_id] for file_id in file_ids if file_id in files]
-
-
-async def _load_input_files(db: AsyncSession, task: Task) -> list[FileModel]:
-    input_result = await db.execute(select(TaskInput).where(TaskInput.task_id == task.id))
-    task_input = input_result.scalar_one_or_none()
-    input_ids = task_input.file_ids if task_input and isinstance(task_input.file_ids, list) else []
-    return await _load_files_by_ids(db, [str(file_id) for file_id in input_ids if file_id])
 
 
 async def _load_tool(db: AsyncSession, task: Task) -> Tool | None:
@@ -532,17 +487,24 @@ async def _store_artifact(
     )
 
 
-def _summary(scores: list[MoleculeScore], receptor_path: Path | None) -> dict[str, Any]:
+def _summary(scores: list[MoleculeScore]) -> dict[str, Any]:
+    """汇总评分结果。
+
+    ``vina_enabled`` 仅在至少一个候选带有限 ``vina_score`` 时为 True（见
+    ``_artifact_vina_score``：分数只读 SDF 属性，平台不再补算）；全部为空时
+    ``vina_count == 0``、``vina_enabled`` 为 False，排序按 QED 降序、SA 升序。
+    """
     errors = [score.error for score in scores if score.error]
+    vina_count = sum(score.vina_score is not None for score in scores)
     return {
         "enabled": True,
         "candidate_count": len(scores),
         "top_count": min(TOP_MOLECULE_LIMIT, len(scores)),
         "ranking": "vina_score asc, qed desc, sa asc",
-        "vina_enabled": receptor_path is not None,
+        "vina_enabled": vina_count > 0,
         "qed_count": sum(1 for score in scores if score.qed is not None),
         "sa_count": sum(1 for score in scores if score.sa is not None),
-        "vina_count": sum(1 for score in scores if score.vina_score is not None),
+        "vina_count": vina_count,
         "errors": errors[:10],
     }
 
@@ -564,19 +526,7 @@ async def append_molecule_scoring_artifacts(
     if not candidates:
         return output_result
 
-    input_files = await _load_input_files(db, task)
-    receptor_file = _find_receptor_file(input_files)
-    if receptor_file and receptor_file.storage_backend == "minio":
-        receptor_dir = Path(tempfile.mkdtemp(prefix="aidd-receptor-"))
-        receptor_path = receptor_dir / Path(receptor_file.filename).name
-        try:
-            await ensure_local_file(receptor_file, receptor_path)
-            scores = score_candidates(candidates, receptor_path=receptor_path)
-        finally:
-            shutil.rmtree(receptor_dir, ignore_errors=True)
-    else:
-        receptor_path = Path(receptor_file.storage_path) if receptor_file else None
-        scores = score_candidates(candidates, receptor_path=receptor_path)
+    scores = score_candidates(candidates)
     if not scores:
         return output_result
 
@@ -596,7 +546,7 @@ async def append_molecule_scoring_artifacts(
     )
 
     _merge_output_ids(output_result, [str(score_csv.id), str(top_sdf.id)])
-    summary = _summary(scores, receptor_path)
+    summary = _summary(scores)
     nested = output_result.get("result")
     if isinstance(nested, dict) and not _is_standard_result(nested):
         nested["molecule_scoring"] = summary

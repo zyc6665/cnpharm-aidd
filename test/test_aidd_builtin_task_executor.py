@@ -1,24 +1,17 @@
-"""AIDD built-ins execute through the platform TaskExecutor."""
+"""Historical builtin versions must fail before execution."""
 
-from __future__ import annotations
-
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-BACKEND_ROOT = PROJECT_ROOT / 'backend'
-if str(BACKEND_ROOT) not in sys.path:
-    sys.path.insert(0, str(BACKEND_ROOT))
-
-from app.tasks.executor import TaskExecutor  # noqa: E402
+from app.tasks.executor import TaskExecutor, TaskExecutionError
+from app.tasks.executors.factory import supported_executor_types
 
 
-def test_task_executor_resolves_builtin_executor() -> None:
-    task = SimpleNamespace(id='task-1')
-    tool_version = SimpleNamespace(config={'type': 'builtin', 'builtin_slug': 'builtin-sdf-to-pdb'})
+def test_task_executor_rejects_retired_builtin() -> None:
+    task = SimpleNamespace(id="task-1")
+    version = SimpleNamespace(config={"type": "builtin", "builtin_slug": "builtin-sdf-to-pdb"})
 
-    executor = TaskExecutor(task, tool_version)._get_executor()
-
-    assert executor.__class__.__name__ == 'BuiltinExecutor'
+    assert "builtin" not in supported_executor_types()
+    with pytest.raises(TaskExecutionError, match="内置执行器已下线"):
+        TaskExecutor(task, version)._get_executor()

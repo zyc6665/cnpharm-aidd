@@ -17,6 +17,7 @@ from app.services.tool_presentation import (
 from app.auth.dependencies import get_admin_user
 from app.common.exceptions import ConflictException, NotFoundException, ValidationException
 from app.common.responses import success_response
+from app.execution.executor_types import RETIRED_BUILTIN_MESSAGE, is_retired_builtin
 from app.logging.audit import AuditAction, ResourceType, get_audit_logger
 from app.database.session import get_db
 from app.models.tool_example_inputs import ToolExampleInput
@@ -33,6 +34,8 @@ from app.schemas.tools import (
     ToolUpdate,
 )
 from app.services import tool_example_inputs as example_inputs
+from app.services.run_legacy_projection import tool_version_config
+from app.services.run_preparation import ensure_executor_not_retired
 
 router = APIRouter()
 
@@ -85,6 +88,13 @@ async def update_tool(
         raise NotFoundException("工具不存在")
     update_data = tool_data.model_dump(exclude_unset=True)
     updated_fields = sorted(update_data.keys())
+    # 已下架的内置执行器不能再被管理接口改回可提交/公开状态，否则目录里
+    # 的旧工具仍可选中，提交必得 422。
+    if is_retired_builtin(tool_version_config(tool.current_version)) and (
+        update_data.get("status") == ToolStatus.PUBLISHED.value
+        or update_data.get("is_public") is True
+    ):
+        raise ValidationException(RETIRED_BUILTIN_MESSAGE)
     if "tag_ids" in update_data:
         tag_ids = update_data.pop("tag_ids")
         if tag_ids is not None:
@@ -352,6 +362,7 @@ async def publish_tool(
     db: AsyncSession = Depends(get_db),
 ):
     tool = await load_tool_with_current_version(db, tool_id)
+    ensure_executor_not_retired(tool.current_version)
     errors = build_validated_tool_contract(tool)["validation"]["errors"]
     if errors:
         raise ValidationException("；".join(str(error) for error in errors))

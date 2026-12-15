@@ -11,7 +11,10 @@ from app.common.time import utcnow_iso
 from app.models.users import User
 from app.models.workflows import WorkflowRun
 from app.schemas.tasks import TaskCreate
-from app.services.run_preparation import prepare_workflow_node_run
+from app.services.run_preparation import (
+    ensure_executor_not_retired,
+    prepare_workflow_node_run,
+)
 from app.services.workflow_task_lookup import find_existing_workflow_node_task
 from app.services.workflow_tool_lookup import load_available_workflow_tool
 from app.services.workflow_tool_version import load_resolved_tool_version, resolve_tool_version
@@ -51,6 +54,8 @@ async def schedule_workflow_node(
     resolved_version = await load_resolved_tool_version(
         db, tool=tool, resolved_version_id=resolved_version_id
     )
+    # 按实际解析出的版本（快照优先）校验执行器是否已下架，而不是实时 current_version。
+    ensure_executor_not_retired(resolved_version)
     # Record the version that was actually loaded and validated.  The label
     # returned by ``resolve_tool_version`` is None for a legacy snapshot that
     # carried only an id; persisting it would leave the node state claiming

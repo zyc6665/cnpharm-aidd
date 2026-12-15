@@ -26,7 +26,7 @@ from app.models import files as _files_models  # noqa: F401
 from app.models import statistics as _statistics_models  # noqa: F401
 from app.models import tasks as _task_models  # noqa: F401
 from app.models import users as _user_models  # noqa: F401
-from app.models.tools import Tool, ToolCategory, ToolStatus
+from app.models.tools import Tool, ToolCategory, ToolStatus, ToolVersion
 from app.models.users import User, UserRole, UserStatus
 
 
@@ -368,3 +368,71 @@ async def test_admin_can_update_long_running_tool_timeout(
 
     assert response.status_code == 200
     assert response.json()["data"]["timeout_sec"] == 14400
+
+
+@pytest.mark.asyncio
+async def test_retired_builtin_tool_cannot_be_republished_by_admin(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    admin_user: User,
+):
+    """已下架内置执行器不能被管理员改回 published/公开，避免 UI 可选但提交必 422。"""
+    category = ToolCategory(name="Legacy", slug="legacy", sort_order=0, is_enabled=True)
+    db_session.add(category)
+    await db_session.flush()
+
+    tool = Tool(
+        owner_id=admin_user.id,
+        name="Legacy Builtin",
+        slug="builtin-legacy-tool",
+        category_id=category.id,
+        category=category.name,
+        status=ToolStatus.DEPRECATED.value,
+        is_public=False,
+    )
+    db_session.add(tool)
+    await db_session.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={"type": "builtin"},
+        is_active=True,
+    )
+    db_session.add(version)
+    await db_session.flush()
+    tool.current_version_id = version.id
+    await db_session.commit()
+
+    republish = await api_client.put(
+        f"/api/v1/tools/{tool.id}",
+        headers={"Authorization": "Bearer admin-token"},
+        json={"status": ToolStatus.PUBLISHED.value},
+    )
+    assert republish.status_code == 422
+    assert "内置执行器已下线" in republish.json()["message"]
+
+    make_public = await api_client.put(
+        f"/api/v1/tools/{tool.id}",
+        headers={"Authorization": "Bearer admin-token"},
+        json={"is_public": True},
+    )
+    assert make_public.status_code == 422
+    assert "内置执行器已下线" in make_public.json()["message"]
+
+    publish = await api_client.post(
+        f"/api/v1/tools/{tool.id}/publish",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert publish.status_code == 422
+    assert "内置执行器已下线" in publish.json()["message"]
+
+    # 正常字段编辑不受影响，状态保持下架。
+    rename = await api_client.put(
+        f"/api/v1/tools/{tool.id}",
+        headers={"Authorization": "Bearer admin-token"},
+        json={"description": "retired legacy tool"},
+    )
+    assert rename.status_code == 200
+    await db_session.refresh(tool)
+    assert tool.status == ToolStatus.DEPRECATED.value
+    assert tool.is_public is False

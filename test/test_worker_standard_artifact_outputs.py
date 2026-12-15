@@ -902,7 +902,32 @@ async def test_worker_standardizes_legacy_msign_outputs(
 
 
 @pytest.mark.asyncio
-async def test_worker_persists_builtin_standard_outputs(
+async def test_worker_fails_queued_builtin_without_execution(
+    worker_standard_db_factory,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await _disable_notifications(monkeypatch)
+    monkeypatch.setattr("app.database.session.async_session_factory", worker_standard_db_factory)
+
+    async with worker_standard_db_factory() as db:
+        task, version = await _seed_task(db, tool_config={"type": "builtin"})
+        task_id, version_id = task.id, version.id
+
+    async def unexpected_execution(self):
+        pytest.fail("retired executor must not run")
+
+    monkeypatch.setattr("app.tasks.executor.TaskExecutor.execute", unexpected_execution)
+    with pytest.raises(TaskExecutionError, match="内置执行器已下线"):
+        await worker_tasks._execute_tool_task_impl(str(task_id), str(version_id))
+
+    async with worker_standard_db_factory() as db:
+        task = await db.get(TaskModel, task_id)
+        assert task.status == TaskStatus.FAILURE.value
+        assert "内置执行器已下线" in task.error_message
+
+
+@pytest.mark.asyncio
+async def test_worker_persists_k8s_standard_outputs(
     worker_standard_db_factory,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -914,8 +939,7 @@ async def test_worker_persists_builtin_standard_outputs(
         task, version = await _seed_task(
             db,
             tool_config={
-                "type": "builtin",
-                "builtin_slug": "builtin-protein-preparation",
+                "type": "k8s_job",
                 "artifacts": {
                     "outputs": [
                         {"name": "pocket", "type": "binding_pocket@1", "cardinality": "one"},

@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 
+RETIRED_BUILTIN_MESSAGE = "该工具的内置执行器已下线，请用新工具重新提交"
+
+
+def is_retired_builtin(config: object) -> bool:
+    return isinstance(config, dict) and str(config.get("type") or "").strip() == "builtin"
+
+
 TOOL_TYPE_TO_EXECUTION_TYPES: dict[str, tuple[str, ...]] = {
     "docker_image": ("container",),
     "python_script": ("cli",),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from app.execution.executor_types import RETIRED_BUILTIN_MESSAGE
 from app.tasks.executors.base import BaseExecutor
 from app.tasks.executors.errors import TaskExecutionError
 
@@ -19,13 +20,11 @@ class ExecutorResolver:
 
     @staticmethod
     def _default_executors() -> dict[str, type[BaseExecutor]]:
-        from app.tasks.executors.builtin import BuiltinExecutor
         from app.tasks.executors.docker import DockerExecutor
         from app.tasks.executors.kubernetes_job import KubernetesJobExecutor
         from app.tasks.executors.python_script import PythonScriptExecutor
 
         return {
-            "builtin": BuiltinExecutor,
             "python_script": PythonScriptExecutor,
             "docker_image": DockerExecutor,
             "k8s_job": KubernetesJobExecutor,
@@ -35,6 +34,8 @@ class ExecutorResolver:
         normalized = str(executor_type or "").strip()
         if not normalized:
             raise TaskExecutionError("工具配置缺少 type")
+        if normalized == "builtin":
+            raise TaskExecutionError(RETIRED_BUILTIN_MESSAGE)
         executor_class = self._executors.get(normalized)
         if executor_class is None:
             raise TaskExecutionError(f"不支持的执行器类型：{normalized}")

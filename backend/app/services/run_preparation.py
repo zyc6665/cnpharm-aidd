@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.exceptions import ValidationException
+from app.execution.executor_types import RETIRED_BUILTIN_MESSAGE, is_retired_builtin
 from app.models.files import File as FileModel
 from app.services.artifact_binding_resolver import resolve_artifact_binding
 from app.services.run_input_validation import (
@@ -64,7 +65,6 @@ _PLATFORM_INJECTED_PARAM_KEYS = frozenset({
     "map_item",
     "map_index",
     "input_files",
-    "builtin_inputs",
 })
 
 
@@ -120,8 +120,15 @@ class PreparedRun:
     blocked_reason: str | None = None
 
 
+def ensure_executor_not_retired(tool_version: Any) -> None:
+    """Check the version selected for this invocation, including pinned versions."""
+    if is_retired_builtin(tool_version_config(tool_version)):
+        raise ValidationException(RETIRED_BUILTIN_MESSAGE)
+
+
 async def prepare_run(db: AsyncSession, *, input: RunPreparationInput) -> PreparedRun:
     """Normalize and validate inputs for a tool task without creating the task."""
+    ensure_executor_not_retired(input.tool_version)
     params = dict(input.params or {})
     file_ids = list(input.file_ids or [])
     project_id = input.context.project_id
@@ -619,15 +626,6 @@ async def prepare_workflow_node_run(
         return prepared
 
     next_params = dict(prepared.params)
-    if tool_version_config(resolved_tool_version).get("type") == "builtin":
-        for standard_type, file_id in sources.semantic_file_bindings.items():
-            await project_file_to_legacy_params(
-                db,
-                tool_version=resolved_tool_version,
-                input_slot={"name": standard_type, "type": standard_type},
-                file_id=file_id,
-                params=next_params,
-            )
     if not prepared.input_bindings:
         for slot_name, file_id in sources.legacy_file_bindings.items():
             slot = sources.artifact_slots.get(slot_name) or {"name": slot_name}

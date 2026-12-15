@@ -3,11 +3,13 @@
 from pathlib import Path
 
 
-def test_builtin_executor_has_a_dedicated_module_and_legacy_import():
-    from app.tasks.executor import BuiltinExecutor as LegacyBuiltinExecutor
-    from app.tasks.executors.builtin import BuiltinExecutor
+def test_builtin_executor_and_legacy_import_are_gone():
+    import app.tasks.executor as executor_module
 
-    assert LegacyBuiltinExecutor is BuiltinExecutor
+    assert not hasattr(executor_module, "BuiltinExecutor")
+    app_dir = Path(__file__).resolve().parents[1] / "backend" / "app"
+    assert not (app_dir / "tasks" / "executors" / "builtin.py").exists()
+    assert not (app_dir / "tools" / "builtin_tools.py").exists()
 
 
 def test_executor_errors_have_a_shared_base_module_and_legacy_imports():

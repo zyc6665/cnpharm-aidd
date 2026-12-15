@@ -16,6 +16,7 @@ from app.models.users import User
 from app.models.workflows import WorkflowRun
 from app.schemas.tasks import TaskCreate
 from app.services.run_preparation import (
+    ensure_executor_not_retired,
     prepare_workflow_node_run,
     validate_parameters_schema,
 )
@@ -89,6 +90,8 @@ async def schedule_map_node(
     resolved_version = await load_resolved_tool_version(
         db, tool=tool, resolved_version_id=resolved_version_id
     )
+    # 按实际解析出的版本（快照优先）校验执行器是否已下架。
+    ensure_executor_not_retired(resolved_version)
     base_params = {
         **dict(node.get("params") or {}),
         "workflow_run_id": str(run.id),

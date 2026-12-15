@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -546,6 +547,176 @@ async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, 
     monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
     await seed_platform_tools(db)
     row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
+    assert tuple(row) == ("deprecated", False)
+
+
+def test_load_existing_config_accepts_dict_json_and_invalid_values() -> None:
+    """PostgreSQL/asyncpg 的 JSON 列直接返回 dict，SQLite 返回 str，两者都要认。"""
+    from app.services.platform_tool_seeding import _load_existing_config
+
+    def fake_bind(value):
+        return SimpleNamespace(
+            execute=lambda statement, params: SimpleNamespace(
+                first=lambda: None if value is None else (value,)
+            )
+        )
+
+    assert _load_existing_config(fake_bind({"seed_managed": True}), "v1") == {
+        "seed_managed": True
+    }
+    assert _load_existing_config(fake_bind(json.dumps({"seed_managed": True})), "v1") == {
+        "seed_managed": True
+    }
+    assert _load_existing_config(fake_bind(None), "v1") == {}
+    assert _load_existing_config(fake_bind("not-json"), "v1") == {}
+    assert _load_existing_config(fake_bind(["not", "dict"]), "v1") == {}
+    assert _load_existing_config(fake_bind({"seed_managed": True}), None) == {}
+
+
+@pytest.mark.asyncio
+async def test_up_to_date_toolchain_still_retires_old_builtin(seed_db, monkeypatch) -> None:
+    """播种跳过更新（_is_up_to_date 分支）时，替代工具已发布仍要下架旧 builtin。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    await db.commit()
+
+    db.add(
+        Tool(
+            slug="builtin-sdf-to-pdb",
+            name="old",
+            status="published",
+            is_public=True,
+            owner_id=admin.id,
+        )
+    )
+    await db.commit()
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "sdf-to-pdb" in result["existing"]
+    assert "builtin-sdf-to-pdb" in result["retired"]
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb")
+        )
+    ).one()
+    assert tuple(row) == ("deprecated", False)
+
+
+@pytest.mark.asyncio
+async def test_draft_spec_keeps_published_toolchain_ready_for_retirement(
+    seed_db, monkeypatch
+) -> None:
+    """镜像注入被移除后 spec 退回 draft，但库里替代工具已发布，旧 builtin 仍应下架。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    await db.commit()
+
+    db.add(
+        Tool(
+            slug="builtin-sdf-to-pdb",
+            name="old",
+            status="published",
+            is_public=True,
+            owner_id=admin.id,
+        )
+    )
+    await db.commit()
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "sdf-to-pdb" in result["existing"]
+    assert "builtin-sdf-to-pdb" in result["retired"]
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb")
+        )
+    ).one()
+    assert tuple(row) == ("deprecated", False)
+
+
+@pytest.mark.asyncio
+async def test_existing_toolchain_slug_owned_by_other_is_skipped(seed_db, monkeypatch) -> None:
+    """同 slug 但非 seed 管理的工具（config 无 seed_managed）不被覆盖。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+
+    tool = Tool(
+        slug="ligand-preparation",
+        name="custom",
+        status="published",
+        is_public=True,
+        owner_id=admin.id,
+    )
+    db.add(tool)
+    await db.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="0.1.0",
+        config={"type": "k8s_job", "custom": True},
+        is_active=True,
+    )
+    db.add(version)
+    await db.flush()
+    tool.current_version_id = version.id
+    await db.commit()
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "ligand-preparation:slug-owned-by-other" in result["skipped"]
+    await db.refresh(version)
+    assert version.config == {"type": "k8s_job", "custom": True}
+
+
+@pytest.mark.asyncio
+async def test_retire_normalizes_null_is_public(seed_db, monkeypatch) -> None:
+    """已是 deprecated 但 is_public 为 NULL 的旧行，播种后归一为 false。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    await db.commit()
+
+    db.add(
+        Tool(
+            slug="builtin-sdf-to-pdb",
+            name="old",
+            status="published",
+            is_public=True,
+            owner_id=admin.id,
+        )
+    )
+    await db.commit()
+    await db.execute(
+        sa.text(
+            "UPDATE tools SET status = 'deprecated', is_public = NULL WHERE slug = 'builtin-sdf-to-pdb'"
+        )
+    )
+    await db.commit()
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "builtin-sdf-to-pdb" in result["retired"]
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb")
+        )
+    ).one()
     assert tuple(row) == ("deprecated", False)
 
 

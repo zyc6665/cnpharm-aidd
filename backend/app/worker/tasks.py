@@ -14,6 +14,7 @@ from celery.utils.log import get_task_logger
 from app.common.async_runtime import run_coro_sync
 from app.common.time import utcnow
 from app.config import settings, use_direct_task_execution
+from app.execution.executor_types import RETIRED_BUILTIN_MESSAGE, is_retired_builtin
 from app.execution.records import finish_task_execution_record_best_effort
 from app.tasks.attempts import (
     commit_current_attempt,
@@ -649,6 +650,9 @@ async def _execute_tool_task_impl_inner(
                 select(ToolVersion).where(ToolVersion.id == tool_version_id)
             )
             tool_version = version_result.scalar_one()
+            # 升级前已入队的任务也要落失败终态，避免进入资源等待或重排。
+            if is_retired_builtin(tool_version.config):
+                raise TaskExecutionError(RETIRED_BUILTIN_MESSAGE)
 
             tool_result = await db.execute(select(Tool).where(Tool.id == task.tool_id))
             tool = tool_result.scalar_one_or_none()

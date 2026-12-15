@@ -61,11 +61,7 @@ STRUCTURE_PREDICT_TOOL_SLUGS: tuple[str, ...] = (
 )
 #: 口袋预测默认工具候选（``20260821_01`` 迁移已注册 lvpocket）。
 POCKET_PREDICT_TOOL_SLUGS: tuple[str, ...] = ("lvpocket-pocket-prediction",)
-#: 结构准备默认工具候选（``20260930_01`` 迁移已注册内置工具）。
-STRUCTURE_PREPARE_TOOL_SLUGS: tuple[str, ...] = (
-    "protein-preparation",
-    "builtin-protein-preparation",
-)
+STRUCTURE_PREPARE_TOOL_SLUGS: tuple[str, ...] = ("protein-preparation",)
 #: 历史工作流兼容回落只允许「已发布」或「已下架但可运行」的工具；
 #: draft/disabled 不能被提交入口选中，否则会用占位镜像或禁用实现建任务。
 _DISPATCHABLE_HISTORY_STATUSES: tuple[str, ...] = (
@@ -631,10 +627,7 @@ async def submit_structure_preparation(
             tool_id=str(tool.id),
             tool_version_id=str(tool.current_version_id) if tool.current_version_id else None,
             params=dict(data.params),
-            # 内置工具的输入不是「随便挂几个文件」：执行器按标准输入槽名取文件
-            # （``builtin_inputs[protein_structure@1]``）。只给 ``file_ids`` 的话，
-            # 任务能提交、能排队，但跑到执行器里必然报「缺少 protein_structure@1 输入」。
-            standard_input_uploads={"protein": str(source.id)},
+            **await structure_task_input(db, tool=tool, file_id=str(source.id)),
             priority=data.priority,
         ),
         extra_data={
@@ -648,16 +641,8 @@ async def submit_structure_preparation(
 async def structure_task_input(
     db: AsyncSession, *, tool: Tool, file_id: str
 ) -> dict[str, Any]:
-    """按工具形态给出任务的输入取值。
-
-    两种工具对「输入」的要求不一样：
-    - tool-package v2 工具（LVpocket / GROMACS）在 k8s 上执行时，输入必须是已经落盘
-      的标准 ``ArtifactVersion``，给裸文件 id 会在执行前就报「Kubernetes 输入需要
-      已落盘的标准 ArtifactVersion」；
-    - 内置工具（结构准备）由执行器按标准输入槽名取文件，需要 ``standard_input_uploads``。
-
-    所以先按 v2 口径找该文件的产物版本，找不到再退回标准输入上传。
-    """
+    """tool_package v2 工具优先绑定已存在的标准产物版本（ArtifactVersion）；
+    找不到对应产物版本时，再走标准上传物化流程（standard_input_uploads）。"""
     config = getattr(getattr(tool, "current_version", None), "config", None) or {}
     if tool_accepts_standard_input_bindings(config):
         version_id = (

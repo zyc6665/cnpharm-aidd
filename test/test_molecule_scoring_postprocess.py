@@ -173,7 +173,6 @@ async def test_molecule_generation_appends_scoring_artifacts(
         )
 
     monkeypatch.setattr(molecule_scoring, "score_molecule_descriptors", fake_descriptors)
-    monkeypatch.setattr(molecule_scoring, "score_molecule_vina", lambda *_args, **_kwargs: None)
 
     output_result = {
         "success": True,
@@ -195,6 +194,7 @@ async def test_molecule_generation_appends_scoring_artifacts(
     assert updated["result"]["output_file_ids"] == appended_ids
     assert updated["result"]["molecule_scoring"]["candidate_count"] == 3
     assert updated["result"]["molecule_scoring"]["top_count"] == 3
+    assert updated["result"]["molecule_scoring"]["vina_enabled"] is False
 
     result = await db_session.execute(select(FileModel).where(FileModel.id.in_(appended_ids[1:])))
     artifacts = {file.filename: Path(file.storage_path).read_text() for file in result.scalars().all()}
@@ -240,7 +240,6 @@ async def test_molecule_generation_scoring_keeps_standard_result_v2_schema_clean
         "score_molecule_descriptors",
         lambda candidate: molecule_scoring.DescriptorScores(smiles="CCO", qed=0.8, sa=2.5),
     )
-    monkeypatch.setattr(molecule_scoring, "score_molecule_vina", lambda *_args, **_kwargs: None)
 
     output_result = {
         "success": True,
@@ -344,3 +343,30 @@ def test_rdkit_sa_score_failure_is_observable(caplog, monkeypatch):
         assert molecule_scoring._rdkit_sa_score(object()) is None
 
     assert "RDKit SA scoring failed: score failed" in caplog.text
+
+
+def test_scores_use_only_finite_vina_properties_from_each_output_record(monkeypatch):
+    from app.tasks import molecule_scoring as scoring
+
+    monkeypatch.setattr(
+        scoring, "score_molecule_descriptors", lambda _: scoring.DescriptorScores(qed=0.5)
+    )
+    properties = [
+        ">  <vina_score>  (1)\n-4.0",
+        ">  <vina_affinity>\n-7.5",
+        ">  <vina_score>\nNaN",
+        ">  <vina_score>\ninf",
+        ">  <vina_score>\ninvalid",
+        ">  <other>\n-9.0",
+    ]
+    candidates = [
+        scoring.MoleculeCandidate(
+            "file", "outputs.sdf", f"{i}.sdf", i, i, f"M  END\n{prop}\n\n$$$$\n"
+        )
+        for i, prop in enumerate(properties)
+    ]
+    scores = scoring.score_candidates(candidates)
+    assert [score.candidate.record_index for score in scores] == [1, 0, 2, 3, 4, 5]
+    assert [score.vina_score for score in scores] == [-7.5, -4.0, None, None, None, None]
+    assert scoring._summary(scores)["vina_count"] == 2
+    assert scoring._summary(scores)["vina_enabled"] is True

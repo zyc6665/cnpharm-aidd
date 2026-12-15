@@ -1,6 +1,9 @@
-"""通用 toolchain 镜像入口：按 AIDD_TOOL_SLUG 分派到 vendored handler。
+"""通用 toolchain 镜像入口：按平台注入的工具标识分派到 vendored handler。
 
-只依赖对象存储与环境变量，不接触平台数据库。
+工具标识与参数优先读取 ``AIDD_REQUEST_JSON``（``k8s_job`` 执行器注入的请求
+信封：``task.tool_slug`` / ``task.id`` / ``parameters``），并保留
+``AIDD_TOOL_SLUG`` / ``AIDD_PARAMETERS_JSON`` / ``AIDD_INPUT_MANIFEST`` 作为
+兼容回退。只依赖对象存储与环境变量，不接触平台数据库。
 """
 
 from __future__ import annotations
@@ -69,10 +72,23 @@ def _split_uri(uri: str, default_bucket: str) -> tuple[str, str]:
     return default_bucket, key
 
 
+def _input_priority(item: dict[str, Any]) -> int:
+    """同槽位元数据附件（如 metadata_json）的优先级低于主文件。
+
+    一个标准产物可能同时带 ``table_file``（CSV）与 ``metadata_json``（JSON），
+    它们共享同一个槽位名与 Artifact 类型；若后读的元数据也写入同一别名，就会
+    把主文件顶掉。数字越小优先级越高。
+    """
+    role = str(item.get("role") or "").strip().lower()
+    if role == "metadata_json" or "metadata" in role:
+        return 2
+    return 0
+
+
 def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
     client, bucket = _storage()
     items = json.loads(os.environ.get("AIDD_INPUTS_JSON", "[]"))
-    files: dict[str, ToolchainInputFile] = {}
+    chosen: dict[str, tuple[int, ToolchainInputFile]] = {}
     for item in items:
         bucket_name, key = _split_uri(item["uri"], bucket)
         filename = Path(key).name or f"{item['name']}.dat"
@@ -86,11 +102,20 @@ def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list
             path=target,
             content_type=item.get("content_type"),
         )
-        # handler 兼容槽位名、Artifact 类型与常见别名
-        for alias in {item["name"], item.get("artifact_type") or "", _ALIASES.get(item.get("artifact_type") or "", "")}:
-            if alias:
-                files[alias] = record
-    return files, items
+        # handler 兼容槽位名、Artifact 类型与常见别名；元数据附件不覆盖主文件。
+        priority = _input_priority(item)
+        aliases = {
+            item["name"],
+            item.get("artifact_type") or "",
+            _ALIASES.get(item.get("artifact_type") or "", ""),
+        }
+        for alias in aliases:
+            if not alias:
+                continue
+            current = chosen.get(alias)
+            if current is None or priority < current[0]:
+                chosen[alias] = (priority, record)
+    return {alias: record for alias, (_, record) in chosen.items()}, items
 
 
 def _output_declarations(slug: str) -> list[dict[str, Any]]:
@@ -139,35 +164,76 @@ def _build_v2_result(result: Any, slug: str, task_id: str) -> dict[str, Any]:
     return {"result_version": RESULT_VERSION, "artifacts": artifacts}
 
 
+def _request_payload() -> dict[str, Any]:
+    raw = os.environ.get("AIDD_REQUEST_JSON") or os.environ.get("SCIMINER_REQUEST_JSON") or ""
+    if not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def resolve_run_context() -> tuple[str, str, dict[str, Any]]:
+    """解析本次运行的 ``(tool_slug, task_id, parameters)``。
+
+    平台 ``k8s_job`` 执行器把工具标识与参数放在 ``AIDD_REQUEST_JSON`` 的
+    ``task.tool_slug`` / ``task.id`` / ``parameters`` 里；旧环境变量
+    ``AIDD_TOOL_SLUG`` / ``AIDD_PARAMETERS_JSON`` / ``AIDD_INPUT_MANIFEST``
+    仅作为兼容回退，不能再作为唯一来源。
+    """
+    request = _request_payload()
+    task = request.get("task") if isinstance(request.get("task"), dict) else {}
+    slug = str(task.get("tool_slug") or os.environ.get("AIDD_TOOL_SLUG") or "").strip()
+    if not slug:
+        raise RuntimeError(
+            "缺少工具标识：AIDD_REQUEST_JSON.task.tool_slug 与 AIDD_TOOL_SLUG 均为空"
+        )
+    task_id = str(task.get("id") or os.environ.get("AIDD_TASK_ID") or "unknown")
+    request_params = request.get("parameters")
+    if isinstance(request_params, dict):
+        # 请求信封里的 parameters 就是本次任务的权威参数（即使为空字典）。
+        params = request_params
+    else:
+        params = json.loads(os.environ.get("AIDD_PARAMETERS_JSON", "{}"))
+        if not params:
+            manifest_path = Path(
+                os.environ.get("AIDD_INPUT_MANIFEST", "/workspace/input/manifest.json")
+            )
+            if manifest_path.is_file():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                params = manifest.get("parameters") or {}
+    return slug, task_id, params
+
+
 def main() -> int:
-    slug = os.environ["AIDD_TOOL_SLUG"]
-    task_id = os.environ.get("AIDD_TASK_ID", "unknown")
-    params = json.loads(os.environ.get("AIDD_PARAMETERS_JSON", "{}"))
-    manifest_path = Path(os.environ.get("AIDD_INPUT_MANIFEST", "/workspace/input/manifest.json"))
-    if not params and manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        params = manifest.get("parameters") or {}
+    slug, task_id, params = resolve_run_context()
     output_prefix = os.environ["AIDD_EXECUTION_OUTPUT_PREFIX"].rstrip("/")
 
     with tempfile.TemporaryDirectory(prefix="toolchain-") as tmp:
         workdir = Path(tmp)
+        previous_cwd = Path.cwd()
         os.chdir(workdir)
-        files, _ = _download_inputs(workdir)
-        result = asyncio.run(run_toolchain_tool(slug, files, params))
-        for artifact in result.artifacts:
-            Path(artifact.filename).write_bytes(artifact.content)
-        payload = _build_v2_result(result, slug, task_id)
-        result_path = Path("result.json")
-        result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            files, _ = _download_inputs(workdir)
+            result = asyncio.run(run_toolchain_tool(slug, files, params))
+            for artifact in result.artifacts:
+                Path(artifact.filename).write_bytes(artifact.content)
+            payload = _build_v2_result(result, slug, task_id)
+            result_path = Path("result.json")
+            result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        client, bucket = _storage()
-        uploads = {artifact.filename for artifact in result.artifacts}
-        uploads.add("result.json")
-        for artifact in payload.get("artifacts", {}).values():
-            for ref in artifact.get("files", {}).values():
-                uploads.add(ref["path"])
-        for name in sorted(uploads):
-            client.fput_object(bucket, f"{output_prefix}/{name}", name)
+            client, bucket = _storage()
+            uploads = {artifact.filename for artifact in result.artifacts}
+            uploads.add("result.json")
+            for artifact in payload.get("artifacts", {}).values():
+                for ref in artifact.get("files", {}).values():
+                    uploads.add(ref["path"])
+            for name in sorted(uploads):
+                client.fput_object(bucket, f"{output_prefix}/{name}", name)
+        finally:
+            os.chdir(previous_cwd)
 
     print(json.dumps({"status": "succeeded", "result_object": f"{output_prefix}/result.json"}))
     return 0
