@@ -88,12 +88,14 @@
 
 > `gromacs-md` 自 1.1.0+（迁移 `20261130_02`）起 `nsteps.maximum=100000000`（模拟时长为 `nsteps × dt`，2 fs 下即 200 ns），并新增 `output_interval`（默认 500 步，长时程模拟可调大以控制轨迹体积）。
 
+历史任务仍可查询。若工具版本的 `config.type` 为 `builtin`，新建任务和重试已失败、超时或取消的历史任务时，接口返回 HTTP `422`，提示“该工具的内置执行器已下线，请用新工具重新提交”。重试不会增加重试次数。请选用对应的标准工具并重新绑定输入，平台不会自动转换旧参数。升级前已排队的此类任务由 Worker 标记为失败并记录原因。
+
 ### 1.6 工具参数校验（parameters_schema）
 
 所有**创建任务**的入口（单项工具任务、结构/口袋预测、工作流节点）统一在 `run_preparation` 按工具版本的 `parameters_schema` 校验 `params`，API 直传与页面表单共用同一套上限。
 
 - **schema 来源**：`tool_version.config.parameters_schema`，缺省时回退 `config.tool_package.manifest.parameters_schema`（兼容旧字段 `tool_package_manifest`）；两者都没有时视为该工具未声明参数契约，跳过校验。
-- **平台注入键**：`workflow_run_id`、`workflow_node_id`、`workflow_definition_id`、`workflow_node_type`、`workflow_node_attempt`、`loop_iteration`、`map_item`、`map_index`、`input_files`、`builtin_inputs` 不参与校验；若 schema 显式声明了同名字段，则该键按普通用户参数校验（例如 `map_item` 作为工具入参时）。
+- **平台注入键**：`workflow_run_id`、`workflow_node_id`、`workflow_definition_id`、`workflow_node_type`、`workflow_node_attempt`、`loop_iteration`、`map_item`、`map_index`、`input_files` 不参与校验；若 schema 显式声明了同名字段，则该键按普通用户参数校验（例如 `map_item` 作为工具入参时）。
 - **空值**：`null` 是否合法由字段 schema 决定（`type` 含 `"null"`、`const: null`、`enum` 含 `null`、或 `anyOf`/`oneOf` 存在接受 `null` 的分支）。schema 接受 `null` 时原样保留；不接受时，**可选**字段（不在 `required` 中）的 `null` 视为「未填写」并在校验前移除，**`required`** 字段的 `null` 仍然校验失败；schema 未声明的键传 `null` 仍然触发 `additionalProperties`。可选字段的判定只发生在顶层，嵌套对象值按原样校验。
 - **默认值**：校验通过后按 schema 的 `default` 补齐缺省字段，执行器收到的就是校验通过的实例（含默认值、不含可选空值）；`default: null` 仅在字段 schema 接受 `null` 时补齐，否则跳过。
 - **失败响应**：HTTP `422`（响应 `code=422`），`detail` 固定包含 `field`（点分路径，根级为 `null`）与 `schema_path`（如 `properties.nsteps.maximum`）。

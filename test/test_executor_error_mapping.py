@@ -27,7 +27,7 @@ def _build_executor(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> TaskExec
         progress=0.0,
         error_message=None,
     )
-    tool_version = SimpleNamespace(config={"type": "builtin"}, id="tv-1")
+    tool_version = SimpleNamespace(config={"type": "python_script"}, id="tv-1")
     executor = TaskExecutor(task, tool_version)  # type: ignore[arg-type]
 
     async def noop(*args, **kwargs):
@@ -43,7 +43,7 @@ def _build_executor(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> TaskExec
 
 @pytest.mark.asyncio
 async def test_validation_error_is_reported_with_its_reason(monkeypatch):
-    # 真实场景：蛋白制备缺 obabel，内置工具抛 ValidationException，
+    # 真实场景：蛋白制备缺 obabel，工具抛 ValidationException，
     # 之前被包成「未知错误：…」，用户看不出是自己传错还是环境缺件。
     executor = _build_executor(
         monkeypatch,

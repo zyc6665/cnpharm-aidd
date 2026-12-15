@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import logging
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -38,14 +37,11 @@ from app.services.run_preparation import (
     PreparedRun,
     RunContext,
     RunPreparationInput,
+    ensure_executor_not_retired,
     prepare_run,
     strip_client_workflow_attribution_params,
 )
-from app.services.tool_contracts import (
-    build_tool_contract,
-    contract_emits_standard_artifacts,
-    tool_emits_standard_artifacts,
-)
+from app.services.tool_contracts import tool_emits_standard_artifacts
 from app.tool_packages.config_resolver import tool_package_declares_mock
 from app.services.standard_input_uploads import (
     accepts_materialized_standard_uploads,
@@ -81,16 +77,6 @@ from app.tasks.state_machine import TaskStateMachine
 
 
 logger = logging.getLogger(__name__)
-
-
-def _tool_config_emits_standard_artifacts(config: object) -> bool:
-    if not isinstance(config, dict):
-        return False
-    tool = SimpleNamespace(
-        slug=config.get("builtin_slug"),
-        current_version=SimpleNamespace(config=config),
-    )
-    return contract_emits_standard_artifacts(build_tool_contract(tool))
 
 
 async def record_tool_usage(db: AsyncSession, tool_id: str) -> None:
@@ -427,6 +413,7 @@ async def _load_tool_and_version(
         raise ValidationException("工具版本不存在")
     if tool_version.tool_id != tool.id:
         raise ValidationException("工具版本不属于该工具")
+    ensure_executor_not_retired(tool_version)
     if tool_version.deprecated:
         raise ValidationException("工具版本已废弃，不可运行")
     if not tool_version.is_active and not allow_inactive_candidate:

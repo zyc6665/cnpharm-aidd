@@ -75,7 +75,7 @@ def declared_standard_outputs_from_config(
     if not isinstance(config, dict):
         return []
     config_type = config.get("type")
-    if config_type not in {"builtin", "ssh_job", "k8s_job"}:
+    if config_type not in {"ssh_job", "k8s_job"}:
         return []
     artifacts = config.get("artifacts")
     raw_outputs = None

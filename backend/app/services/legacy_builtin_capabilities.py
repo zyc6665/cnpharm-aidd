@@ -1,17 +1,11 @@
-"""Persisted platform tools backing supported AIDD built-in capabilities."""
+"""历史 Alembic 迁移专用的内置工具配置。新任务使用标准 Tool Package。"""
 
 from __future__ import annotations
 
 import copy
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
-
-from app.tools.capabilities import AIDD_TOOL_CAPABILITIES
 from app.common.exceptions import ValidationException
-from app.models.tools import Tool, ToolProviderType, ToolReviewStatus, ToolStatus, ToolVersion
-from app.models.users import User
+from app.tools.capabilities import AIDD_TOOL_CAPABILITIES
 
 
 def _capability_config(tool_slug: str) -> dict:
@@ -271,74 +265,3 @@ def _capability_config(tool_slug: str) -> dict:
             ],
         }
     return config
-
-
-async def ensure_aidd_builtin_tool(
-    db: AsyncSession,
-    *,
-    owner_id: str,
-    tool_slug: str,
-) -> Tool:
-    """Return a published platform tool for a supported internal capability."""
-    owner = await db.get(User, owner_id)
-    if not owner:
-        raise ValidationException("AIDD_SYSTEM_USER_ID 未指向有效用户")
-
-    result = await db.execute(
-        select(Tool)
-        .options(selectinload(Tool.current_version))
-        .where(Tool.slug == tool_slug)
-    )
-    existing = result.scalar_one_or_none()
-    if existing:
-        if existing.status == "deprecated" or not existing.is_public:
-            raise ValidationException(f"内置工具已下架，请改用标准工具: {tool_slug}")
-        if not existing.current_version or existing.current_version.config.get("type") != "builtin":
-            raise ValidationException(f"内置工具 slug 已被非内置工具占用: {tool_slug}")
-        # 老版本内置工具缺少新增参数 schema：按当前定义补齐，避免升级后表单仍为空。
-        generated = _capability_config(tool_slug)
-        config = dict(existing.current_version.config or {})
-        updated = False
-        for key in ("parameters_schema", "input_schema"):
-            if generated.get(key) and not config.get(key):
-                config[key] = copy.deepcopy(generated[key])
-                updated = True
-        if updated:
-            existing.current_version.config = config
-            db.add(existing.current_version)
-            await db.flush()
-        return existing
-
-    tool = Tool(
-        owner_id=owner_id,
-        name=tool_slug.replace("builtin-", "AIDD ").replace("-", " ").title(),
-        slug=tool_slug,
-        description="AIDD 平台内置任务执行器",
-        category="aidd",
-        status=ToolStatus.PUBLISHED.value,
-        is_public=True,
-        provider_type=ToolProviderType.PLATFORM.value,
-        review_status=ToolReviewStatus.NOT_REQUIRED.value,
-        timeout_sec=600,
-    )
-    db.add(tool)
-    await db.flush()
-
-    version = ToolVersion(
-        tool_id=tool.id,
-        version="1.0.0",
-        changelog="AIDD built-in task executor",
-        config=_capability_config(tool_slug),
-        is_active=True,
-    )
-    db.add(version)
-    await db.flush()
-    tool.current_version_id = version.id
-    await db.commit()
-
-    result = await db.execute(
-        select(Tool)
-        .options(selectinload(Tool.current_version))
-        .where(Tool.id == tool.id)
-    )
-    return result.scalar_one()

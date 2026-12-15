@@ -36,7 +36,7 @@ def test_definitions_are_standard_k8s_tool_packages() -> None:
 
 
 def test_legacy_builtin_slugs_are_gone() -> None:
-    joined = " ".join(TOOLCHAIN_TOOL_SLUGS)
+    joined = str(TOOLCHAIN_TOOL_MODELS)
     assert "builtin-" not in joined
 
 

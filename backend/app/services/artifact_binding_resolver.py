@@ -20,8 +20,8 @@ ArtifactBindingStatus = Literal["ready", "needs_preparation", "needs_conversion"
 
 PROTEIN_STRUCTURE = "protein_structure@1"
 LIGAND_STRUCTURE = "ligand_structure@1"
-PROTEIN_PREPARATION_TOOL_SLUG = "builtin-protein-preparation"
-LIGAND_CONFORMER_TOOL_SLUG = "builtin-rdkit-conformer"
+PROTEIN_PREPARATION_TOOL_SLUG = "protein-preparation"
+LIGAND_CONFORMER_TOOL_SLUG = "rdkit-conformer"
 
 
 @dataclass(frozen=True)

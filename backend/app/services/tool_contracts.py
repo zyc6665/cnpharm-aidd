@@ -367,7 +367,7 @@ def _artifacts_contract(value: Any) -> dict[str, Any]:
 
 def _artifacts_contract_for_tool(tool: Any, config: dict[str, Any]) -> dict[str, Any]:
     contract = _artifacts_contract(config.get("artifacts"))
-    slug = str(getattr(tool, "slug", None) or config.get("builtin_slug") or "")
+    slug = str(getattr(tool, "slug", None) or "")
     if slug != "lvpocket-pocket-prediction":
         return contract
 
@@ -379,7 +379,7 @@ def _artifacts_contract_for_tool(tool: Any, config: dict[str, Any]) -> dict[str,
                 "required": True,
                 "role_preferences": ["prepared_pdb", "structure_file"],
                 "readiness_policy": "prefer_prepared_warn_raw",
-                "suggested_preparation_tool": "builtin-protein-preparation",
+                "suggested_preparation_tool": "protein-preparation",
             }
         ]
     if not contract["outputs"]:
@@ -416,7 +416,12 @@ def _artifact_input_slot(item: dict[str, Any]) -> dict[str, Any]:
     if item.get("readiness_policy"):
         slot["readiness_policy"] = str(item.get("readiness_policy"))
     if item.get("suggested_preparation_tool"):
-        slot["suggested_preparation_tool"] = str(item.get("suggested_preparation_tool"))
+        # 已发布版本的 manifest 不改写，只更新面向新任务的准备工具建议。
+        suggested = str(item["suggested_preparation_tool"])
+        slot["suggested_preparation_tool"] = {
+            "builtin-protein-preparation": "protein-preparation",
+            "builtin-rdkit-conformer": "rdkit-conformer",
+        }.get(suggested, suggested)
     return slot
 
 

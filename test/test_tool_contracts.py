@@ -562,7 +562,7 @@ def test_lvpocket_legacy_contract_infers_role_aware_protein_slot():
             "required": True,
             "role_preferences": ["prepared_pdb", "structure_file"],
             "readiness_policy": "prefer_prepared_warn_raw",
-            "suggested_preparation_tool": "builtin-protein-preparation",
+            "suggested_preparation_tool": "protein-preparation",
         }
     ]
 
@@ -634,12 +634,12 @@ def test_lvpocket_legacy_artifact_only_contract_is_workflow_executable():
     }
 
 
-def test_parameter_only_builtin_fetch_contract_is_valid_and_executable():
+def test_parameter_only_script_contract_is_valid_and_executable():
     tool = SimpleNamespace(
         id="tool-fetch-pdb",
-        slug="builtin-fetch-pdb",
-        name="Fetch PDB Structure",
-        description="Download a protein structure from RCSB PDB",
+        slug="local-structure-example",
+        name="Local Structure Example",
+        description="Local structure example",
         status="published",
         is_public=True,
         current_version=SimpleNamespace(
@@ -648,8 +648,9 @@ def test_parameter_only_builtin_fetch_contract_is_valid_and_executable():
             is_active=True,
             deprecated=False,
             config={
-                "type": "builtin",
-                "builtin_slug": "builtin-fetch-pdb",
+                "type": "python_script",
+                "script_content": "print(1)",
+                "output_schema": {"type": "object"},
                 "timeout_sec": 120,
                 "input_schema": {
                     "type": "object",

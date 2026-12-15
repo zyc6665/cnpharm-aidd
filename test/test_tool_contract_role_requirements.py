@@ -23,7 +23,7 @@ ROLE_AWARE_INPUT = {
     "role_preferences": ["prepared_pdb", "structure_file"],
     "required_roles": [],
     "readiness_policy": "prefer_prepared_warn_raw",
-    "suggested_preparation_tool": "builtin-protein-preparation",
+    "suggested_preparation_tool": "protein-preparation",
 }
 
 
@@ -88,7 +88,7 @@ def test_tool_package_v2_artifact_inputs_accept_role_requirements() -> None:
     assert input_slot.role_preferences == ["prepared_pdb", "structure_file"]
     assert input_slot.required_roles == []
     assert input_slot.readiness_policy == "prefer_prepared_warn_raw"
-    assert input_slot.suggested_preparation_tool == "builtin-protein-preparation"
+    assert input_slot.suggested_preparation_tool == "protein-preparation"
 
 
 def test_tool_contract_projects_role_requirements_to_artifact_inputs() -> None:
@@ -114,3 +114,14 @@ def test_tool_contract_projects_role_requirements_to_artifact_inputs() -> None:
     contract = build_tool_contract(tool)
 
     assert contract["artifacts"]["inputs"][0] == ROLE_AWARE_INPUT
+
+
+def test_old_manifest_suggests_available_preparation_tools_without_mutation():
+    manifest = _minimal_validated_tool_package_manifest()
+    inputs = manifest["artifacts"]["inputs"]
+    for slug in ("protein-preparation", "rdkit-conformer"):
+        inputs[0]["suggested_preparation_tool"] = f"builtin-{slug}"
+        tool = SimpleNamespace(current_version=SimpleNamespace(manifest=manifest))
+        contract = build_tool_contract(tool)
+        assert contract["artifacts"]["inputs"][0]["suggested_preparation_tool"] == slug
+        assert inputs[0]["suggested_preparation_tool"] == f"builtin-{slug}"

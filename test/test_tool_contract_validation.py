@@ -14,9 +14,9 @@ from app.services.tool_contract_validation import (  # noqa: E402
 
 def test_config_validation_accepts_parameter_only_capability() -> None:
     errors = collect_tool_contract_config_validation_errors(
-        tool_slug="builtin-fetch-pdb",
+        tool_slug="local-structure-example",
         config={
-            "type": "builtin",
+            "type": "python_script",
             "input_schema": {
                 "type": "object",
                 "properties": {"pdb_id": {"type": "string"}},
@@ -41,8 +41,8 @@ def test_config_validation_accepts_parameter_only_capability() -> None:
 
 def test_config_validation_deduplicates_role_errors() -> None:
     config = {
-        "type": "builtin",
-        "artifacts": {
+        "type": "python_script",
+            "artifacts": {
             "inputs": [
                 {
                     "name": "protein",
@@ -60,3 +60,10 @@ def test_config_validation_deduplicates_role_errors() -> None:
 
     assert len(errors) == 1
     assert errors[0].startswith("artifacts.inputs[0].role_preferences:")
+
+
+def test_persisted_builtin_is_not_a_supported_executor():
+    errors = collect_tool_contract_config_validation_errors(
+        tool_slug="legacy", config={"type": "builtin"}
+    )
+    assert any("executor.type must be one of" in error for error in errors)

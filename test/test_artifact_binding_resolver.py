@@ -159,7 +159,7 @@ def test_raw_protein_that_requires_preparation_returns_preparation_decision() ->
     assert decision.input_name == "protein"
     assert decision.standard_type == "protein_structure@1"
     assert decision.selected_role is None
-    assert decision.suggested_tool_slug == "builtin-protein-preparation"
+    assert decision.suggested_tool_slug == "protein-preparation"
 
 
 def test_prepared_protein_selects_prepared_pdb_for_prepared_policy() -> None:
@@ -225,7 +225,7 @@ def test_ligand_policy_converts_2d_only_ligand() -> None:
 
     assert decision.status == "needs_conversion"
     assert decision.selected_role is None
-    assert decision.suggested_tool_slug == "builtin-rdkit-conformer"
+    assert decision.suggested_tool_slug == "rdkit-conformer"
 
 
 def test_type_mismatch_is_invalid() -> None:

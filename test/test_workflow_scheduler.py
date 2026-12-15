@@ -19,6 +19,7 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.common.exceptions import ValidationException  # noqa: E402
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
 from app.database.base import Base  # noqa: E402
 from app.models import artifacts as _artifact_models  # noqa: F401,E402
 from app.models import files as _files_models  # noqa: F401,E402
@@ -239,16 +240,16 @@ async def _create_workflow_file(
 
 
 @pytest.mark.asyncio
-async def test_private_platform_builtin_is_available_to_workflow(
+async def test_private_platform_tool_is_available_to_workflow(
     db_session: AsyncSession,
     owner: User,
 ) -> None:
     tool = await _create_tool(
         db_session,
         owner,
-        slug="builtin-sdf-to-pdb",
+        slug="sdf-to-pdb",
         provider_type=ToolProviderType.PLATFORM.value,
-        executor_type="builtin",
+        executor_type="k8s_job",
     )
 
     loaded = await load_available_workflow_tool(db_session, node={"tool_id": tool.id})
@@ -266,7 +267,7 @@ async def test_private_user_tool_remains_unavailable_to_workflow(
         owner,
         slug="private-user-tool",
         provider_type=ToolProviderType.USER.value,
-        executor_type="builtin",
+        executor_type="k8s_job",
     )
 
     with pytest.raises(ValidationException, match="Workflow tool is unavailable"):
@@ -274,16 +275,16 @@ async def test_private_user_tool_remains_unavailable_to_workflow(
 
 
 @pytest.mark.asyncio
-async def test_deprecated_platform_builtin_is_unavailable_to_workflow(
+async def test_deprecated_platform_tool_is_unavailable_to_workflow(
     db_session: AsyncSession,
     owner: User,
 ) -> None:
     tool = await _create_tool(
         db_session,
         owner,
-        slug="builtin-deprecated",
+        slug="deprecated-tool",
         provider_type=ToolProviderType.PLATFORM.value,
-        executor_type="builtin",
+        executor_type="k8s_job",
         is_public=True,
         deprecated=True,
     )
@@ -293,7 +294,7 @@ async def test_deprecated_platform_builtin_is_unavailable_to_workflow(
 
 
 @pytest.mark.asyncio
-async def test_builtin_workflow_node_receives_standard_artifact_inputs(
+async def test_toolchain_workflow_node_receives_standard_artifact_inputs(
     db_session: AsyncSession,
     owner: User,
 ) -> None:
@@ -312,21 +313,10 @@ async def test_builtin_workflow_node_receives_standard_artifact_inputs(
     tool = await _create_tool(
         db_session,
         owner,
-        slug="builtin-protein-preparation",
+        slug="protein-preparation",
         provider_type=ToolProviderType.PLATFORM.value,
-        executor_type="builtin",
-        config={
-            "type": "builtin",
-            "builtin_slug": "builtin-protein-preparation",
-            "artifacts": {
-                "inputs": [
-                    {"name": "protein", "type": "protein_structure@1", "required": True}
-                ],
-                "outputs": [
-                    {"name": "prepared_protein", "type": "protein_structure@1", "required": True}
-                ],
-            },
-        },
+        executor_type="k8s_job",
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
     )
     run = SimpleNamespace(
         id="run-1",
@@ -350,7 +340,7 @@ async def test_builtin_workflow_node_receives_standard_artifact_inputs(
 
     async def fake_schedule_task(**kwargs):
         task_data = kwargs["task_data"]
-        scheduled.append({"params": task_data.params, "file_ids": task_data.file_ids})
+        scheduled.append(task_data)
         return SimpleNamespace(id="task-1")
 
     node_states = {"protein_preparation": {"status": "pending"}}
@@ -366,17 +356,14 @@ async def test_builtin_workflow_node_receives_standard_artifact_inputs(
     )
 
     assert created is True
-    assert scheduled[0]["file_ids"] == [protein_file.id]
-    assert scheduled[0]["params"]["builtin_inputs"] == {
-        "protein_structure@1": protein_file.id
-    }
-    assert node_states["protein_preparation"]["params"]["builtin_inputs"] == {
-        "protein_structure@1": protein_file.id
-    }
+    assert scheduled[0].file_ids == [protein_file.id]
+    assert scheduled[0].standard_input_uploads == {"protein": protein_file.id}
+    assert "builtin_inputs" not in scheduled[0].params
+    assert "builtin_inputs" not in node_states["protein_preparation"]["params"]
 
 
 @pytest.mark.asyncio
-async def test_builtin_workflow_node_receives_upstream_standard_artifact_input(
+async def test_toolchain_workflow_node_receives_upstream_standard_artifact_input(
     db_session: AsyncSession,
     owner: User,
 ) -> None:
@@ -392,28 +379,23 @@ async def test_builtin_workflow_node_receives_upstream_standard_artifact_input(
     )
     db_session.add(prepared_file)
     await db_session.flush()
+    prepared_version = await _create_protein_artifact_version(
+        db_session, owner, name="prepared", roles={"prepared_pdb": prepared_file},
+        preparation_status="prepared",
+    )
     tool = await _create_tool(
         db_session,
         owner,
-        slug="builtin-vina-docking",
+        slug="vina-docking",
         provider_type=ToolProviderType.PLATFORM.value,
-        executor_type="builtin",
-        config={
-            "type": "builtin",
-            "builtin_slug": "builtin-vina-docking",
-            "artifacts": {
-                "inputs": [
-                    {"name": "protein", "type": "protein_structure@1", "required": True}
-                ],
-                "outputs": [],
-            },
-        },
+        executor_type="k8s_job",
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "vina-docking"),
     )
     run = SimpleNamespace(
         id="run-1",
         name="Docking Run",
         workflow_definition_id="workflow-1",
-        project_id=None,
+        project_id="project-1",
         input_files={},
     )
     node = {
@@ -431,6 +413,7 @@ async def test_builtin_workflow_node_receives_upstream_standard_artifact_input(
         "protein_preparation": {
             "status": "success",
             "standard_artifacts": {
+                "artifact_version_ids_by_ref": {"prepared_protein": prepared_version.id},
                 "file_ids_by_artifact_ref": {
                     "prepared_protein": [prepared_file.id],
                 }
@@ -441,7 +424,7 @@ async def test_builtin_workflow_node_receives_upstream_standard_artifact_input(
 
     async def fake_schedule_task(**kwargs):
         task_data = kwargs["task_data"]
-        scheduled.append({"params": task_data.params, "file_ids": task_data.file_ids})
+        scheduled.append(task_data)
         return SimpleNamespace(id="task-docking")
 
     created = await schedule_workflow_node(
@@ -455,10 +438,10 @@ async def test_builtin_workflow_node_receives_upstream_standard_artifact_input(
     )
 
     assert created is True
-    assert scheduled[0]["file_ids"] == [prepared_file.id]
-    assert scheduled[0]["params"]["builtin_inputs"] == {
-        "protein_structure@1": prepared_file.id
-    }
+    assert scheduled[0].file_ids == [prepared_file.id]
+    assert scheduled[0].input_bindings == {"protein": prepared_version.id}
+    assert node_states["docking"]["input_bindings"] == {"protein": prepared_version.id}
+    assert "builtin_inputs" not in scheduled[0].params
 
 
 @pytest.mark.asyncio
@@ -1032,7 +1015,7 @@ async def test_role_aware_artifact_input_blocks_raw_protein_when_prepared_requir
     )
     assert node_states["prepared_required"]["binding_decisions"]["protein"][
         "suggested_tool_slug"
-    ] == "builtin-protein-preparation"
+    ] == "protein-preparation"
 
 
 @pytest.mark.asyncio
@@ -1163,9 +1146,9 @@ async def test_attribution_conflict_fails_node_and_stops_retrying(
     tool = await _create_tool(
         db_session,
         owner,
-        slug="builtin-attribution-conflict",
+        slug="attribution-conflict",
         provider_type=ToolProviderType.PLATFORM.value,
-        executor_type="builtin",
+        executor_type="k8s_job",
     )
     definition_row = WorkflowDefinition(
         id="definition-attribution",

@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.common.exceptions import ValidationException
 from app.models.tools import Tool, ToolProviderType, ToolStatus
+from app.services.run_preparation import ensure_executor_not_retired
 
 
 async def load_available_workflow_tool(
@@ -32,7 +33,7 @@ async def load_available_workflow_tool(
     tool = result.scalar_one_or_none()
     if not tool:
         raise ValidationException(f"Workflow tool is not configured: {tool_slug or tool_id}")
-    # 已下架但历史工作流仍引用的工具继续可运行，避免升级瞬间断链。
+    # 仅在执行器仍受支持时允许历史工作流引用已下架的平台工具。
     if tool.status not in {ToolStatus.PUBLISHED.value, ToolStatus.DEPRECATED.value} or (
         tool.is_public is not True and tool.provider_type != ToolProviderType.PLATFORM.value
     ):
@@ -43,4 +44,5 @@ async def load_available_workflow_tool(
         or tool.current_version.deprecated is True
     ):
         raise ValidationException(f"Workflow tool has no active version: {tool.slug}")
+    ensure_executor_not_retired(tool.current_version)
     return tool

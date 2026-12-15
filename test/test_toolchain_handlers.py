@@ -1,4 +1,4 @@
-"""AIDD builtin tool unit tests."""
+"""Unit tests for the vendored toolchain handlers."""
 
 from __future__ import annotations
 
@@ -17,7 +17,13 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.tools import builtin_tools  # noqa: E402
+VENDOR = PROJECT_ROOT / "deploy" / "model-images" / "k8s" / "toolchain" / "vendor"
+sys.path.insert(0, str(VENDOR))
+try:
+    import toolchain_handlers as handlers
+finally:
+    sys.path.pop(0)
+
 from app.tools.capabilities import AIDD_TOOL_CAPABILITIES  # noqa: E402
 from app.common.exceptions import ValidationException  # noqa: E402
 from app.execution.result_parser import parse_standard_result  # noqa: E402
@@ -26,12 +32,12 @@ from app.protein_preparation.engine import OpenSourcePreparationUnavailable  # n
 
 
 def test_sdf_to_smiles_csv_uses_molp_compatible_header() -> None:
-    content = builtin_tools._smiles_csv_content(["CCO"]).decode("utf-8")
+    content = handlers._smiles_csv_content(["CCO"]).decode("utf-8")
 
     assert content == "SMILES,id\nCCO,mol_1\n"
 
 
-def test_builtin_sdf_conversion_normalizes_missing_header_line() -> None:
+def test_toolchain_sdf_conversion_normalizes_missing_header_line() -> None:
     sdf_content = b"""RDKit          3D
 
   3  2  0  0  0  0            999 V2000
@@ -44,7 +50,7 @@ M  END
 $$$$
 """
 
-    normalized = builtin_tools._first_sdf_record_bytes(sdf_content)
+    normalized = handlers._first_sdf_record_bytes(sdf_content)
     lines = normalized.splitlines()
     counts_index = next(index for index, line in enumerate(lines) if b"V2000" in line)
 
@@ -59,26 +65,26 @@ def test_convert_sdf_to_smiles_rejects_openbabel_title_only_output(
     sdf_path = tmp_path / "ligand.sdf"
     sdf_path.write_text("mock sdf", encoding="utf-8")
     monkeypatch.setattr(
-        builtin_tools.subprocess,
+        handlers.subprocess,
         "run",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="\tRDKit          3D\n", stderr=""),
     )
 
     with pytest.raises(ValidationException, match="未返回任何 SMILES"):
-        builtin_tools.convert_sdf_to_smiles_with_tool(sdf_path)
+        handlers.convert_sdf_to_smiles_with_tool(sdf_path)
 
 
-def test_sdf_to_smiles_csv_builtin_emits_standard_molecule_table(
+def test_sdf_to_smiles_csv_toolchain_emits_standard_molecule_table(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     sdf_path = tmp_path / "ligand.sdf"
     sdf_path.write_text("mock sdf", encoding="utf-8")
-    monkeypatch.setattr(builtin_tools, "parse_sdf_smiles", lambda _text: ["CCO"])
+    monkeypatch.setattr(handlers, "parse_sdf_smiles", lambda _text: ["CCO"])
 
-    result = builtin_tools._run_sdf_to_smiles_csv_tool(
+    result = handlers._run_sdf_to_smiles_csv_tool(
         {
-            "ligand_structure@1": builtin_tools.BuiltinToolFile(
+            "ligand_structure@1": handlers.ToolchainInputFile(
                 file_id="ligand-file",
                 filename="ligand.sdf",
                 path=sdf_path,
@@ -98,7 +104,7 @@ def test_sdf_to_smiles_csv_builtin_emits_standard_molecule_table(
     assert molecules["metadata"]["molecule_id_field"] == "id"
 
 
-def test_sdf_to_smiles_csv_builtin_converts_all_ligand_files(
+def test_sdf_to_smiles_csv_toolchain_converts_all_ligand_files(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -106,20 +112,20 @@ def test_sdf_to_smiles_csv_builtin_converts_all_ligand_files(
     for index, sdf_path in enumerate(sdf_paths, start=1):
         sdf_path.write_text(f"mock sdf {index}", encoding="utf-8")
     monkeypatch.setattr(
-        builtin_tools,
+        handlers,
         "parse_sdf_smiles",
         lambda content: {"mock sdf 1": ["CCO"], "mock sdf 2": ["CCN"]}[content],
     )
 
-    result = builtin_tools._run_sdf_to_smiles_csv_tool(
+    result = handlers._run_sdf_to_smiles_csv_tool(
         {
-            "ligand_structure@1": builtin_tools.BuiltinToolFile(
+            "ligand_structure@1": handlers.ToolchainInputFile(
                 file_id="ligand-file-1",
                 filename="ligand_1.sdf",
                 path=sdf_paths[0],
                 content_type="chemical/x-mdl-sdfile",
             ),
-            "ligand_structure@1:2": builtin_tools.BuiltinToolFile(
+            "ligand_structure@1:2": handlers.ToolchainInputFile(
                 file_id="ligand-file-2",
                 filename="ligand_2.sdf",
                 path=sdf_paths[1],
@@ -133,21 +139,21 @@ def test_sdf_to_smiles_csv_builtin_converts_all_ligand_files(
     assert result.standard_result["artifacts"]["molecules"]["metadata"]["row_count"] == 2
 
 
-def test_sdf_to_pdb_builtin_emits_standard_ligand_structure(
+def test_sdf_to_pdb_toolchain_emits_standard_ligand_structure(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     sdf_path = tmp_path / "ligand.sdf"
     sdf_path.write_text("mock sdf", encoding="utf-8")
     monkeypatch.setattr(
-        builtin_tools,
+        handlers,
         "convert_sdf_to_pdb_with_tool",
         lambda _path: b"HETATM    1  C   LIG A   1       0.000   0.000   0.000\nEND\n",
     )
 
-    result = builtin_tools._run_sdf_to_pdb_tool(
+    result = handlers._run_sdf_to_pdb_tool(
         {
-            "ligand_structure@1": builtin_tools.BuiltinToolFile(
+            "ligand_structure@1": handlers.ToolchainInputFile(
                 file_id="ligand-file",
                 filename="ligand.sdf",
                 path=sdf_path,
@@ -165,15 +171,15 @@ def test_sdf_to_pdb_builtin_emits_standard_ligand_structure(
     assert ligand["metadata"]["ligand_id"] == "ligand"
 
 
-def test_ligand_preparation_builtin_emits_parseable_standard_artifacts(
+def test_ligand_preparation_toolchain_emits_parseable_standard_artifacts(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "molecules.smi"
     source.write_text("CCO ethanol\nnot-a-smiles broken\n", encoding="utf-8")
 
-    result = builtin_tools._run_ligand_preparation_tool(
+    result = handlers._run_ligand_preparation_tool(
         {
-            "molecule_table@1": builtin_tools.BuiltinToolFile(
+            "molecule_table@1": handlers.ToolchainInputFile(
                 file_id="molecule-file",
                 filename=source.name,
                 path=source,
@@ -228,7 +234,7 @@ def test_ligand_preparation_builtin_emits_parseable_standard_artifacts(
     assert {relation["type"] for relation in parsed.relations} == {"describes", "derived_from"}
 
 
-def test_rdkit_conformer_builtin_repairs_ligand_structure_input(tmp_path: Path) -> None:
+def test_rdkit_conformer_toolchain_repairs_ligand_structure_input(tmp_path: Path) -> None:
     from rdkit import Chem
 
     source = tmp_path / "ligand.sdf"
@@ -236,9 +242,9 @@ def test_rdkit_conformer_builtin_repairs_ligand_structure_input(tmp_path: Path) 
     molecule.SetProp("_Name", "ethanol")
     source.write_text(Chem.MolToMolBlock(molecule) + "$$$$\n", encoding="utf-8")
 
-    result = builtin_tools._run_rdkit_conformer_tool(
+    result = handlers._run_rdkit_conformer_tool(
         {
-            "ligand_structure@1": builtin_tools.BuiltinToolFile(
+            "ligand_structure@1": handlers.ToolchainInputFile(
                 file_id="ligand-file",
                 filename=source.name,
                 path=source,
@@ -274,16 +280,16 @@ def test_headerless_smiles_table_is_tolerated(tmp_path: Path) -> None:
     table = tmp_path / "SMILES.txt"
     table.write_text("CCO\nNC(N)=O\n", encoding="utf-8")
 
-    assert builtin_tools._read_smiles_from_csv(table) == ["CCO", "NC(N)=O"]
+    assert handlers._read_smiles_from_csv(table) == ["CCO", "NC(N)=O"]
     # 行尾带分子名时只取第一列（.smi 的常见写法）。
-    normalized = builtin_tools._normalize_smiles_list("CCO ligand-1\nNC(N)=O\n")
+    normalized = handlers._normalize_smiles_list("CCO ligand-1\nNC(N)=O\n")
     assert normalized.splitlines() == ["smiles", "CCO", "NC(N)=O"]
     # 已有表头的 CSV 必须原样返回，不能被二次加表头。
     csv_text = "molecule_id,SMILES\nx,CCO\n"
-    assert builtin_tools._normalize_smiles_list(csv_text) == csv_text
+    assert handlers._normalize_smiles_list(csv_text) == csv_text
 
 
-def test_rdkit_properties_builtin_emits_property_table_and_standard_result(
+def test_rdkit_properties_toolchain_emits_property_table_and_standard_result(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -310,16 +316,16 @@ def test_rdkit_properties_builtin_emits_property_table_and_standard_result(
                 "lipinski_violations": 0,
             }
 
-    monkeypatch.setattr(builtin_tools, "_rdkit_descriptor_backend", lambda: FakeBackend())
+    monkeypatch.setattr(handlers, "_rdkit_descriptor_backend", lambda: FakeBackend())
     csv_path = tmp_path / "molecules.csv"
     csv_path.write_text(
         "molecule_id,SMILES\nethanol,CCO\nbad,invalid\n",
         encoding="utf-8",
     )
 
-    result = builtin_tools._run_rdkit_properties_tool(
+    result = handlers._run_rdkit_properties_tool(
         {
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="file-smiles",
                 filename="molecules.csv",
                 path=csv_path,
@@ -361,7 +367,7 @@ def test_rdkit_properties_builtin_emits_property_table_and_standard_result(
 
 
 @pytest.mark.asyncio
-async def test_run_builtin_tool_routes_rdkit_properties(monkeypatch, tmp_path: Path) -> None:
+async def test_run_toolchain_tool_routes_rdkit_properties(monkeypatch, tmp_path: Path) -> None:
     csv_path = tmp_path / "molecules.csv"
     csv_path.write_text("SMILES,id\nCCO,mol_1\n", encoding="utf-8")
     called: dict[str, object] = {}
@@ -369,14 +375,14 @@ async def test_run_builtin_tool_routes_rdkit_properties(monkeypatch, tmp_path: P
     def fake_handler(files, params=None):
         called["files"] = files
         called["params"] = params
-        return builtin_tools.BuiltinToolResult()
+        return handlers.ToolchainResult()
 
-    monkeypatch.setattr(builtin_tools, "_run_rdkit_properties_tool", fake_handler)
+    monkeypatch.setattr(handlers, "_run_rdkit_properties_tool", fake_handler)
 
-    await builtin_tools.run_builtin_tool(
-        "builtin-rdkit-properties",
+    await handlers.run_toolchain_tool(
+        "rdkit-properties",
         {
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="file-smiles",
                 filename="molecules.csv",
                 path=csv_path,
@@ -391,7 +397,7 @@ async def test_run_builtin_tool_routes_rdkit_properties(monkeypatch, tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_run_builtin_tool_routes_protein_preparation(monkeypatch, tmp_path: Path) -> None:
+async def test_run_toolchain_tool_routes_protein_preparation(monkeypatch, tmp_path: Path) -> None:
     source = tmp_path / "protein.pdb"
     source.write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000\nEND\n")
     called: dict[str, object] = {}
@@ -399,14 +405,14 @@ async def test_run_builtin_tool_routes_protein_preparation(monkeypatch, tmp_path
     def fake_handler(files, params=None):
         called["files"] = files
         called["params"] = params
-        return builtin_tools.BuiltinToolResult()
+        return handlers.ToolchainResult()
 
-    monkeypatch.setattr(builtin_tools, "_run_protein_preparation_tool", fake_handler)
+    monkeypatch.setattr(handlers, "_run_protein_preparation_tool", fake_handler)
 
-    await builtin_tools.run_builtin_tool(
-        "builtin-protein-preparation",
+    await handlers.run_toolchain_tool(
+        "protein-preparation",
         {
-            "protein_structure@1": builtin_tools.BuiltinToolFile(
+            "protein_structure@1": handlers.ToolchainInputFile(
                 file_id="protein-file",
                 filename="protein.pdb",
                 path=source,
@@ -420,7 +426,7 @@ async def test_run_builtin_tool_routes_protein_preparation(monkeypatch, tmp_path
     assert called["params"] == {"options": {"ph": 7.0}}
 
 
-def test_builtin_protein_preparation_emits_standard_result_v2(
+def test_toolchain_protein_preparation_emits_standard_result_v2(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -454,9 +460,9 @@ def test_builtin_protein_preparation_emits_standard_result_v2(
         ),
     )
 
-    result = builtin_tools._run_protein_preparation_tool(
+    result = handlers._run_protein_preparation_tool(
         {
-            "protein_structure@1": builtin_tools.BuiltinToolFile(
+            "protein_structure@1": handlers.ToolchainInputFile(
                 file_id="file-protein",
                 filename="protein.pdb",
                 path=protein,
@@ -512,16 +518,16 @@ def test_vina_receptor_pdbqt_conversion_uses_rigid_openbabel_option(
     source.write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000\nEND\n")
     commands: list[list[str]] = []
 
-    monkeypatch.setattr(builtin_tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(handlers.shutil, "which", lambda name: f"/usr/bin/{name}")
 
     def fake_run(argv, **kwargs):
         commands.append(list(argv))
         target.write_text("REMARK receptor\n")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(builtin_tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(handlers.subprocess, "run", fake_run)
 
-    builtin_tools._convert_pdb_to_pdbqt(source, target, rigid=True)
+    handlers._convert_pdb_to_pdbqt(source, target, rigid=True)
 
     assert "-xr" in commands[0]
 
@@ -535,16 +541,16 @@ def test_vina_ligand_pdbqt_conversion_keeps_torsion_tree(
     source.write_text("HETATM    1  C1  LIG A   1       0.000   0.000   0.000\nEND\n")
     commands: list[list[str]] = []
 
-    monkeypatch.setattr(builtin_tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(handlers.shutil, "which", lambda name: f"/usr/bin/{name}")
 
     def fake_run(argv, **kwargs):
         commands.append(list(argv))
         target.write_text("ROOT\nENDROOT\n")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(builtin_tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(handlers.subprocess, "run", fake_run)
 
-    builtin_tools._convert_pdb_to_pdbqt(source, target, rigid=False)
+    handlers._convert_pdb_to_pdbqt(source, target, rigid=False)
 
     assert "-xr" not in commands[0]
 
@@ -566,7 +572,7 @@ def test_vina_ligand_models_are_split_for_batch_ranking(tmp_path: Path) -> None:
         + "\n"
     )
 
-    split_paths = builtin_tools._split_ligand_pdb_models(ligand, tmp_path)
+    split_paths = handlers._split_ligand_pdb_models(ligand, tmp_path)
 
     assert [path.name for path in split_paths] == ["ligand_1.pdb", "ligand_2.pdb"]
     assert "MODEL" not in split_paths[0].read_text()
@@ -584,41 +590,41 @@ class TestReadSmilesFromCsv:
     def test_returns_smiles_list(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("SMILES,id\nCCO,mol_1\nCC(=O)Oc1ccccc1C(=O)O,mol_2\n")
-        result = builtin_tools._read_smiles_from_csv(csv_path)
+        result = handlers._read_smiles_from_csv(csv_path)
         assert result == ["CCO", "CC(=O)Oc1ccccc1C(=O)O"]
 
     def test_handles_empty_csv(self, tmp_path: Path):
         csv_path = tmp_path / "empty.csv"
         csv_path.write_text("SMILES,id\n")
-        result = builtin_tools._read_smiles_from_csv(csv_path)
+        result = handlers._read_smiles_from_csv(csv_path)
         assert result == []
 
     def test_handles_lowercase_column(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("smiles,id\nCCO,mol_1\n")
-        result = builtin_tools._read_smiles_from_csv(csv_path)
+        result = handlers._read_smiles_from_csv(csv_path)
         assert result == ["CCO"]
 
 
 class TestDictsToCsvBytes:
     def test_empty_list(self):
-        assert builtin_tools._dicts_to_csv_bytes([]) == b""
+        assert handlers._dicts_to_csv_bytes([]) == b""
 
     def test_converts_records(self):
         records = [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
-        result = builtin_tools._dicts_to_csv_bytes(records).decode("utf-8")
+        result = handlers._dicts_to_csv_bytes(records).decode("utf-8")
         lines = result.strip().split("\n")
         assert lines[0] == "a,b"
         assert len(lines) == 3
 
 
-class TestAdmetPredictionBuiltinTool:
+class TestAdmetPredictionToolchainTool:
     def test_produces_csv_report(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("SMILES,id\nCCO,mol_1\nCC(=O)Oc1ccccc1C(=O)O,mol_2\n")
 
-        result = builtin_tools._run_admet_prediction_tool({
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+        result = handlers._run_admet_prediction_tool({
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="f1", filename="smiles.csv", path=csv_path,
             )
         })
@@ -642,13 +648,13 @@ class TestAdmetPredictionBuiltinTool:
         assert "configure a real ADMET endpoint" in rows[0]["note"]
 
 
-class TestToxicityPredictionBuiltinTool:
+class TestToxicityPredictionToolchainTool:
     def test_produces_csv_report(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("SMILES,id\nCCO,mol_1\n")
 
-        result = builtin_tools._run_toxicity_prediction_tool({
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+        result = handlers._run_toxicity_prediction_tool({
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="f1", filename="smiles.csv", path=csv_path,
             )
         })
@@ -657,13 +663,13 @@ class TestToxicityPredictionBuiltinTool:
         assert result.artifacts[0].semantic_type == "toxicity_report"
 
 
-class TestSyntheticAccessibilityBuiltinTool:
+class TestSyntheticAccessibilityToolchainTool:
     def test_produces_csv_report(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("SMILES,id\nCCO,mol_1\n")
 
-        result = builtin_tools._run_synthetic_accessibility_tool({
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+        result = handlers._run_synthetic_accessibility_tool({
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="f1", filename="smiles.csv", path=csv_path,
             )
         })
@@ -672,11 +678,11 @@ class TestSyntheticAccessibilityBuiltinTool:
         assert result.artifacts[0].semantic_type == "synthetic_accessibility"
 
 
-class TestMolecularDynamicsBuiltinTool:
+class TestMolecularDynamicsToolchainTool:
     def test_requires_protein_and_ligand(self, tmp_path: Path):
         with pytest.raises(ValidationException, match="protein_pdb"):
-            builtin_tools._run_molecular_dynamics_tool({
-                "ligand_pdb": builtin_tools.BuiltinToolFile(
+            handlers._run_molecular_dynamics_tool({
+                "ligand_pdb": handlers.ToolchainInputFile(
                     file_id="f1", filename="ligand.pdb",
                     path=tmp_path / "ligand.pdb",
                 )
@@ -688,11 +694,11 @@ class TestMolecularDynamicsBuiltinTool:
         ligand = tmp_path / "ligand.pdb"
         ligand.write_text("")
 
-        result = builtin_tools._run_molecular_dynamics_tool({
-            "protein_pdb": builtin_tools.BuiltinToolFile(
+        result = handlers._run_molecular_dynamics_tool({
+            "protein_pdb": handlers.ToolchainInputFile(
                 file_id="f1", filename="protein.pdb", path=protein,
             ),
-            "ligand_pdb": builtin_tools.BuiltinToolFile(
+            "ligand_pdb": handlers.ToolchainInputFile(
                 file_id="f2", filename="ligand.pdb", path=ligand,
             ),
         })
@@ -701,18 +707,18 @@ class TestMolecularDynamicsBuiltinTool:
         assert result.outputs[0].semantic_type == "molecular_dynamics_trajectory"
 
 
-class TestInteractionAnalysisBuiltinTool:
+class TestInteractionAnalysisToolchainTool:
     def test_produces_json_report(self, tmp_path: Path):
         protein = tmp_path / "protein.pdb"
         protein.write_text("")
         ligand = tmp_path / "ligand.pdb"
         ligand.write_text("")
 
-        result = builtin_tools._run_interaction_analysis_tool({
-            "protein_pdb": builtin_tools.BuiltinToolFile(
+        result = handlers._run_interaction_analysis_tool({
+            "protein_pdb": handlers.ToolchainInputFile(
                 file_id="f1", filename="protein.pdb", path=protein,
             ),
-            "ligand_pdb": builtin_tools.BuiltinToolFile(
+            "ligand_pdb": handlers.ToolchainInputFile(
                 file_id="f2", filename="ligand.pdb", path=ligand,
             ),
         })
@@ -724,25 +730,18 @@ class TestInteractionAnalysisBuiltinTool:
         assert "interactions" in data
 
 
-class TestRunBuiltinToolDispatch:
-    def test_registry_covers_all_virtual_capabilities(self):
-        """确保所有注册的虚拟工具都有分发处理。"""
-        from app.tools.capabilities import AIDD_TOOL_CAPABILITIES
+class TestRunToolchainToolDispatch:
+    def test_registry_matches_all_toolchain_packages(self):
+        from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_SLUGS
 
-        virtual_slugs = {
-            slug for slug, cap in AIDD_TOOL_CAPABILITIES.items() if cap.virtual
-        }
-        for slug in virtual_slugs:
-            assert slug in builtin_tools._BUILTIN_TOOL_REGISTRY, (
-                f"虚拟工具 {slug} 缺少 builtin handler 注册"
-            )
+        assert set(handlers._BUILTIN_TOOL_REGISTRY) == set(TOOLCHAIN_TOOL_SLUGS)
 
     @pytest.mark.asyncio
-    async def test_placeholder_tools_fail_with_engine_gap(self, tmp_path: Path):
+    async def test_placeholder_tools_are_not_registered(self, tmp_path: Path):
         csv_path = tmp_path / "smiles.csv"
         csv_path.write_text("SMILES,id\nCCO,mol_1\n")
         files = {
-            "smiles_csv": builtin_tools.BuiltinToolFile(
+            "smiles_csv": handlers.ToolchainInputFile(
                 file_id="f1", filename="smiles.csv", path=csv_path,
             )
         }
@@ -754,13 +753,13 @@ class TestRunBuiltinToolDispatch:
             "builtin-molecular-dynamics",
             "builtin-interaction-analysis",
         ):
-            with pytest.raises(ValidationException, match="尚未接入真实执行引擎"):
-                await builtin_tools.run_builtin_tool(slug, files)
+            with pytest.raises(ValidationException, match="未知内置智能体工具"):
+                await handlers.run_toolchain_tool(slug, files)
 
     @pytest.mark.asyncio
     async def test_unknown_tool_raises(self):
         with pytest.raises(ValidationException, match="未知内置智能体工具"):
-            await builtin_tools.run_builtin_tool("builtin-unknown-tool", {})
+            await handlers.run_toolchain_tool("builtin-unknown-tool", {})
 
     def test_offline_database_tools_are_not_registered(self):
         """交付线禁止公网数据库查询，相关内置工具必须整体退场。"""
@@ -771,7 +770,7 @@ class TestRunBuiltinToolDispatch:
             "builtin-query-pubchem",
             "builtin-query-pdbbind",
         ):
-            assert slug not in builtin_tools._BUILTIN_TOOL_REGISTRY
+            assert slug not in handlers._BUILTIN_TOOL_REGISTRY
 
 
 def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -786,11 +785,11 @@ def test_vina_docking_accepts_contract_input_slot_keys(tmp_path: Path, monkeypat
         calls.append((protein_path, ligand_path))
         return {"scores": []}
 
-    monkeypatch.setattr(builtin_tools, "run_vina_docking_with_tool", fake_run)
-    result = builtin_tools._run_vina_docking_tool(
+    monkeypatch.setattr(handlers, "run_vina_docking_with_tool", fake_run)
+    result = handlers._run_vina_docking_tool(
         {
-            "protein_structure@1": builtin_tools.BuiltinToolFile("p1", "protein.pdb", protein),
-            "ligand_structure@1": builtin_tools.BuiltinToolFile("l1", "ligand.sdf", ligand),
+            "protein_structure@1": handlers.ToolchainInputFile("p1", "protein.pdb", protein),
+            "ligand_structure@1": handlers.ToolchainInputFile("l1", "ligand.sdf", ligand),
         }
     )
 
@@ -818,9 +817,9 @@ def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: p
         converted.append(source_path.read_text(encoding="utf-8"))
         return b"ATOM      1  C   LIG A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n"
 
-    monkeypatch.setattr(builtin_tools, "convert_sdf_to_pdb_with_tool", fake_convert)
+    monkeypatch.setattr(handlers, "convert_sdf_to_pdb_with_tool", fake_convert)
 
-    models = builtin_tools._materialize_ligand_pdb_models(ligand, tmp_path)
+    models = handlers._materialize_ligand_pdb_models(ligand, tmp_path)
 
     assert [model.name for model in models] == ["ligand_model_1.pdb", "ligand_model_2.pdb"]
     assert all("ATOM" in model.read_text(encoding="utf-8") for model in models)
@@ -830,7 +829,7 @@ def test_vina_materializes_sdf_ligand_into_models(tmp_path: Path, monkeypatch: p
 def test_split_sdf_records_ignores_delimiter_inside_property() -> None:
     raw = b"mol-a\n> <note>\n$$$$ appears in text\n\n$$$$\nmol-b\n\n$$$$\n"
 
-    records = builtin_tools._split_sdf_records_bytes(raw)
+    records = handlers._split_sdf_records_bytes(raw)
 
     assert len(records) == 2
     assert b"$$$$ appears in text" in records[0]
@@ -839,7 +838,7 @@ def test_split_sdf_records_ignores_delimiter_inside_property() -> None:
 def test_split_sdf_records_keeps_padded_delimiter_in_property() -> None:
     raw = b"mol-a\n> <note>\n    $$$$\n\n$$$$\nmol-b\n\n$$$$\n"
 
-    records = builtin_tools._split_sdf_records_bytes(raw)
+    records = handlers._split_sdf_records_bytes(raw)
 
     assert len(records) == 2
     assert b"    $$$$" in records[0]
@@ -848,7 +847,7 @@ def test_split_sdf_records_keeps_padded_delimiter_in_property() -> None:
 def test_split_sdf_records_accepts_trailing_whitespace_delimiter() -> None:
     raw = b"mol-a\n\n$$$$ \nmol-b\n\n$$$$\t\n"
 
-    records = builtin_tools._split_sdf_records_bytes(raw)
+    records = handlers._split_sdf_records_bytes(raw)
 
     assert len(records) == 2
 
@@ -860,16 +859,16 @@ def test_require_3d_conformer_rejects_flat_ligand() -> None:
     assert molecule is not None
 
     with pytest.raises(ValidationException, match="3D 构象"):
-        builtin_tools._require_3d_conformer(molecule, "flat.sdf")
+        handlers._require_3d_conformer(molecule, "flat.sdf")
 
 
 def test_vina_box_from_params_prefers_explicit_center() -> None:
-    box = builtin_tools._vina_box_from_params(
+    box = handlers._vina_box_from_params(
         {"center_x": "1", "center_y": 2, "center_z": "3", "size_x": 30}
     )
 
     assert box == ({"x": 1.0, "y": 2.0, "z": 3.0}, {"x": 30.0, "y": 22.0, "z": 22.0})
-    assert builtin_tools._vina_box_from_params({"size_x": 30}) == (
+    assert handlers._vina_box_from_params({"size_x": 30}) == (
         None,
         {"x": 30.0, "y": 22.0, "z": 22.0},
     )
@@ -877,7 +876,7 @@ def test_vina_box_from_params_prefers_explicit_center() -> None:
 
 def test_vina_box_from_params_rejects_partial_center() -> None:
     with pytest.raises(ValidationException, match="center_x"):
-        builtin_tools._vina_box_from_params({"center_x": 1})
+        handlers._vina_box_from_params({"center_x": 1})
 
 
 def test_materialize_sdf_rejects_2d_record(tmp_path: Path) -> None:
@@ -890,4 +889,4 @@ def test_materialize_sdf_rejects_2d_record(tmp_path: Path) -> None:
     sdf.write_text(Chem.MolToMolBlock(molecule) + "\n$$$$\n", encoding="utf-8")
 
     with pytest.raises(ValidationException, match="3D 构象"):
-        builtin_tools._materialize_ligand_pdb_models(sdf, tmp_path)
+        handlers._materialize_ligand_pdb_models(sdf, tmp_path)

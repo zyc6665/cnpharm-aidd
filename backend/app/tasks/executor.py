@@ -4,7 +4,6 @@
 """
 
 from app.tasks.executors.base import BaseExecutor
-from app.tasks.executors.builtin import BuiltinExecutor
 from app.tasks.executors.docker import DockerExecutor
 from app.tasks.executors.errors import (
     GPUAllocationFailed,
@@ -18,7 +17,6 @@ from app.tasks.executors.python_script import PythonScriptExecutor
 
 __all__ = [
     "BaseExecutor",
-    "BuiltinExecutor",
     "DockerExecutor",
     "GPUAllocationFailed",
     "KubernetesJobExecutor",

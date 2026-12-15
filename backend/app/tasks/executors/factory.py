@@ -450,7 +450,7 @@ class TaskExecutor:
         except (GPUAllocationFailed, TaskExecutionError):
             raise
         except ValidationException as exc:
-            # 内置工具的输入/环境校验失败是「有原因」的失败（缺 obabel、缺槽位文件…），
+            # 工具的输入或环境校验失败时，保留可操作的错误信息，
             # 不能包成「未知错误」——那会把用户可自行解决的提示变成看不出所以然的报错。
             raise TaskExecutionError(f"任务无法执行：{exc}") from exc
         except Exception as exc:

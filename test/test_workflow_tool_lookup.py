@@ -63,7 +63,7 @@ async def _create_tool(
     version = ToolVersion(
         tool_id=tool.id,
         version="1.0.0",
-        config=config or {"type": "builtin"},
+        config=config or {"type": "k8s_job"},
         is_active=True,
         deprecated=False,
     )
@@ -76,7 +76,7 @@ async def _create_tool(
 
 
 @pytest.mark.asyncio
-async def test_load_available_workflow_tool_allows_private_platform_builtin(
+async def test_load_available_workflow_tool_rejects_retired_platform_builtin(
     db_session: AsyncSession,
 ) -> None:
     tool = await _create_tool(
@@ -86,9 +86,8 @@ async def test_load_available_workflow_tool_allows_private_platform_builtin(
         config={"type": "builtin"},
     )
 
-    loaded = await load_available_workflow_tool(db_session, node={"tool_slug": tool.slug})
-
-    assert loaded.id == tool.id
+    with pytest.raises(ValidationException, match="内置执行器已下线"):
+        await load_available_workflow_tool(db_session, node={"tool_slug": tool.slug})
 
 
 @pytest.mark.asyncio

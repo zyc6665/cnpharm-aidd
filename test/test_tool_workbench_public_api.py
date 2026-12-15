@@ -214,15 +214,16 @@ async def test_public_tool_list_includes_valid_workflow_contract(
         db_session,
         owner_user,
         tool_category,
-        name="Fetch PDB Structure",
-        slug="builtin-fetch-pdb",
+        name="Local Structure Example",
+        slug="local-structure-example",
     )
     await attach_tool_version(
         db_session,
         tool,
         {
-            "type": "builtin",
-            "builtin_slug": "builtin-fetch-pdb",
+            "type": "python_script",
+            "script_content": "print(1)",
+            "output_schema": {"type": "object"},
             "timeout_sec": 120,
             "input_schema": {
                 "type": "object",
@@ -258,7 +259,7 @@ async def test_public_tool_list_includes_valid_workflow_contract(
 
     assert response.status_code == 200
     item = response.json()["data"]["items"][0]
-    assert item["slug"] == "builtin-fetch-pdb"
+    assert item["slug"] == "local-structure-example"
     assert item["contract"]["validation"] == {"status": "valid", "errors": []}
     assert item["contract"]["artifacts"]["outputs"][0] == {
         "name": "protein",

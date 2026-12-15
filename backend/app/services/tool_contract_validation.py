@@ -20,7 +20,6 @@ SUPPORTED_TOOL_EXECUTOR_TYPES = {
     "docker_image",
     "python_script",
     "k8s_job",
-    "builtin",
 }
 
 

@@ -38,6 +38,7 @@ from app.tasks.naming import (
     _dedupe_file_ids,
     _extract_file_ids_from_result,
 )
+from app.services.run_preparation import ensure_executor_not_retired
 from app.services.traceability import load_task_snapshots, serialize_snapshots
 from app.auth.dependencies import get_current_user, get_current_user_optional, get_admin_user
 from app.config import settings, use_direct_task_execution
@@ -786,6 +787,13 @@ async def retry_task(
         TaskStatus.CANCELED.value,
     ]:
         raise ValidationException("任务状态不允许重试")
+
+    version_result = await db.execute(
+        select(ToolVersion).where(ToolVersion.id == task.tool_version_id)
+    )
+    tool_version = version_result.scalar_one()
+    ensure_executor_not_retired(tool_version)
+
     if is_task_cancellation_pending(task):
         is_direct_runner_idle = False
         if use_direct_task_execution():
@@ -800,11 +808,6 @@ async def retry_task(
             )
         else:
             raise ConflictException("上一次执行尚未确认停止，暂时不能重试")
-
-    version_result = await db.execute(
-        select(ToolVersion).where(ToolVersion.id == task.tool_version_id)
-    )
-    tool_version = version_result.scalar_one()
 
     user_result = await db.execute(
         select(User).where(User.id == task.user_id)

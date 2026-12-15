@@ -18,6 +18,7 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS
 from app.database.base import Base  # noqa: E402
 from app.common.exceptions import ValidationException  # noqa: E402
 from app.models import (  # noqa: E402,F401
@@ -553,11 +554,11 @@ async def test_prepare_run_blocks_raw_artifact_when_prepared_role_required(
     assert prepared.blocked_reason == "Protein input requires a prepared PDB role."
     assert prepared.file_ids == []
     assert prepared.binding_decisions["protein"]["status"] == "needs_preparation"
-    assert prepared.binding_decisions["protein"]["suggested_tool_slug"] == "builtin-protein-preparation"
+    assert prepared.binding_decisions["protein"]["suggested_tool_slug"] == "protein-preparation"
 
 
 @pytest.mark.asyncio
-async def test_prepare_run_projects_standard_upload_to_builtin_inputs(
+async def test_prepare_run_keeps_toolchain_standard_upload(
     db_session: AsyncSession,
 ) -> None:
     owner = await _create_owner(db_session)
@@ -570,18 +571,9 @@ async def test_prepare_run_projects_standard_upload_to_builtin_inputs(
     tool, version = await _create_tool(
         db_session,
         owner,
-        slug="builtin-protein-preparation",
+        slug="protein-preparation",
         provider_type=ToolProviderType.PLATFORM.value,
-        config={
-            "type": "builtin",
-            "builtin_slug": "builtin-protein-preparation",
-            "artifacts": {
-                "inputs": [
-                    {"name": "protein", "type": "protein_structure@1", "required": True}
-                ],
-                "outputs": [],
-            },
-        },
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
     )
 
     prepared = await prepare_run(
@@ -604,7 +596,7 @@ async def test_prepare_run_projects_standard_upload_to_builtin_inputs(
     assert prepared.ready is True
     assert prepared.file_ids == [protein_file.id]
     assert prepared.standard_input_uploads == {"protein": protein_file.id}
-    assert prepared.params["builtin_inputs"] == {"protein_structure@1": protein_file.id}
+    assert "builtin_inputs" not in prepared.params
 
 
 @pytest.mark.asyncio
@@ -1430,7 +1422,7 @@ async def test_prepare_workflow_node_run_validates_against_pinned_tool_version(
 
 
 @pytest.mark.asyncio
-async def test_prepare_workflow_node_run_projects_workflow_input_to_builtin(
+async def test_prepare_workflow_node_run_keeps_workflow_upload_for_toolchain(
     db_session: AsyncSession,
 ) -> None:
     owner = await _create_owner(db_session)
@@ -1443,18 +1435,9 @@ async def test_prepare_workflow_node_run_projects_workflow_input_to_builtin(
     tool, _version = await _create_tool(
         db_session,
         owner,
-        slug="builtin-protein-preparation-workflow",
+        slug="protein-preparation",
         provider_type=ToolProviderType.PLATFORM.value,
-        config={
-            "type": "builtin",
-            "builtin_slug": "builtin-protein-preparation",
-            "artifacts": {
-                "inputs": [
-                    {"name": "protein", "type": "protein_structure@1", "required": True}
-                ],
-                "outputs": [],
-            },
-        },
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
     )
     run = SimpleNamespace(
         id="run-1",
@@ -1485,7 +1468,8 @@ async def test_prepare_workflow_node_run_projects_workflow_input_to_builtin(
     assert prepared is not None
     assert prepared.ready is True
     assert prepared.file_ids == [protein_file.id]
-    assert prepared.params["builtin_inputs"] == {"protein_structure@1": protein_file.id}
+    assert "builtin_inputs" not in prepared.params
+    assert prepared.standard_input_uploads == {"protein": protein_file.id}
     assert prepared.input_bindings == {}
 
 

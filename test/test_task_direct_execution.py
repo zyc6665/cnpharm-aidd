@@ -451,8 +451,8 @@ async def test_standard_artifact_task_without_project_uses_default_project(
 
     tool = Tool(
         owner_id=admin_user.id,
-        name="Fetch PDB Structure",
-        slug="builtin-fetch-pdb",
+        name="Local Structure Example",
+        slug="local-structure-example",
         status=ToolStatus.PUBLISHED.value,
         is_public=True,
     )
@@ -462,8 +462,10 @@ async def test_standard_artifact_task_without_project_uses_default_project(
         tool_id=tool.id,
         version="1.0.0",
         config={
-            "type": "builtin",
-            "builtin_slug": "builtin-fetch-pdb",
+            "type": "python_script",
+            "script_content": "print(1)",
+            "output_schema": {"type": "object"},
+            "input_schema": {"type": "object"},
             "artifacts": {
                 "outputs": [
                     {"name": "protein", "type": "protein_structure@1", "required": True}
@@ -509,6 +511,54 @@ async def test_standard_artifact_task_without_project_uses_default_project(
         )
     )
     assert membership_result.scalar_one_or_none() is not None
+
+
+@pytest.mark.asyncio
+async def test_retired_builtin_is_readable_but_cannot_be_submitted_or_retried(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    published_tool: Tool,
+    admin_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    runner = RecordingDirectRunner()
+    monkeypatch.setattr(config_settings, "TASK_EXECUTION_BACKEND", "direct")
+    monkeypatch.setattr(tasks_api, "direct_task_runner", runner)
+    version = await db_session.get(ToolVersion, published_tool.current_version_id)
+    version.config = {"type": "builtin", "builtin_slug": "builtin-vina-docking"}
+    task = Task(
+        user_id=admin_user.id,
+        tool_id=published_tool.id,
+        tool_version_id=version.id,
+        status=TaskStatus.FAILURE.value,
+        priority="normal",
+        progress=0.0,
+        error_message="previous failure",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    db_session.add(TaskInput(task_id=task.id, params={"builtin_inputs": {}}, file_ids=[]))
+    await db_session.commit()
+
+    headers = {"Authorization": "Bearer admin-token"}
+    url = f"/api/v1/tasks/{task.id}"
+    detail = await api_client.get(url, headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["data"]["id"] == task.id
+    create = await api_client.post(
+        "/api/v1/tasks", headers=headers, json={"tool_id": published_tool.id, "params": {}}
+    )
+    retry = await api_client.post(f"{url}/retry", headers=headers)
+    for response in (create, retry):
+        assert response.status_code == 422
+        assert "内置执行器已下线" in response.json()["message"]
+    assert runner.scheduled == []
+    assert (await db_session.scalars(select(Task.id))).all() == [task.id]
+    await db_session.refresh(task)
+    assert task.status == TaskStatus.FAILURE.value
+    assert task.retry_count == 0
+    assert task.retry_of is None
+    assert task.error_message == "previous failure"
 
 
 @pytest.mark.asyncio
