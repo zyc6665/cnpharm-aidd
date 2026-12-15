@@ -36,7 +36,9 @@ runner 下载输入 → 按 slug 分派到 `toolchain_handlers.py` → 上传产
 1. **先发布镜像再放开工具**：必须用包含本轮 runner 修复的源码重新构建并推送镜像，
    再通过 `AIDD_TOOLCHAIN_IMAGE` + `AIDD_TOOLCHAIN_IMAGE_VERIFIED=true` 播种为
    `published`。库里若已有旧 digest 的 published 版本，镜像缺失/未验证时播种会把该
-   toolchain 工具降为 `draft` + 私有（不再保留公开的旧 digest），等新镜像验证后再发布。
+   toolchain 工具降为 `draft` + 私有（不再保留公开的旧 digest），同时打印 `WARNING`
+   日志说明工具 slug 与原因，等新镜像验证后再发布。**必须在所有跑后端/播种的进程与副本
+   中一致注入这两个环境变量**，避免部分进程缺变量造成反复降级/发布打架。
 2. **旧内置工具无条件下架**：旧执行器已从后端删除，`builtin-*` 行即使保留也无法执行；
    播种不再等待替代镜像就绪，避免“公开目录可选、提交必 422”。镜像未就绪期间宁可
    暂时没有该轻工具。播种只下架当前版本仍是旧 builtin 执行器的行；管理员已切到
@@ -57,8 +59,11 @@ runner 下载输入 → 按 slug 分派到 `toolchain_handlers.py` → 上传产
    校验当前版本可用性。
 6. **回滚范围**：迁移 `20261215_01` 的 `downgrade()` 会恢复该迁移下架的
    `builtin-vina-docking`，并同时从 `deprecated_builtin_tool_backup` 恢复播种期
-   下架的其余旧行，随后丢弃该备份表，避免下一次回滚再次套用最早快照；完整回滚不能
-   只还原代码而跳过这一步。
+   下架的其余旧行，随后丢弃该备份表，避免下一次回滚再次套用最早快照。**数据库回滚仅在
+   与代码同步回滚到 #428 之前时持久有效**：若不回滚代码直接重启，播种会按「当前版本
+   仍是 retired builtin」再次将旧行置回 `deprecated`；若需在当前代码版本临时保活旧行，
+   必须显式设置 `AIDD_LEGACY_BUILTIN_RETIRE=false`（默认 `true`）。完整回滚不能只还原
+   代码而跳过数据库回滚，也不能只回滚数据库而遗漏代码回退。
 
 ## 目录
 

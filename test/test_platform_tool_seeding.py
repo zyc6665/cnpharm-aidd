@@ -804,3 +804,84 @@ def test_each_toolchain_manifest_validates_as_standard_package() -> None:
         parsed = ToolPackageManifest.model_validate(manifest)
         result = validate_tool_package(parsed)
         assert result.is_valid, f"{model['slug']}: {result.errors}"
+
+
+@pytest.mark.asyncio
+async def test_draft_spec_demotes_stale_published_toolchain_logs_warning(
+    seed_db, monkeypatch, caplog
+) -> None:
+    """#435：已发布 toolchain 工具因镜像未配置/未验证被降级时，必须打印含 slug 与原因的 WARNING 日志。"""
+    import logging
+
+    db, _ = seed_db
+    await _add_admin(db)
+    image = "10.0.0.1:5000/aidd/toolchain@sha256:" + "c" * 64
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", image)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    await db.commit()
+
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "false")
+    with caplog.at_level(logging.WARNING, logger="app.services.platform_tool_seeding"):
+        await seed_platform_tools(db)
+        await db.commit()
+
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "vina-docking")
+        )
+    ).one()
+    assert tuple(row) == ("draft", False)
+    warning_messages = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert any(
+        "vina-docking" in msg and "AIDD_TOOLCHAIN_IMAGE_VERIFIED" in msg
+        for msg in warning_messages
+    ), f"未找到包含 slug 与原因的降级告警日志: {warning_messages}"
+
+
+@pytest.mark.asyncio
+async def test_legacy_builtin_retire_switch_false_preserves_restored_builtin_after_restart(
+    seed_db, monkeypatch, caplog
+) -> None:
+    """#435：设置 AIDD_LEGACY_BUILTIN_RETIRE=false 后，回滚恢复的 builtin 旧行重启播种不再被下架。"""
+    import logging
+
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    tool = Tool(
+        slug="builtin-sdf-to-pdb",
+        name="旧内置 SDF 转 PDB",
+        status="published",
+        is_public=True,
+        owner_id=admin.id,
+    )
+    db.add(tool)
+    await db.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={"type": "builtin", "builtin_slug": "builtin-sdf-to-pdb"},
+        is_active=True,
+    )
+    db.add(version)
+    await db.flush()
+    tool.current_version_id = version.id
+    await db.commit()
+
+    monkeypatch.setenv("AIDD_LEGACY_BUILTIN_RETIRE", "false")
+    with caplog.at_level(logging.WARNING, logger="app.services.platform_tool_seeding"):
+        result = await seed_platform_tools(db)
+        await db.commit()
+
+    assert result["retired"] == []
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb")
+        )
+    ).one()
+    assert tuple(row) == ("published", True)
+    assert any(
+        "AIDD_LEGACY_BUILTIN_RETIRE=false" in rec.getMessage()
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING
+    )
