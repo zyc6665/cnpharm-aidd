@@ -641,7 +641,8 @@ async def submit_structure_preparation(
 async def structure_task_input(
     db: AsyncSession, *, tool: Tool, file_id: str
 ) -> dict[str, Any]:
-    """优先绑定已有标准产物版本，普通文件通过标准上传流程物化。"""
+    """tool_package v2 工具优先绑定已存在的标准产物版本（ArtifactVersion）；
+    找不到对应产物版本时，再走标准上传物化流程（standard_input_uploads）。"""
     config = getattr(getattr(tool, "current_version", None), "config", None) or {}
     if tool_accepts_standard_input_bindings(config):
         version_id = (

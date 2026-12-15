@@ -127,8 +127,11 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
 DEFAULT_TOOL_TIMEOUT_MINUTES = 60
 
 # 旧 builtin slug -> 新标准 slug。迁移/播种只在新工具已发布时才下架旧工具，
-# 避免“新工具还没镜像、旧工具已不可用”的空窗。`builtin-vina-docking` 暂不列入：
-# 前端对接页仍以该 slug 判定内置 Vina，等 PR5 切换后再下架。
+# 避免“新工具还没镜像、旧工具已不可用”的空窗。
+# `builtin-vina-docking` 也纳入此列：本 PR（toolchain 拆分 4/5）已删除 builtin 执行器，
+# 若继续保留该行会变成“UI 可选、提交必 422”。改为在 `vina-docking` 发布后即下架旧行，
+# 前端“内置 Vina”入口自动落到未注册态（disabled + 提示），待 PR5 前端切到
+# `vina-docking` 后恢复；不再出现“可点但必失败”的窗口。
 TOOLCHAIN_SLUGS = {model["slug"] for model in TOOLCHAIN_TOOL_MODELS}
 
 RETIRED_BUILTIN_REPLACEMENTS: dict[str, str] = {
@@ -138,6 +141,7 @@ RETIRED_BUILTIN_REPLACEMENTS: dict[str, str] = {
     "builtin-rdkit-properties": "rdkit-properties",
     "builtin-sdf-to-pdb": "sdf-to-pdb",
     "builtin-sdf-to-smiles-csv": "sdf-to-smiles-csv",
+    "builtin-vina-docking": "vina-docking",
 }
 
 
