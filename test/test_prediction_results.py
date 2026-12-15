@@ -877,13 +877,13 @@ async def test_screen_hides_foreign_private_compounds(
         owner_response.json()["data"]["items"][0]["candidate_id"] == secret.id
     )
 
-    # 平台管理员不受 PRIVATE 遮挡
+    # 非项目成员的平台管理员同样不可访问他人项目预测筛选结果
     admin_response = await api_client.post(
         f"/api/v1/projects/{project.id}/prediction-results:screen",
         headers=_headers(ADMIN),
         json={"bbb_min": 0.5},
     )
-    assert admin_response.json()["data"]["total"] == 1
+    assert admin_response.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -1146,8 +1146,12 @@ async def test_list_hides_foreign_private_compound_metrics(
     assert owner_data["total"] == 3
     assert secret.id in {item["candidate_id"] for item in owner_data["items"]}
 
-    admin_data = await _list(ADMIN)
-    assert admin_data["total"] == 3
+    admin_response = await api_client.get(
+        f"/api/v1/projects/{project.id}/prediction-results",
+        headers=_headers(ADMIN),
+        params={"page_size": 50},
+    )
+    assert admin_response.status_code == 404
 
 
 # ---------------------------------------------------------------------------
