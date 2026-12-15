@@ -257,12 +257,11 @@ async def _build_task_statement(
 
     is_admin = query.current_user.role == "admin"
     if query.project_id:
-        if not is_admin:
-            await load_project_membership(
-                db,
-                project_id=query.project_id,
-                user_id=query.current_user.id,
-            )
+        await load_project_membership(
+            db,
+            project_id=query.project_id,
+            user_id=query.current_user.id,
+        )
         statement = statement.where(Task.project_id_expression() == query.project_id)
     elif not is_admin:
         statement = statement.where(Task.user_id == query.current_user.id)

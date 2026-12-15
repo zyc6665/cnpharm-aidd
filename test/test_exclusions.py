@@ -514,8 +514,7 @@ async def test_compound_reference_requires_project_visibility(
         json={"items": [{"compound_id": foreign.id}]},
         headers=_headers(ADMIN),
     )
-    assert admin_item.status_code == 200
-    assert admin_item.json()["data"]["items"][0]["structure_text"] == "C"
+    assert admin_item.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -1248,18 +1247,18 @@ async def test_exclusion_list_project_rbac_isolation(
         )
     ).status_code == 404
 
-    # admin 例外：可读可写（不要求项目成员身份）。
+    # 非项目成员的平台管理员同样按 404 隔离。
     assert (
         await api_client.get(
             f"/api/v1/exclusion-lists/{list_id}", headers=_headers(ADMIN)
         )
-    ).status_code == 200
+    ).status_code == 404
     admin_update = await api_client.patch(
         f"/api/v1/exclusion-lists/{list_id}",
         json={"version": 1, "status": "INACTIVE"},
         headers=_headers(ADMIN),
     )
-    assert admin_update.status_code == 200
+    assert admin_update.status_code == 404
 
 
 # ---------------------------------------------------------------------------

@@ -619,7 +619,7 @@ async def test_project_file_download_url_requires_project_membership(
 
     assert owner_project_response.status_code == 403
     assert member_project_response.status_code == 200
-    assert admin_project_response.status_code == 200
+    assert admin_project_response.status_code == 403
     assert owner_own_response.status_code == 200
 
 
@@ -736,7 +736,7 @@ async def test_project_file_delete_requires_project_membership(
 
     assert owner_delete_response.status_code == 403
     assert member_delete_response.status_code == 200
-    assert admin_delete_response.status_code == 200
+    assert admin_delete_response.status_code == 403
     assert own_delete_response.status_code == 200
     assert owner_batch_response.status_code == 200
     assert owner_batch_response.json()["data"]["deleted_count"] == 0

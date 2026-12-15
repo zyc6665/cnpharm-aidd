@@ -54,12 +54,11 @@ async def require_project_action(
     project_id: str,
     user: User,
     action: str,
-) -> tuple[Project, ProjectMember | None]:
+) -> tuple[Project, ProjectMember]:
     """Require a minimum project ``action`` for ``user``.
 
-    Platform admins bypass membership: they get the project with a possibly
-    ``None`` membership instead of a 404. Every other user must be a member and
-    hold a role that satisfies ``action``.
+    All users (including platform admins) must hold a ``ProjectMember`` row
+    whose role satisfies ``action``.
     """
     if action not in PROJECT_ACTIONS:
         raise ValueError(f"unknown project action: {action}")
@@ -69,9 +68,7 @@ async def require_project_action(
         project_id=project_id,
         user_id=user.id,
     )
-    if getattr(user, "role", None) == "admin":
-        return project, membership
-    if not role_allows(membership.role if membership else None, action):
+    if not role_allows(membership.role, action):
         raise HTTPException(status_code=403, detail="没有执行此项目操作的权限")
     return project, membership
 

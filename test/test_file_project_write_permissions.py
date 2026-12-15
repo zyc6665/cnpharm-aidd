@@ -181,17 +181,20 @@ async def test_viewer_cannot_upload_to_project(
 
 
 @pytest.mark.asyncio
-async def test_editor_owner_admin_can_still_upload_to_project(
+async def test_editor_owner_can_upload_and_non_member_admin_is_rejected(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     project: Project,
 ) -> None:
-    for user in ("editor", "owner", "admin"):
+    for user in ("editor", "owner"):
         response = await _upload(api_client, user, project.id)
         assert response.status_code == 200, (user, response.text)
 
+    admin_response = await _upload(api_client, "admin", project.id)
+    assert admin_response.status_code == 403, admin_response.text
+
     records = (await db_session.scalars(select(FileModel))).all()
-    assert records, "写角色上传必须落库"
+    assert records, "仅写角色成员上传可落库"
     assert all(record.project_id == project.id for record in records)
 
 
@@ -219,7 +222,7 @@ async def test_viewer_cannot_delete_project_file(
 
 
 @pytest.mark.asyncio
-async def test_editor_owner_admin_can_still_delete_project_files(
+async def test_editor_owner_can_delete_and_non_member_admin_is_rejected(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     project: Project,
@@ -239,7 +242,6 @@ async def test_editor_owner_admin_can_still_delete_project_files(
     for user, record in (
         ("editor", editor_file),
         ("owner", owner_file),
-        ("admin", admin_file),
     ):
         response = await api_client.delete(
             f"/api/v1/files/{record.id}",
@@ -247,9 +249,15 @@ async def test_editor_owner_admin_can_still_delete_project_files(
         )
         assert response.status_code == 200, (user, response.text)
 
+    admin_response = await api_client.delete(
+        f"/api/v1/files/{admin_file.id}",
+        headers={"Authorization": "Bearer admin"},
+    )
+    assert admin_response.status_code == 403, admin_response.text
+
     assert not editor_blob.exists()
     assert not owner_blob.exists()
-    assert not admin_blob.exists()
+    assert admin_blob.exists()
 
 
 @pytest.mark.asyncio

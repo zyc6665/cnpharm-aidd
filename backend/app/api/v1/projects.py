@@ -186,26 +186,16 @@ async def list_projects(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role == "admin":
-        # Admins bypass membership everywhere else (get/update/members/...),
-        # so the list must show every project too — otherwise a non-member
-        # project 200s on detail but is invisible in the list.
-        project_query = select(Project).order_by(Project.updated_at.desc())
-        if not include_archived:
-            project_query = project_query.where(Project.status != "archived")
-        projects = (await db.execute(project_query)).scalars().all()
-        items = [_serialize(project, None) for project in projects]
-    else:
-        query = (
-            select(Project, ProjectMember)
-            .join(ProjectMember, ProjectMember.project_id == Project.id)
-            .where(ProjectMember.user_id == current_user.id)
-            .order_by(Project.updated_at.desc())
-        )
-        if not include_archived:
-            query = query.where(Project.status != "archived")
-        result = await db.execute(query)
-        items = [_serialize(project, member) for project, member in result.all()]
+    query = (
+        select(Project, ProjectMember)
+        .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .where(ProjectMember.user_id == current_user.id)
+        .order_by(Project.updated_at.desc())
+    )
+    if not include_archived:
+        query = query.where(Project.status != "archived")
+    result = await db.execute(query)
+    items = [_serialize(project, member) for project, member in result.all()]
     return success_response(data={"items": items})
 
 

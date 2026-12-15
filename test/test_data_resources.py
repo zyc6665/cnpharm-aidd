@@ -407,8 +407,7 @@ async def test_visibility_isolation_and_project_resources(
     admin_resources = await api_client.get(
         f"/api/v1/projects/{project.id}/resources", headers=_headers(ADMIN)
     )
-    assert admin_resources.status_code == 200
-    assert admin_resources.json()["data"]["total"] == 1
+    assert admin_resources.status_code == 404
 
 
 @pytest.mark.asyncio

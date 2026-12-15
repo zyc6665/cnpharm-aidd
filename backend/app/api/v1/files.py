@@ -122,17 +122,13 @@ async def upload_file(
     """上传文件"""
     normalized_project_id = project_id.strip() if project_id and project_id.strip() else None
     if normalized_project_id is not None:
-        # 项目写权限走统一 RBAC（editor/owner，admin 旁路）。非成员与项目不存在
-        # 对外统一为 403，避免泄露项目是否存在；admin 仍按 404 区分。
+        # 项目写权限走统一 RBAC（editor/owner，所有用户含管理员均需项目成员身份）。
+        # 非成员与项目不存在对外统一为 403，避免泄露项目是否存在。
         try:
             await require_project_write(
                 db, project_id=normalized_project_id, user=current_user
             )
         except HTTPException as exc:
-            if current_user.role == "admin":
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在"
-                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="无权向该项目上传文件",
@@ -398,17 +394,14 @@ async def _user_can_access_file_record(
     """项目感知的文件读取/下载鉴权（单一权威入口）。
 
     - 公开文件：任何人可读（含匿名）。
-    - admin：始终可读。
-    - 项目文件（project_id 非空）：仅项目成员（任意角色）可读；owner 但已被移出
-      项目的用户不再可读（broken access control 修复点）。
-    - 非项目文件：保持 owner / admin 语义。
+    - 项目文件（project_id 非空）：仅项目成员（任意角色）可读（含管理员）；
+      owner 但已被移出项目的用户不再可读。
+    - 非项目文件：仅文件 owner 可读。
     """
     if file.is_public:
         return True
     if user is None:
         return False
-    if user.role == "admin":
-        return True
     if file.project_id:
         return await _project_member_exists(db, file.project_id, user.id)
     return file.owner_id == user.id
@@ -420,15 +413,12 @@ async def _user_can_manage_file_record(
     """项目感知的文件管理（删除）鉴权。
 
     - 匿名不可管理（即使是公开文件）。
-    - admin：始终可管理。
-    - 项目文件：仅项目写角色（editor/owner）可管理；viewer 只读，owner 但已非
-      成员的不能删除。
-    - 非项目文件：保持 owner / admin 语义。
+    - 项目文件：仅项目写角色（editor/owner）可管理（含管理员）；viewer 只读，
+      owner 但已非成员的不能删除。
+    - 非项目文件：仅文件 owner 可管理。
     """
     if user is None:
         return False
-    if user.role == "admin":
-        return True
     if file.project_id:
         try:
             await require_project_write(

@@ -217,9 +217,11 @@ async def test_non_admin_cannot_distinguish_missing_project(
 
 
 @pytest.mark.asyncio
-async def test_admin_upload_to_missing_project_returns_404(api_client, db_session, storage_root):
+async def test_non_member_admin_upload_to_missing_project_returns_403(
+    api_client, db_session, storage_root
+):
     response = await _upload(api_client, "admin", str(uuid4()))
 
-    assert response.status_code == 404
+    assert response.status_code == 403
     assert not storage_root.exists()
     await _assert_stored_files(db_session, storage_root, {})
