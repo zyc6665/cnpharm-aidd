@@ -72,7 +72,19 @@ def downgrade() -> None:
     bind = op.get_bind()
     if not _has_tools(bind):
         return
-    if BACKUP_TABLE not in set(sa.inspect(bind).get_table_names()):
+    tables = set(sa.inspect(bind).get_table_names())
+    # 启动播种下架的其余 builtin 行记录在独立备份表；完整回滚必须一并恢复，
+    # 否则只回滚本迁移会出现「Vina 恢复、其他旧工具仍是 deprecated」的半回滚。
+    if "deprecated_builtin_tool_backup" in tables:
+        bind.execute(
+            sa.text(
+                "UPDATE tools SET "
+                "status = (SELECT b.status FROM deprecated_builtin_tool_backup AS b WHERE b.id = tools.id), "
+                "is_public = (SELECT b.is_public FROM deprecated_builtin_tool_backup AS b WHERE b.id = tools.id) "
+                "WHERE EXISTS (SELECT 1 FROM deprecated_builtin_tool_backup AS b WHERE b.id = tools.id)"
+            )
+        )
+    if BACKUP_TABLE not in tables:
         # 没有备份说明本次 upgrade 没有备份过任何行，不擅自改状态。
         return
     bind.execute(

@@ -49,7 +49,7 @@ async def test_schedule_map_node_converges_empty_item_list(
     async def fake_resolve_items(db, *, over, run, node_states):
         return []
 
-    async def fail_load_tool(db, *, node):  # pragma: no cover - must never run
+    async def fail_load_tool(db, *, node, pinned_version_id=None):  # pragma: no cover - must never run
         raise AssertionError("tool must not be loaded for an empty map")
 
     monkeypatch.setattr(map_scheduler_module, "resolve_map_items", fake_resolve_items)
@@ -86,7 +86,7 @@ async def test_schedule_map_node_validates_every_item_before_scheduling(
     async def fake_resolve_items(db, *, over, run, node_states):
         return items
 
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id="tool-1", slug="map-tool")
 
     def fake_resolve(state, node, tool):
@@ -151,7 +151,7 @@ async def test_schedule_map_node_adopts_pending_tasks_against_parallelism(
 ) -> None:
     items = [{"ligand": "a"}, {"ligand": "b"}, {"ligand": "c"}]
 
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id="tool-1", slug="map-tool")
 
     def fake_resolve(state, node, tool):
@@ -255,7 +255,7 @@ async def test_schedule_map_node_keeps_partial_batch_on_quota_rejection(
 ) -> None:
     items = [{"ligand": "a"}, {"ligand": "b"}]
 
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id="tool-1", slug="map-tool")
 
     def fake_resolve(state, node, tool):
@@ -356,7 +356,7 @@ async def test_schedule_map_node_keeps_partial_batch_on_quota_rejection(
 async def test_schedule_map_node_reraises_quota_rejection_without_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_load_tool(db, *, node):
+    async def fake_load_tool(db, *, node, pinned_version_id=None):
         return SimpleNamespace(id="tool-1", slug="map-tool")
 
     def fake_resolve(state, node, tool):

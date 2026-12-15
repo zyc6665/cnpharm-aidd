@@ -72,23 +72,50 @@ def _split_uri(uri: str, default_bucket: str) -> tuple[str, str]:
     return default_bucket, key
 
 
-def _input_priority(item: dict[str, Any]) -> int:
-    """同槽位元数据附件（如 metadata_json）的优先级低于主文件。
-
-    一个标准产物可能同时带 ``table_file``（CSV）与 ``metadata_json``（JSON），
-    它们共享同一个槽位名与 Artifact 类型；若后读的元数据也写入同一别名，就会
-    把主文件顶掉。数字越小优先级越高。
-    """
-    role = str(item.get("role") or "").strip().lower()
-    if role == "metadata_json" or "metadata" in role:
-        return 2
-    return 0
+_DEFAULT_ROLE_PREFERENCES = {
+    "molecule_table@1": ["table_file", "metadata_json"],
+    "protein_structure@1": ["structure_file", "raw_structure_file"],
+    "ligand_structure@1": ["structure_3d_sdf", "structure_file", "structure_2d_sdf"],
+    "run_report@1": ["report_json"],
+}
 
 
-def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
+def _input_declarations(slug: str) -> list[dict[str, Any]]:
+    """当前工具声明的输入槽（含 role_preferences / required_roles）。"""
+    for model in TOOLCHAIN_TOOL_MODELS:
+        if model["slug"] == slug:
+            return model["config"]["tool_package_manifest"]["artifacts"]["inputs"]
+    return []
+
+
+def _role_order(declaration: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """返回 ``(role 优先顺序, 必需角色)``；必需角色排在最前。"""
+    required = [str(role).strip().lower() for role in declaration.get("required_roles") or []]
+    preferred = [
+        str(role).strip().lower()
+        for role in declaration.get("role_preferences")
+        or _DEFAULT_ROLE_PREFERENCES.get(str(declaration.get("type") or ""), [])
+    ]
+    ordered = required + [role for role in preferred if role not in required]
+    return ordered, required
+
+
+def _role_rank(role: Any, ordered: list[str]) -> int:
+    """数字越小越优先；未声明角色与元数据附件排在主文件之后。"""
+    normalized = str(role or "").strip().lower()
+    if normalized in ordered:
+        return ordered.index(normalized)
+    if normalized.startswith("metadata"):
+        return len(ordered) + 2
+    return len(ordered) + 1
+
+
+def _download_inputs(
+    workdir: Path, slug: str | None = None
+) -> tuple[dict[str, ToolchainInputFile], list[dict[str, Any]]]:
     client, bucket = _storage()
     items = json.loads(os.environ.get("AIDD_INPUTS_JSON", "[]"))
-    chosen: dict[str, tuple[int, ToolchainInputFile]] = {}
+    records: list[tuple[dict[str, Any], ToolchainInputFile]] = []
     for item in items:
         bucket_name, key = _split_uri(item["uri"], bucket)
         filename = Path(key).name or f"{item['name']}.dat"
@@ -102,20 +129,56 @@ def _download_inputs(workdir: Path) -> tuple[dict[str, ToolchainInputFile], list
             path=target,
             content_type=item.get("content_type"),
         )
-        # handler 兼容槽位名、Artifact 类型与常见别名；元数据附件不覆盖主文件。
-        priority = _input_priority(item)
+        records.append((item, record))
+
+    files: dict[str, ToolchainInputFile] = {}
+    used: set[int] = set()
+    for declaration in _input_declarations(slug or ""):
+        slot = str(declaration.get("name") or "")
+        if not slot:
+            continue
+        group = [(item, record) for item, record in records if item.get("name") == slot]
+        if not group:
+            continue
+        ordered, required = _role_order(declaration)
+        group.sort(key=lambda pair: _role_rank(pair[0].get("role"), ordered))
+        item, record = group[0]
+        actual_role = str(item.get("role") or "").strip().lower()
+        has_role_metadata = any(str(pair[0].get("role") or "").strip() for pair in group)
+        if required and has_role_metadata and actual_role not in required:
+            raise RuntimeError(
+                f"工具 {slug} 的输入槽 {slot} 缺少必需角色 {required}，"
+                f"实际角色为 {actual_role or '未提供'}"
+            )
+        declared_type = str(declaration.get("type") or "")
+        aliases = {slot, declared_type, _ALIASES.get(declared_type, "")}
+        for alias in aliases:
+            if alias:
+                files[alias] = record
+        used.add(id(item))
+
+    # 未声明槽位（或工具定义未知）保留通用别名回退；同一槽位元数据附件不覆盖主文件。
+    fallback: dict[str, tuple[int, ToolchainInputFile]] = {}
+    for item, record in records:
+        if id(item) in used:
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        priority = 2 if role.startswith("metadata") else 0
         aliases = {
             item["name"],
             item.get("artifact_type") or "",
             _ALIASES.get(item.get("artifact_type") or "", ""),
         }
         for alias in aliases:
-            if not alias:
+            if not alias or alias in files:
                 continue
-            current = chosen.get(alias)
+            current = fallback.get(alias)
             if current is None or priority < current[0]:
-                chosen[alias] = (priority, record)
-    return {alias: record for alias, (_, record) in chosen.items()}, items
+                fallback[alias] = (priority, record)
+    for alias, (_, record) in fallback.items():
+        files.setdefault(alias, record)
+    return files, items
+
 
 
 def _output_declarations(slug: str) -> list[dict[str, Any]]:
@@ -196,14 +259,22 @@ def resolve_run_context() -> tuple[str, str, dict[str, Any]]:
         # 请求信封里的 parameters 就是本次任务的权威参数（即使为空字典）。
         params = request_params
     else:
-        params = json.loads(os.environ.get("AIDD_PARAMETERS_JSON", "{}"))
+        try:
+            legacy_params = json.loads(os.environ.get("AIDD_PARAMETERS_JSON", "{}"))
+        except ValueError:
+            legacy_params = {}
+        params = legacy_params if isinstance(legacy_params, dict) else {}
         if not params:
             manifest_path = Path(
                 os.environ.get("AIDD_INPUT_MANIFEST", "/workspace/input/manifest.json")
             )
             if manifest_path.is_file():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                params = manifest.get("parameters") or {}
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except ValueError:
+                    manifest = {}
+                if isinstance(manifest, dict) and isinstance(manifest.get("parameters"), dict):
+                    params = manifest["parameters"]
     return slug, task_id, params
 
 
@@ -216,7 +287,7 @@ def main() -> int:
         previous_cwd = Path.cwd()
         os.chdir(workdir)
         try:
-            files, _ = _download_inputs(workdir)
+            files, _ = _download_inputs(workdir, slug)
             result = asyncio.run(run_toolchain_tool(slug, files, params))
             for artifact in result.artifacts:
                 Path(artifact.filename).write_bytes(artifact.content)

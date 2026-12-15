@@ -17,6 +17,23 @@ from app.common.exceptions import ValidationException
 from app.models.tools import ToolVersion
 
 
+def snapshot_tool_version_id(
+    state: dict[str, Any] | None,
+    node: dict[str, Any] | None,
+) -> Any | None:
+    """只取 run/节点快照里的版本 id，不依赖工具对象。
+
+    历史 run 的调度需要在加载工具前就知道它固定了哪个版本，才能跳过对实时
+    ``current_version`` 的可用性检查。
+    """
+    state = state or {}
+    node = node or {}
+    snapshot = state.get("tool_version") or node.get("tool_version") or {}
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    return snapshot.get("id") or state.get("tool_version_id") or node.get("tool_version_id")
+
+
 def resolve_tool_version(
     state: dict[str, Any] | None,
     node: dict[str, Any] | None,
@@ -30,11 +47,9 @@ def resolve_tool_version(
     state = state or {}
     node = node or {}
     snapshot = state.get("tool_version") or node.get("tool_version") or {}
-    version_id = (
-        snapshot.get("id")
-        or state.get("tool_version_id")
-        or node.get("tool_version_id")
-    )
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    version_id = snapshot_tool_version_id(state, node)
     if version_id:
         return version_id, snapshot.get("version")
     current_version = getattr(tool, "current_version", None)

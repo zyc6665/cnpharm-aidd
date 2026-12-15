@@ -1000,7 +1000,6 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
     created: list[str] = []
     existing: list[str] = []
     skipped: list[str] = []
-    managed_ready: set[str] = set()
     now = utcnow()
 
     for spec in build_platform_tool_specs():
@@ -1013,8 +1012,6 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         if row is None:
             _insert_tool(bind, spec, resolved_owner, now)
             created.append(spec.slug)
-            if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
-                managed_ready.add(spec.slug)
             continue
         existing_config = _load_existing_config(bind, row[1])
         if spec.slug in TOOLCHAIN_SLUGS and not existing_config.get("seed_managed"):
@@ -1029,15 +1026,10 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             existing_version_number = number_row[0] if number_row else None
         if spec.status == "draft" and row[2] == "published":
             # 镜像配置被移除时保留上一次可用版本，避免新工具与旧工具同时不可用。
-            # 库里已发布的替代工具仍算就绪，旧 builtin 该下架时不能被跳过。
-            if spec.slug in TOOLCHAIN_SLUGS:
-                managed_ready.add(spec.slug)
+            # 旧 builtin 的下架不再依赖本轮是否写入替代工具，见下方 retire loop。
             existing.append(spec.slug)
             continue
         if _is_up_to_date(bind, spec, row):
-            # 播种无需写库，但替代工具已发布时旧 builtin 仍应被下架。
-            if spec.slug in TOOLCHAIN_SLUGS and row[2] == "published":
-                managed_ready.add(spec.slug)
             existing.append(spec.slug)
             continue
         # 已存在但版本/契约落后：原地更新，不重复建行。
@@ -1054,8 +1046,6 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             owner_id=resolved_owner,
             now=now,
         )
-        if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
-            managed_ready.add(spec.slug)
         existing.append(spec.slug)
 
     retired: list[str] = []
@@ -1065,17 +1055,10 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
         )
     )
-    for old_slug, new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
-        if new_slug not in managed_ready:
-            continue
-        replacement_ready = bind.execute(
-            sa.text(
-                "SELECT 1 FROM tools WHERE slug = :slug AND status = 'published' AND is_public = true"
-            ),
-            {"slug": new_slug},
-        ).first()
-        if replacement_ready is None:
-            continue
+    for old_slug, _new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+        # 旧内置执行器已从代码中删除，旧行即使保留也无法执行；只要还被公开
+        # 就会形成「目录可选、提交必 422」的窗口，因此下架必须无条件，不能
+        # 依赖替代镜像本轮是否已发布（镜像未就绪时宁可暂时没有该工具）。
         if "deprecated_builtin_tool_backup" in set(sa.inspect(bind).get_table_names()):
             bind.execute(
                 sa.text(

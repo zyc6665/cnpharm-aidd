@@ -48,7 +48,8 @@ async def test_schedule_workflow_node_uses_pinned_tool_version(monkeypatch):
         current_version=SimpleNamespace(version="2.0.0"),
     )
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
+        captured["pinned_version_id"] = pinned_version_id
         return tool
 
     pinned = SimpleNamespace(id="version-1", version="1.0.0", config={})
@@ -111,6 +112,7 @@ async def test_schedule_workflow_node_uses_pinned_tool_version(monkeypatch):
     )
 
     assert created is True
+    assert captured["pinned_version_id"] == "version-1"
     # 五元组里的 project/tool_version 必须从调度器透传到查询层（Q-08b），
     # 否则只按 run/node/attempt 认领会把别人的任务当成自己的。
     assert captured["find"]["project_id"] == "project-1"
@@ -131,7 +133,7 @@ async def test_schedule_workflow_node_checks_retirement_on_resolved_version(monk
         current_version=SimpleNamespace(version="2.0.0", config={"type": "builtin"}),
     )
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
         return tool
 
     pinned = SimpleNamespace(id="version-1", version="1.0.0", config={"type": "k8s_job"})
@@ -194,7 +196,7 @@ async def test_schedule_workflow_node_rejects_resolved_retired_builtin(monkeypat
         current_version=SimpleNamespace(version="2.0.0", config={"type": "builtin"}),
     )
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
         return tool
 
     async def fake_load_version(db, *, tool, resolved_version_id):
@@ -231,7 +233,7 @@ async def test_schedule_workflow_node_records_actually_loaded_version(monkeypatc
     """仅有旧版 tool_version_id、没有快照时，节点状态要记录实际加载版本的标签。"""
     tool = SimpleNamespace(id="tool-1", slug="score", current_version_id=None)
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
         return tool
 
     loaded = SimpleNamespace(id="version-1", version="1.0.0", config={})
@@ -316,7 +318,7 @@ async def test_schedule_loop_node_uses_pinned_tool_version(monkeypatch):
         current_version=SimpleNamespace(version="2.0.0"),
     )
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
         return tool
 
     async def fake_load_version(db, *, tool, resolved_version_id):
@@ -387,7 +389,7 @@ async def test_schedule_map_node_uses_pinned_tool_version(monkeypatch):
         current_version=SimpleNamespace(version="2.0.0"),
     )
 
-    async def fake_load(db, *, node):
+    async def fake_load(db, *, node, pinned_version_id=None):
         return tool
 
     async def fake_load_version(db, *, tool, resolved_version_id):

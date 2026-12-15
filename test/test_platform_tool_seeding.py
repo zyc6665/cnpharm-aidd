@@ -523,10 +523,10 @@ async def test_toolchain_tools_transition_from_draft_to_published_on_image_injec
 
 
 @pytest.mark.asyncio
-async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, monkeypatch) -> None:
+async def test_retires_old_builtin_even_when_replacement_is_draft(seed_db, monkeypatch) -> None:
+    """旧内置执行器已删除；替代镜像未就绪也必须下架，避免目录可选但提交 422。"""
     db, _ = seed_db
     admin = await _add_admin(db)
-    # 先造一条已发布的旧行，新工具在无镜像时是草稿 -> 不应下架
     db.add(
         Tool(
             slug="builtin-sdf-to-pdb",
@@ -541,7 +541,7 @@ async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, 
     monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
     await seed_platform_tools(db)
     row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
-    assert tuple(row) == ("published", True)
+    assert tuple(row) == ("deprecated", False)
 
     monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
     monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")

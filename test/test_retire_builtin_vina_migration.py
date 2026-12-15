@@ -121,6 +121,38 @@ def test_upgrade_normalizes_null_is_public(tmp_path) -> None:
         assert is_public is None
 
 
+def test_downgrade_restores_rows_retired_by_seeding(tmp_path) -> None:
+    """完整回滚同时恢复播种期下架的旧行，避免半回滚。"""
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','builtin-vina-docking','published',1)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('2','builtin-sdf-to-pdb','deprecated',0)"
+        )
+        conn.exec_driver_sql(
+            "CREATE TABLE deprecated_builtin_tool_backup ("
+            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO deprecated_builtin_tool_backup VALUES "
+            "('2','builtin-sdf-to-pdb','published',1)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.downgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["builtin-vina-docking"] == "published:1"
+        assert rows["builtin-sdf-to-pdb"] == "published:1"
+
+
 def test_missing_slug_is_noop(tmp_path) -> None:
     module = _load()
     engine = _make_engine(tmp_path)

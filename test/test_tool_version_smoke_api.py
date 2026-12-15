@@ -303,6 +303,30 @@ async def test_deprecated_version_cannot_be_promoted(smoke_context):
 
 
 @pytest.mark.asyncio
+async def test_retired_builtin_version_cannot_be_promoted(smoke_context):
+    """版本提升不能把已发布工具切回已下线的 builtin 执行器。"""
+    context = smoke_context
+    builtin_version = ToolVersion(
+        tool_id=context["tool"].id,
+        version="0.9.0-builtin",
+        config={"type": "builtin"},
+        is_active=True,
+        deprecated=False,
+    )
+    context["db"].add(builtin_version)
+    await context["db"].commit()
+
+    response = await context["client"].post(
+        f"/api/v1/tools/{context['tool'].id}/versions/{builtin_version.id}/promote",
+        headers={"Authorization": "Bearer admin"},
+    )
+
+    assert response.status_code == 422
+    assert "内置执行器已下线" in response.json()["message"]
+    assert context["tool"].current_version_id == context["ssh_version"].id
+
+
+@pytest.mark.asyncio
 async def test_admin_promotes_smoked_candidate_and_can_switch_back_to_ssh(
     smoke_context,
 ):
