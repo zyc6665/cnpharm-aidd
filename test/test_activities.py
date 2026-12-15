@@ -672,8 +672,7 @@ async def test_list_filters_and_private_visibility(
     admin = await api_client.get(
         f"/api/v1/projects/{project.id}/activities", headers=_headers(ADMIN)
     )
-    assert admin.status_code == 200, admin.text
-    assert admin.json()["data"]["total"] == 3
+    assert admin.status_code == 404, admin.text
 
     by_candidate = await api_client.get(
         f"/api/v1/projects/{project.id}/activities",
@@ -1175,13 +1174,13 @@ async def test_activity_delete_respects_private_visibility(
     assert hidden_by_compound.deleted_at is None
     assert hidden_by_candidate.deleted_at is None
 
-    # 管理员不受 PRIVATE 引用遮挡，可以删除。
+    # 非项目成员的管理员同样不可访问/删除他人项目活性记录。
     for activity_id in (hidden_by_compound.activity_id, hidden_by_candidate.activity_id):
         response = await api_client.delete(
             f"/api/v1/projects/{project.id}/activities/{activity_id}",
             headers=_headers(ADMIN),
         )
-        assert response.status_code == 200, response.text
+        assert response.status_code == 404, response.text
 
 
 @pytest.mark.asyncio
@@ -1211,8 +1210,7 @@ async def test_import_error_raw_data_redacted(
     assert owner_items[0]["raw_data"] is not None
 
     admin = await api_client.get(errors_url, headers=_headers(ADMIN))
-    assert admin.status_code == 200, admin.text
-    assert admin.json()["data"]["items"][0]["raw_data"] is not None
+    assert admin.status_code == 404, admin.text
 
 
 # ---------------------------------------------------------------------------

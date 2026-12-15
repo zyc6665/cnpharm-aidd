@@ -398,7 +398,7 @@ async def test_data_grant_validation_rules(api_client, projects) -> None:
         )
     ).status_code == 404
 
-    # 平台管理员旁路：不需要项目成员身份。
+    # 平台管理员非项目成员时同样按 404 隔离。
     admin_created = await _create_grant(
         api_client,
         source.id,
@@ -406,7 +406,7 @@ async def test_data_grant_validation_rules(api_client, projects) -> None:
         resource_id=compound_id,
         user=ADMIN,
     )
-    assert admin_created.status_code == 200
+    assert admin_created.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -561,7 +561,7 @@ async def test_compound_ref_visibility_patch_delete_and_resurrect(
         )
     ).json()["data"]["total"] == 1
 
-    # 显式 null / 空 body 均 422；admin 可改任意引用。
+    # 显式 null / 空 body 均 422；非项目成员的 admin 同样被 404 隔离。
     assert (
         await api_client.patch(
             f"/api/v1/projects/{source.id}/compound-refs/{ref_id}",
@@ -581,8 +581,7 @@ async def test_compound_ref_visibility_patch_delete_and_resurrect(
         json={"tags": "priority", "note": "管理员标记"},
         headers=_headers(ADMIN),
     )
-    assert admin_update.status_code == 200
-    assert admin_update.json()["data"]["tags"] == "priority"
+    assert admin_update.status_code == 404
 
     # 软删除：默认列表与化合物列表不再包含；include_deleted 可查看。
     deleted = await api_client.delete(
@@ -860,7 +859,7 @@ async def test_candidate_cannot_bypass_foreign_private_ref(
         await api_client.get(
             f"/api/v1/compounds/{compound_id}", headers=_headers(ADMIN)
         )
-    ).status_code == 200
+    ).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -950,14 +949,13 @@ async def test_project_owner_cannot_read_foreign_private_ref(
     )
     assert owner_refs.json()["data"]["total"] == 0
 
-    # 平台管理员仍可管理任意引用。
+    # 非项目成员的平台管理员同样不可修改他人项目引用。
     admin_patch = await api_client.patch(
         f"/api/v1/projects/{source.id}/compound-refs/{ref.ref_id}",
         json={"tags": "admin-reviewed"},
         headers=_headers(ADMIN),
     )
-    assert admin_patch.status_code == 200
-    assert admin_patch.json()["data"]["tags"] == "admin-reviewed"
+    assert admin_patch.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1173,7 +1171,7 @@ async def test_candidate_endpoints_hide_foreign_private_compound(
     assert row["logP"] is None
     assert row["mol_weight"] is None
 
-    # 引用所有者与管理员不受影响。
+    # 引用所有者不受影响；非项目成员的管理员同样不可见。
     owner_detail = await api_client.get(
         f"/api/v1/candidates/{candidate_id}", headers=_headers(OWNER)
     )
@@ -1182,8 +1180,7 @@ async def test_candidate_endpoints_hide_foreign_private_compound(
     admin_detail = await api_client.get(
         f"/api/v1/candidates/{candidate_id}", headers=_headers(ADMIN)
     )
-    assert admin_detail.status_code == 200
-    assert admin_detail.json()["data"]["compound"]["id"] == compound_id
+    assert admin_detail.status_code == 404
 
     # 相似性检索同样不能借候选物引用返回被私有化的分子。
     fingerprint = await api_client.post(

@@ -474,10 +474,10 @@ async def test_similarity_search_returns_empty_without_references(
 
 
 @pytest.mark.asyncio
-async def test_similarity_search_admin_sees_all_compounds(
+async def test_similarity_search_admin_only_sees_member_compounds(
     api_client: httpx.AsyncClient, db_session: AsyncSession, project: Project, users
 ):
-    """管理员按平台主数据口径可搜到全量化合物。"""
+    """管理员与其他用户一致，仅能检索到自己所属项目可见的化合物。"""
     await _create_candidate(api_client, project.id, smiles="CCO")
 
     other_project = await _make_project(
@@ -492,10 +492,22 @@ async def test_similarity_search_admin_sees_all_compounds(
         json={"smiles": "CCO"},
     )
     assert response.status_code == 200, response.text
-    items = response.json()["data"]["items"]
-    assert len(items) == 2
-    inchikeys = {item["compound"]["inchikey"] for item in items}
-    assert "LFQSCWFLJHTTHZ-UHFFFAOYSA-N" in inchikeys
+    assert response.json()["data"]["items"] == []
+
+    admin_project = await _make_project(
+        db_session, name="admin-program", owner=users[ADMIN]
+    )
+    await _create_candidate(api_client, admin_project.id, smiles="CCCO", user=ADMIN)
+
+    own_response = await api_client.post(
+        "/api/v1/compounds:search",
+        headers=_headers(ADMIN),
+        params={"limit": 20},
+        json={"smiles": "CCCO"},
+    )
+    assert own_response.status_code == 200, own_response.text
+    items = own_response.json()["data"]["items"]
+    assert len(items) == 1
 
 
 # ---------------------------------------------------------------------------

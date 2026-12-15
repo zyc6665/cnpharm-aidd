@@ -65,7 +65,7 @@ from app.models.project_data_grants import (
     CompoundProjectRef,
     ProjectDataGrant,
 )
-from app.models.users import User, UserRole
+from app.models.users import User
 from app.models.versions import ENTITY_TYPE_COMPOUND, SOURCE_TYPE_IMPORT
 from app.services import data_versions
 from app.services import project_data_grants as project_data_grants_service
@@ -215,8 +215,6 @@ async def require_compound_read_access(
     见 ``app.api.v1.data_versions`` 的注释）。
     """
     compound = await load_compound(db, compound_id)
-    if getattr(user, "role", None) == UserRole.ADMIN.value:
-        return compound
 
     user_id = str(user.id)
     compound_pk = compound.id
@@ -316,8 +314,6 @@ async def hidden_compounds_for_user(
     db: AsyncSession, *, project_id: str, user: User
 ) -> set[str]:
     """项目内对当前用户不可见（被别人的 ``PRIVATE`` 引用遮住）的化合物 id 集合。"""
-    if getattr(user, "role", None) == UserRole.ADMIN.value:
-        return set()
     rows = await db.execute(
         select(CompoundProjectRef.compound_id).where(
             CompoundProjectRef.project_id == project_id,
@@ -1030,23 +1026,22 @@ async def search_similar(
         .join(MoleculeFingerprint, MoleculeFingerprint.compound_id == Compound.id)
         .where(MoleculeFingerprint.fp_ecfp4.is_not(None))
     )
-    if getattr(user, "role", None) != UserRole.ADMIN.value:
-        visible_compound_ids = (
-            select(Candidate.compound_id)
-            .join(ProjectMember, ProjectMember.project_id == Candidate.project_id)
-            .where(
-                ProjectMember.user_id == user.id,
-                ProjectMember.role.in_(READ_ROLES),
-                Candidate.compound_id.is_not(None),
-                # 候选物分支不能绕过同项目里别人的 PRIVATE 引用。
-                ~foreign_private_ref_condition(
-                    project_id=Candidate.project_id,
-                    compound_id=Candidate.compound_id,
-                    user_id=user.id,
-                ),
-            )
+    visible_compound_ids = (
+        select(Candidate.compound_id)
+        .join(ProjectMember, ProjectMember.project_id == Candidate.project_id)
+        .where(
+            ProjectMember.user_id == user.id,
+            ProjectMember.role.in_(READ_ROLES),
+            Candidate.compound_id.is_not(None),
+            # 候选物分支不能绕过同项目里别人的 PRIVATE 引用。
+            ~foreign_private_ref_condition(
+                project_id=Candidate.project_id,
+                compound_id=Candidate.compound_id,
+                user_id=user.id,
+            ),
         )
-        stmt = stmt.where(Compound.id.in_(visible_compound_ids))
+    )
+    stmt = stmt.where(Compound.id.in_(visible_compound_ids))
     result = await db.execute(stmt)
     # 2 万条 × Tanimoto 是百毫秒级同步计算，整段移到线程池，避免搜索期间
     # 事件循环停摆。

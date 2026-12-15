@@ -171,20 +171,19 @@ async def test_non_member_gets_404(db_session: AsyncSession, scene: dict[str, ob
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["read", "run", "write", "admin"])
-async def test_admin_bypasses_membership(
+async def test_admin_does_not_bypass_membership(
     db_session: AsyncSession, scene: dict[str, object], action: str
 ) -> None:
     admin = scene["users"]["admin"]
     project = scene["project"]
-    resolved_project, membership = await require_project_action(
-        db_session,
-        project_id=project.id,
-        user=admin,
-        action=action,
-    )
-    assert resolved_project.id == project.id
-    # Admin has no ProjectMember row, so membership is legitimately None.
-    assert membership is None
+    with pytest.raises(HTTPException) as exc_info:
+        await require_project_action(
+            db_session,
+            project_id=project.id,
+            user=admin,
+            action=action,
+        )
+    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -223,7 +222,7 @@ async def api_client(db_session: AsyncSession, scene: dict[str, object]):
 
 
 @pytest.mark.asyncio
-async def test_admin_can_read_non_member_project_via_api(
+async def test_admin_cannot_read_non_member_project_via_api(
     api_client: httpx.AsyncClient, scene: dict[str, object]
 ) -> None:
     project = scene["project"]
@@ -235,13 +234,12 @@ async def test_admin_can_read_non_member_project_via_api(
         f"/api/v1/projects/{project.id}",
         headers={"Authorization": "Bearer outsider"},
     )
-    assert admin_response.status_code == 200
-    assert admin_response.json()["data"]["membership"] is None
+    assert admin_response.status_code == 404
     assert outsider_response.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_admin_list_includes_non_member_project(
+async def test_admin_list_excludes_non_member_project(
     api_client: httpx.AsyncClient, scene: dict[str, object]
 ) -> None:
     project = scene["project"]
@@ -250,10 +248,56 @@ async def test_admin_list_includes_non_member_project(
     )
     assert response.status_code == 200
     items = response.json()["data"]["items"]
-    entry = next(item for item in items if item["id"] == project.id)
-    # Admin has no membership row here, yet the project must still be listed.
-    assert entry["role"] == "admin"
-    assert entry["membership"] is None
+    assert all(item["id"] != project.id for item in items)
+
+
+@pytest.mark.asyncio
+async def test_two_admins_cannot_see_each_others_projects(
+    db_session: AsyncSession,
+    api_client: httpx.AsyncClient,
+    scene: dict[str, object],
+) -> None:
+    """不同管理员账号各自创建的项目应严格互不可见。"""
+    second_admin = await _create_user(
+        db_session, "admin_b@example.com", UserRole.ADMIN.value
+    )
+    await db_session.commit()
+    scene["users"]["admin_b"] = second_admin
+
+    resp_a = await api_client.post(
+        "/api/v1/projects",
+        json={"name": "Admin A Project"},
+        headers={"Authorization": "Bearer admin"},
+    )
+    resp_b = await api_client.post(
+        "/api/v1/projects",
+        json={"name": "Admin B Project"},
+        headers={"Authorization": "Bearer admin_b"},
+    )
+    assert resp_a.status_code == 200, resp_a.text
+    assert resp_b.status_code == 200, resp_b.text
+    proj_a_id = resp_a.json()["data"]["id"]
+    proj_b_id = resp_b.json()["data"]["id"]
+
+    list_a = await api_client.get(
+        "/api/v1/projects", headers={"Authorization": "Bearer admin"}
+    )
+    list_b = await api_client.get(
+        "/api/v1/projects", headers={"Authorization": "Bearer admin_b"}
+    )
+    assert [item["id"] for item in list_a.json()["data"]["items"]] == [proj_a_id]
+    assert [item["id"] for item in list_b.json()["data"]["items"]] == [proj_b_id]
+
+    detail_a_by_b = await api_client.get(
+        f"/api/v1/projects/{proj_a_id}",
+        headers={"Authorization": "Bearer admin_b"},
+    )
+    detail_b_by_a = await api_client.get(
+        f"/api/v1/projects/{proj_b_id}",
+        headers={"Authorization": "Bearer admin"},
+    )
+    assert detail_a_by_b.status_code == 404
+    assert detail_b_by_a.status_code == 404
 
 
 @pytest.mark.asyncio
