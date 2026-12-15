@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -19,6 +20,7 @@ from app.common.exceptions import ValidationException  # noqa: E402
 from app.database.base import Base  # noqa: E402
 from app.models.tools import Tool, ToolProviderType, ToolStatus, ToolVersion  # noqa: E402
 from app.models.users import User  # noqa: E402
+from app.services.run_preparation import ensure_executor_not_retired  # noqa: E402
 from app.services.workflow_tool_lookup import load_available_workflow_tool  # noqa: E402
 
 
@@ -76,9 +78,14 @@ async def _create_tool(
 
 
 @pytest.mark.asyncio
-async def test_load_available_workflow_tool_rejects_retired_platform_builtin(
+async def test_retired_builtin_guard_runs_on_resolved_version_not_live_one(
     db_session: AsyncSession,
 ) -> None:
+    """lookup 不再用实时 current_version 拒绝；由调用方对实际解析版本校验。
+
+    场景：工具当前版本是下架前的 builtin，但 run 快照固定了一个合法的 k8s_job
+    版本——lookup 必须放行，快照版本校验通过；只有真正解析到 builtin 版本时才拒绝。
+    """
     tool = await _create_tool(
         db_session,
         slug="builtin-tool",
@@ -86,8 +93,13 @@ async def test_load_available_workflow_tool_rejects_retired_platform_builtin(
         config={"type": "builtin"},
     )
 
+    loaded = await load_available_workflow_tool(db_session, node={"tool_slug": tool.slug})
+    assert loaded.id == tool.id
+
+    pinned = SimpleNamespace(id="version-pinned", version="0.9.0", config={"type": "k8s_job"})
+    ensure_executor_not_retired(pinned)
     with pytest.raises(ValidationException, match="内置执行器已下线"):
-        await load_available_workflow_tool(db_session, node={"tool_slug": tool.slug})
+        ensure_executor_not_retired(loaded.current_version)
 
 
 @pytest.mark.asyncio

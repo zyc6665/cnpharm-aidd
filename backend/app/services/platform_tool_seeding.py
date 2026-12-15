@@ -664,6 +664,18 @@ def _parse_config_dict(raw: Any) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _load_existing_config(bind, version_id: Any) -> dict:
+    """读取工具当前版本的 config；兼容 PostgreSQL/asyncpg 直接返回 dict 与 SQLite 返回 str。"""
+    if not version_id:
+        return {}
+    row = bind.execute(
+        sa.text("SELECT config FROM tool_versions WHERE id = :id"), {"id": version_id}
+    ).first()
+    if not row:
+        return {}
+    return _parse_config_dict(row[0]) or {}
+
+
 def _parse_semver(version: Any) -> tuple[int, ...] | None:
     """解析点分数字版本号（如 ``1.1.2`` / ``v1.0.4``）；非纯数字分段返回 None。"""
     if not isinstance(version, str):
@@ -1004,26 +1016,8 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             if spec.status == "published" and spec.slug in TOOLCHAIN_SLUGS:
                 managed_ready.add(spec.slug)
             continue
-        existing_config: dict = {}
-        if row[1]:
-            version_row = bind.execute(
-                sa.text("SELECT config FROM tool_versions WHERE id = :id"), {"id": row[1]}
-            ).first()
-            if version_row and isinstance(version_row[0], str):
-                try:
-                    existing_config = json.loads(version_row[0])
-                except ValueError:
-                    existing_config = {}
-        if isinstance(existing_config, str):
-            try:
-                existing_config = json.loads(existing_config)
-            except ValueError:
-                existing_config = {}
-        if not isinstance(existing_config, dict):
-            existing_config = {}
-        if spec.slug in {model["slug"] for model in TOOLCHAIN_TOOL_MODELS} and not (
-            isinstance(existing_config, dict) and existing_config.get("seed_managed")
-        ):
+        existing_config = _load_existing_config(bind, row[1])
+        if spec.slug in TOOLCHAIN_SLUGS and not existing_config.get("seed_managed"):
             # 已存在但不是本 seed 创建的注册（可能是管理员自建 Tool Package）：不覆盖。
             skipped.append(f"{spec.slug}:slug-owned-by-other")
             continue
@@ -1035,9 +1029,15 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             existing_version_number = number_row[0] if number_row else None
         if spec.status == "draft" and row[2] == "published":
             # 镜像配置被移除时保留上一次可用版本，避免新工具与旧工具同时不可用。
+            # 库里已发布的替代工具仍算就绪，旧 builtin 该下架时不能被跳过。
+            if spec.slug in TOOLCHAIN_SLUGS:
+                managed_ready.add(spec.slug)
             existing.append(spec.slug)
             continue
         if _is_up_to_date(bind, spec, row):
+            # 播种无需写库，但替代工具已发布时旧 builtin 仍应被下架。
+            if spec.slug in TOOLCHAIN_SLUGS and row[2] == "published":
+                managed_ready.add(spec.slug)
             existing.append(spec.slug)
             continue
         # 已存在但版本/契约落后：原地更新，不重复建行。
@@ -1088,7 +1088,7 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         result = bind.execute(
             sa.text(
                 "UPDATE tools SET status = 'deprecated', is_public = false, updated_at = :now "
-                "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true)"
+                "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true OR is_public IS NULL)"
             ),
             {"slug": old_slug, "now": now},
         )

@@ -80,3 +80,31 @@ async def test_materialize_snapshots_tool_version_for_loop_body(monkeypatch):
     }
     # 快照只写进物化副本，不回写调用方的原始定义。
     assert "tool_version" not in definition["nodes"][0]["body"][0]
+
+
+@pytest.mark.asyncio
+async def test_materialize_rejects_retired_builtin_current_version(monkeypatch):
+    """新建 run 固化实时版本时，下架 builtin 不能被写进快照。"""
+    from app.common.exceptions import ValidationException
+
+    tool = SimpleNamespace(
+        id="tool-legacy",
+        slug="builtin-legacy",
+        current_version_id="version-legacy",
+        current_version=SimpleNamespace(
+            version="1.0.0", config={"type": "builtin"}
+        ),
+    )
+
+    async def fake_load(db, *, node):
+        return tool
+
+    monkeypatch.setattr(materialization_mod, "load_available_workflow_tool", fake_load)
+
+    definition = {
+        "nodes": [{"id": "legacy", "kind": "tool", "tool_slug": "builtin-legacy"}],
+        "edges": [],
+    }
+
+    with pytest.raises(ValidationException, match="内置执行器已下线"):
+        await materialize_workflow_run_definition(None, definition=definition)

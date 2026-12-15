@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.run_preparation import ensure_executor_not_retired
 from app.services.standard_input_slots import tool_accepts_standard_input_bindings
 from app.services.workflow_tool_lookup import load_available_workflow_tool
 from app.services.workflow_validation import is_loop_node, is_tool_node, workflow_nodes
@@ -51,6 +52,8 @@ async def materialize_workflow_run_definition(
         if not is_tool_node(node):
             continue
         tool = await load_available_workflow_tool(db, node=node)
+        # 新建 run 会把实时 current_version 固化进快照，下架的内置执行器不能再被固化。
+        ensure_executor_not_retired(getattr(tool, "current_version", None))
         node["tool_id"] = tool.id
         node["tool_slug"] = tool.slug
         node["tool_version"] = {
@@ -68,7 +71,9 @@ async def workflow_requires_standard_binding_project(
         if not is_tool_node(node):
             continue
         tool = await load_available_workflow_tool(db, node=node)
-        config = getattr(getattr(tool, "current_version", None), "config", None)
+        current_version = getattr(tool, "current_version", None)
+        ensure_executor_not_retired(current_version)
+        config = getattr(current_version, "config", None)
         if tool_accepts_standard_input_bindings(config if isinstance(config, dict) else {}):
             return True
     return False

@@ -10,7 +10,6 @@ from sqlalchemy.orm import selectinload
 
 from app.common.exceptions import ValidationException
 from app.models.tools import Tool, ToolProviderType, ToolStatus
-from app.services.run_preparation import ensure_executor_not_retired
 
 
 async def load_available_workflow_tool(
@@ -18,7 +17,12 @@ async def load_available_workflow_tool(
     *,
     node: dict[str, Any],
 ) -> Tool:
-    """Load the active tool version a workflow node is allowed to run."""
+    """Load the active tool version a workflow node is allowed to run.
+
+    这里只做工具与实时版本的可用性校验；「内置执行器已下线」必须由调用方对
+    **实际解析出的版本**（run 快照优先于实时 current_version）校验，否则快照
+    固定了合法 k8s_job 版本的历史 run 会被实时 builtin 版本误拒。
+    """
     tool_id = node.get("tool_id")
     tool_slug = node.get("tool_slug")
     query = select(Tool).options(selectinload(Tool.current_version))
@@ -44,5 +48,4 @@ async def load_available_workflow_tool(
         or tool.current_version.deprecated is True
     ):
         raise ValidationException(f"Workflow tool has no active version: {tool.slug}")
-    ensure_executor_not_retired(tool.current_version)
     return tool

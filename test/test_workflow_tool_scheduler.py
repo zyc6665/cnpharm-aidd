@@ -122,6 +122,111 @@ async def test_schedule_workflow_node_uses_pinned_tool_version(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_schedule_workflow_node_checks_retirement_on_resolved_version(monkeypatch):
+    """实时 current_version 是下架 builtin 时，快照固定合法版本仍可调度。"""
+    tool = SimpleNamespace(
+        id="tool-1",
+        slug="score",
+        current_version_id="version-2",
+        current_version=SimpleNamespace(version="2.0.0", config={"type": "builtin"}),
+    )
+
+    async def fake_load(db, *, node):
+        return tool
+
+    pinned = SimpleNamespace(id="version-1", version="1.0.0", config={"type": "k8s_job"})
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        assert resolved_version_id == "version-1"
+        return pinned
+
+    async def fake_prepare(db, **kwargs):
+        assert kwargs["tool_version"] is pinned
+        return SimpleNamespace(
+            binding_decisions={},
+            ready=True,
+            file_ids=[],
+            input_bindings={},
+            params=kwargs["params"],
+            standard_input_uploads={},
+        )
+
+    async def fake_find(db, **kwargs):
+        return None
+
+    async def fake_schedule_task(**kwargs):
+        return SimpleNamespace(id="task-snap")
+
+    monkeypatch.setattr(scheduler_mod, "load_available_workflow_tool", fake_load)
+    monkeypatch.setattr(scheduler_mod, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(scheduler_mod, "prepare_workflow_node_run", fake_prepare)
+    monkeypatch.setattr(scheduler_mod, "find_existing_workflow_node_task", fake_find)
+
+    node_states = {"score": {"status": "pending", "tool_version_id": "version-1"}}
+    created = await schedule_workflow_node(
+        None,
+        current_user=None,
+        run=SimpleNamespace(
+            id="run-1",
+            name="Pinned Run",
+            workflow_definition_id="workflow-1",
+            project_id="project-1",
+            input_files={},
+        ),
+        node_id="score",
+        node={"id": "score", "kind": "tool", "tool_id": "tool-1", "tool_slug": "score"},
+        node_states=node_states,
+        schedule_task_fn=fake_schedule_task,
+    )
+
+    assert created is True
+
+
+@pytest.mark.asyncio
+async def test_schedule_workflow_node_rejects_resolved_retired_builtin(monkeypatch):
+    """实际解析出的版本是下架 builtin 时，调度必须拒绝并给出明确提示。"""
+    from app.common.exceptions import ValidationException
+
+    tool = SimpleNamespace(
+        id="tool-1",
+        slug="score",
+        current_version_id="version-2",
+        current_version=SimpleNamespace(version="2.0.0", config={"type": "builtin"}),
+    )
+
+    async def fake_load(db, *, node):
+        return tool
+
+    async def fake_load_version(db, *, tool, resolved_version_id):
+        return SimpleNamespace(id="version-2", version="2.0.0", config={"type": "builtin"})
+
+    async def fail_prepare(*args, **kwargs):
+        raise AssertionError("下架执行器不应进入运行准备")
+
+    monkeypatch.setattr(scheduler_mod, "load_available_workflow_tool", fake_load)
+    monkeypatch.setattr(scheduler_mod, "load_resolved_tool_version", fake_load_version)
+    monkeypatch.setattr(scheduler_mod, "prepare_workflow_node_run", fail_prepare)
+
+    node_states = {"score": {"status": "pending"}}
+    with pytest.raises(ValidationException, match="内置执行器已下线"):
+        await schedule_workflow_node(
+            None,
+            current_user=None,
+            run=SimpleNamespace(
+                id="run-1",
+                name="Retired Run",
+                workflow_definition_id="workflow-1",
+                project_id="project-1",
+                input_files={},
+            ),
+            node_id="score",
+            node={"id": "score", "kind": "tool", "tool_id": "tool-1", "tool_slug": "score"},
+            node_states=node_states,
+            schedule_task_fn=None,
+        )
+
+
+@pytest.mark.asyncio
 async def test_schedule_workflow_node_records_actually_loaded_version(monkeypatch):
     """仅有旧版 tool_version_id、没有快照时，节点状态要记录实际加载版本的标签。"""
     tool = SimpleNamespace(id="tool-1", slug="score", current_version_id=None)

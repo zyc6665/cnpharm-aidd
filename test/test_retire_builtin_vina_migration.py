@@ -95,6 +95,32 @@ def test_upgrade_is_idempotent_and_downgrade_restores_first_backup(tmp_path) -> 
         assert rows["builtin-vina-docking"] == "published:1"
 
 
+def test_upgrade_normalizes_null_is_public(tmp_path) -> None:
+    """deprecated 且 is_public 为 NULL 的旧行也要归一为 false，downgrade 恢复原值。"""
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','builtin-vina-docking','deprecated',NULL)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+        status, is_public = conn.exec_driver_sql(
+            "SELECT status, is_public FROM tools WHERE slug = 'builtin-vina-docking'"
+        ).one()
+        assert status == "deprecated"
+        assert is_public in (0, False)
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.downgrade()
+        status, is_public = conn.exec_driver_sql(
+            "SELECT status, is_public FROM tools WHERE slug = 'builtin-vina-docking'"
+        ).one()
+        assert status == "deprecated"
+        assert is_public is None
+
+
 def test_missing_slug_is_noop(tmp_path) -> None:
     module = _load()
     engine = _make_engine(tmp_path)

@@ -62,7 +62,7 @@ def upgrade() -> None:
     bind.execute(
         sa.text(
             "UPDATE tools SET status = 'deprecated', is_public = false "
-            "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true)"
+            "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true OR is_public IS NULL)"
         ),
         {"slug": SLUG},
     )

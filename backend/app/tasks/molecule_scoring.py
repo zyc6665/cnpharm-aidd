@@ -254,7 +254,16 @@ def score_molecule_descriptors(candidate: MoleculeCandidate) -> DescriptorScores
 
 
 def _artifact_vina_score(sdf_record: str) -> float | None:
-    """只读当前记录的评分属性，避免按文件顺序将别的分数配给该记录。"""
+    """只读当前记录的评分属性，避免按文件顺序将别的分数配给该记录。
+
+    平台进程不再调用本机 Vina/OpenBabel 补算对接分数，``vina_score`` 完全来自
+    上游产物 SDF 中的 ``> <vina_score>`` / ``> <vina_affinity>`` 属性；未携带该
+    属性的候选（例如 toolchain ``vina-docking`` 只输出 ranking CSV 与 report JSON）
+    该列为空，排序回落到 QED 降序、SA 升序。
+
+    TODO: toolchain vina-docking 的 ``report``/``ranking`` 产物改读 ranking CSV 的
+    对接分数列回填 ``vina_score``，届时 ``vina_enabled`` 才会对对接结果生效。
+    """
     lines = sdf_record.splitlines()
     for index, line in enumerate(lines[:-1]):
         # RDKit may append a record number after the field name.
@@ -479,6 +488,12 @@ async def _store_artifact(
 
 
 def _summary(scores: list[MoleculeScore]) -> dict[str, Any]:
+    """汇总评分结果。
+
+    ``vina_enabled`` 仅在至少一个候选带有限 ``vina_score`` 时为 True（见
+    ``_artifact_vina_score``：分数只读 SDF 属性，平台不再补算）；全部为空时
+    ``vina_count == 0``、``vina_enabled`` 为 False，排序按 QED 降序、SA 升序。
+    """
     errors = [score.error for score in scores if score.error]
     vina_count = sum(score.vina_score is not None for score in scores)
     return {
