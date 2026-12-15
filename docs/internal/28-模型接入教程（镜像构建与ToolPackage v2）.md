@@ -154,6 +154,14 @@ variants:
 - **已发布版本不可就地修改**；变更走「基于当前版本新建版本」：复制配置 → 改镜像/参数 → 填新版本号与变更说明 → 冒烟 → 发布。
 - 旧版本可“弃用”（deprecated），历史版本保留可追溯。
 
+### 3.3 升级通用工具链与前端
+
+1. 按[通用工具链镜像说明](../../deploy/model-images/k8s/toolchain/README.md)构建并验证镜像。将 `AIDD_TOOLCHAIN_IMAGE` 指向内网镜像的完整 `@sha256` 摘要，验证通过后设置 `AIDD_TOOLCHAIN_IMAGE_VERIFIED=true`。
+2. 在同一发布窗口升级数据库和后端，完成工具播种，再发布配套前端。迁移 `20261215_01` 下架旧 Vina。核对公开目录中各工具的发布状态和当前版本摘要，特别是以前发布过旧镜像的环境。
+3. 检查七个工具标识。准备工具为 `protein-preparation`、`ligand-preparation` 和 `rdkit-conformer`，转换工具为 `sdf-to-pdb` 和 `sdf-to-smiles-csv`，性质与对接工具为 `rdkit-properties` 和 `vina-docking`。独立的 `autodock-vina-docking` 仍用于原有配体库筛选。
+4. 打开 `/screen?tool=builtin-vina-docking` 验证旧书签会选中「工具链 Vina」。检查示例、项目文件绑定、提交和排名表导出。历史工作流载入画布时会将这七个工具带 `builtin-` 前缀的旧标识转换为新标识。保存前核对工具和输入绑定，只有旧 ID 且缺少工具标识的节点需手动重选。已完成运行保留原记录。
+5. 回滚时配套恢复应用版本与数据库迁移，按镜像说明核对旧工具状态。仅回退前端会再次引用已下架的工具。
+
 ---
 
 ## 4. 常见坑

@@ -1,7 +1,9 @@
 """画布预设引用校验：预设中的每个工具 slug 都必须已在能力注册表登记。
 
 这条断言防止前端画布回到历史 mock slug（如 ``molecular-docking`` /
-``ligand-preparation`` / ``lead-optimizer``）而与库里真实工具脱节。
+``lead-optimizer``）而与库里真实工具脱节。已迁至通用 toolchain 镜像的标准
+Tool Package（``TOOLCHAIN_TOOL_MODELS``）在运行时通过
+``capability_from_tool_package_config`` 动态推导能力，这里一并纳入校验。
 """
 
 from __future__ import annotations
@@ -16,10 +18,21 @@ BACKEND_ROOT = PROJECT_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.services.toolchain_tool_definitions import TOOLCHAIN_TOOL_MODELS  # noqa: E402
 from app.tools.capabilities import AIDD_TOOL_CAPABILITIES  # noqa: E402
+from app.tools.capability_registry import capability_from_tool_package_config  # noqa: E402
 
 
 PRESET_SOURCE = PROJECT_ROOT / "frontend" / "src" / "workflow" / "canvas-presets.ts"
+
+
+def _registered_capability_slugs() -> set[str]:
+    slugs = set(AIDD_TOOL_CAPABILITIES)
+    for model in TOOLCHAIN_TOOL_MODELS:
+        slug = str(model["slug"])
+        if capability_from_tool_package_config(slug, model.get("config") or {}) is not None:
+            slugs.add(slug)
+    return slugs
 
 
 def _preset_tool_slugs() -> set[str]:
@@ -36,7 +49,8 @@ def test_canvas_preset_tool_slugs_exist_in_capability_registry() -> None:
     slugs = _preset_tool_slugs()
     assert slugs, "未从 canvas-presets.ts 解析到任何工具 slug"
 
-    missing = sorted(slug for slug in slugs if slug not in AIDD_TOOL_CAPABILITIES)
+    registered = _registered_capability_slugs()
+    missing = sorted(slug for slug in slugs if slug not in registered)
     assert not missing, f"画布预设引用了未登记的工具 slug: {missing}"
 
 

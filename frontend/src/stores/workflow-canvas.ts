@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { type WorkflowArtifactSemanticType } from '@/workflow/artifact-types'
@@ -76,8 +77,9 @@ function normalizeCanvasNode(
   }
 
   const type = resolveNodeType(node)
-  const recommendedToolSlug = stringValue(node.recommendedToolSlug) ?? stringValue(node.tool_slug)
-  const toolSlugs = stringArrayValue(node.toolSlugs)
+  const slug = stringValue(node.recommendedToolSlug) ?? stringValue(node.tool_slug)
+  const recommendedToolSlug = slug ? resolveToolchainSlug(slug) : undefined
+  const toolSlugs = stringArrayValue(node.toolSlugs).map(resolveToolchainSlug)
   const normalizedToolSlugs = Array.from(
     new Set([...(recommendedToolSlug ? [recommendedToolSlug] : []), ...toolSlugs])
   )

@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 /**
  * 前端侧的模型能力族映射（后端 `model_family` 的兜底）。
  *
@@ -13,9 +14,9 @@ export const MODEL_FAMILY_BY_SLUG: Record<string, string> = {
   'therapainter-peptide-prediction': 'peptide_design',
   'molp-pc-property-prediction': 'admet_prediction',
   'builtin-admet-prediction': 'admet_prediction',
-  'builtin-rdkit-properties': 'property_prediction',
+  'rdkit-properties': 'property_prediction',
   'builtin-toxicity-prediction': 'toxicity_prediction',
-  'builtin-vina-docking': 'docking',
+  'vina-docking': 'docking',
   'autodock-vina-docking': 'docking',
   'builtin-molecular-dynamics': 'molecular_dynamics',
   'gromacs-md': 'molecular_dynamics',
@@ -30,5 +31,5 @@ export function resolveModelFamily(tool: {
 }): string | null {
   const fromContract = tool.contract?.model_family
   if (fromContract) return fromContract
-  return tool.slug ? (MODEL_FAMILY_BY_SLUG[tool.slug] ?? null) : null
+  return tool.slug ? (MODEL_FAMILY_BY_SLUG[resolveToolchainSlug(tool.slug)] ?? null) : null
 }

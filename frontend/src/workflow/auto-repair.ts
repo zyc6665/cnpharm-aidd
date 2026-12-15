@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import type { WorkflowArtifactSemanticType } from './artifact-types'
 import type { ArtifactInputSlot, ArtifactOutputSlot } from './contract-bindings'
 import type { WorkflowCanvasEdge, WorkflowCanvasNode, WorkflowCanvasPreset } from './canvas-types'
@@ -139,7 +140,7 @@ function resolveRepairToolSlugForSlot(
   slot: ArtifactInputSlot,
   tools: readonly WorkflowAutoRepairTool[],
 ): string | null {
-  const suggestedToolSlug = String(slot.suggestedPreparationTool ?? '').trim()
+  const suggestedToolSlug = resolveToolchainSlug(String(slot.suggestedPreparationTool ?? '').trim())
   const suggestedTool = suggestedToolSlug ? tools.find(tool => tool.slug === suggestedToolSlug) : undefined
   if (suggestedTool && toolCanRepairSlot(suggestedTool, slot, { requireProvidedRoles: false })) {
     return suggestedTool.slug
@@ -174,14 +175,14 @@ function fallbackRepairToolSlugForSlot(slot: ArtifactInputSlot): string | null {
       requiredRoles.has('receptor_pdbqt')
     )
   ) {
-    return 'builtin-protein-preparation'
+    return 'protein-preparation'
   }
 
   if (
     artifactType === 'ligand_structure@1' &&
     (policy === 'prefer_3d_ligand' || requiredRoles.has('structure_3d_sdf'))
   ) {
-    return 'builtin-rdkit-conformer'
+    return 'rdkit-conformer'
   }
 
   return null

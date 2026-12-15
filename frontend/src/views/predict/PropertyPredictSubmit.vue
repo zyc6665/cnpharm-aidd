@@ -141,7 +141,7 @@ const {
   initialSlug: routePredictType === 'affinity' ? routeTool : undefined
 })
 
-// 传统 CADD 描述符：内置 RDKit 工具，固定走 builtin-rdkit-properties。
+// 传统 CADD 描述符：默认使用工具链中的 rdkit-properties。
 const {
   options: propertyOptions,
   selectedSlug: propertySlug,
@@ -149,7 +149,7 @@ const {
   loading: propertyLoading,
   load: loadPropertyModels
 } = useModelOptions('property_prediction', {
-  defaultSlug: 'builtin-rdkit-properties',
+  defaultSlug: 'rdkit-properties',
   initialSlug: routePredictType === 'property' ? routeTool : undefined
 })
 

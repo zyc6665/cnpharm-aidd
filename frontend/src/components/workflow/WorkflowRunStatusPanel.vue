@@ -106,6 +106,7 @@
 </template>
 
 <script setup lang="ts">
+  import { resolveToolchainSlug } from '@/domain/tools/toolchain'
   import { computed } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { RedoOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons-vue'
@@ -146,8 +147,8 @@
 
   const toolTitleKeys: Record<string, string> = {
     'builtin-fetch-pdb': 'workflow.canvasPresets.toolNames.fetchPdb',
-    'builtin-protein-preparation': 'workflow.canvasPresets.toolNames.proteinPreparation',
-    'builtin-ligand-preparation': 'workflow.canvasPresets.toolNames.ligandPreparation',
+    'protein-preparation': 'workflow.canvasPresets.toolNames.proteinPreparation',
+    'ligand-preparation': 'workflow.canvasPresets.toolNames.ligandPreparation',
     'builtin-molecule-standardization': 'workflow.canvasPresets.toolNames.moleculeStandardization',
     'lvpocket-pocket-prediction': 'workflow.canvasPresets.toolNames.pocketPrediction',
     pocket2mol: 'workflow.canvasPresets.toolNames.moleculeGeneration',
@@ -182,7 +183,7 @@
   }
 
   function resolveNodeTitle(node: WorkflowRunNodeSummary): string {
-    const knownTitleKey = node.toolSlug ? toolTitleKeys[node.toolSlug] : undefined
+    const knownTitleKey = node.toolSlug ? toolTitleKeys[resolveToolchainSlug(node.toolSlug)] : undefined
     if (knownTitleKey && te(knownTitleKey)) {
       return t(knownTitleKey)
     }

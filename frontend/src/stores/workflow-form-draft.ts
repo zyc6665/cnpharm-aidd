@@ -1,3 +1,4 @@
+import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { normalizeRecord } from './workflow-session'
@@ -10,7 +11,10 @@ export const useWorkflowFormDraftStore = defineStore('workflow-form-draft', () =
 
   function normalizeShape() {
     selectedToolByGroup.value = normalizeRecord<string>(selectedToolByGroup.value)
-    selectedToolByNode.value = normalizeRecord<string>(selectedToolByNode.value)
+    selectedToolByNode.value = Object.fromEntries(
+      Object.entries(normalizeRecord<string>(selectedToolByNode.value))
+        .map(([id, slug]) => [id, resolveToolchainSlug(slug)])
+    )
     toolFormDrafts.value = normalizeRecord<Record<string, unknown>>(toolFormDrafts.value)
     nodeFormDrafts.value = normalizeRecord<Record<string, unknown>>(nodeFormDrafts.value)
   }

@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { getTaskDetail } from '@/api/tasks'
 import { resolveTaskResultPath } from '@/domain/design/runs'
-import { getTaskStatusColor, getTaskStatusTextKey, normalizeTaskStatus } from '@/domain/tasks'
+import { getTaskStatusColor, getTaskStatusTextKey, normalizeTaskStatus } from '@/domain/tasks/status'
 import type { Task } from '@/types/models'
 
 const props = withDefaults(

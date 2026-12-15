@@ -39,6 +39,27 @@ describe('mapWorkflowDefinitionToCanvasPayload', () => {
     }
   }
 
+  it('upgrades retired tool choices, alternatives and loop bodies without editing the saved definition', () => {
+    const definition = {
+      selected_tool_by_node: { dock: 'builtin-vina-docking' },
+      nodes: [
+        { id: 'dock', kind: 'tool', tool_id: 'old', tool_version_id: 'old-v1', tool_slug: 'autodock-vina-docking',
+          toolSlugs: ['builtin-vina-docking', 'vina-docking', 'autodock-vina-docking'] },
+        { id: 'prepare', kind: 'tool', tool_slug: 'builtin-protein-preparation' },
+        { id: 'loop', kind: 'loop', body: [{ id: 'convert', kind: 'tool', tool_slug: 'builtin-sdf-to-pdb' }] },
+        { id: 'external', kind: 'tool', recommendedToolSlug: 'builtin-other' },
+      ],
+      edges: [],
+    }
+    const payload = mapWorkflowDefinitionToCanvasPayload({ canvasPresetId: 'draft', name: 'Draft', definition })
+    expect(payload.selected_tool_by_node).toEqual({ dock: 'vina-docking', prepare: 'protein-preparation', external: 'builtin-other' })
+    expect(payload.nodes[0]?.toolSlugs).toEqual(['vina-docking', 'autodock-vina-docking'])
+    expect(payload.nodes[0]).not.toHaveProperty('tool_id')
+    expect(payload.nodes[0]).not.toHaveProperty('tool_version_id')
+    expect(payload.nodes[2]?.body?.[0]?.recommendedToolSlug).toBe('sdf-to-pdb')
+    expect(definition.selected_tool_by_node.dock).toBe('builtin-vina-docking')
+  })
+
   it('restores canvas semantic types from standard artifact slots', () => {
     const payload = mapWorkflowDefinitionToCanvasPayload({
       canvasPresetId: 'agent-draft',

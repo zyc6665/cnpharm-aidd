@@ -73,6 +73,9 @@ vi.mock('ant-design-vue', () => ({
   message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }
 }))
 
+const { getToolExample, applyToolExample } = vi.hoisted(() => ({ getToolExample: vi.fn(), applyToolExample: vi.fn() }))
+vi.mock('@/api/tools', () => ({ getToolExample, applyToolExample }))
+
 vi.mock('@/api/projects', () => ({
   listProjects: (...args: unknown[]) => listProjectsMock(...args)
 }))
@@ -2103,10 +2106,10 @@ describe('ScreenConfig input sources', () => {
   })
 })
 
-describe('ScreenConfig built-in Vina engine', () => {
-  const builtinOption = {
-    slug: 'builtin-vina-docking',
-    name: 'Built-in Vina',
+describe('ScreenConfig toolchain Vina engine', () => {
+  const toolchainOption = {
+    slug: 'vina-docking',
+    name: 'Toolchain Vina',
     isDefault: false,
     mock: false,
     inputFields: [],
@@ -2121,34 +2124,35 @@ describe('ScreenConfig built-in Vina engine', () => {
   beforeEach(() => {
     localStorage.clear()
     route.params = {}
-    route.query = { tool: 'builtin-vina-docking' }
+    route.query = { tool: 'vina-docking' }
     if (mockModelState.optionsRef) {
       mockModelState.optionsRef.value = [
-        { ...builtinOption, slug: 'autodock-vina-docking', name: 'AutoDock Vina', inputSlots: [], inputSlotDetails: [] },
-        builtinOption
+        { ...toolchainOption, slug: 'autodock-vina-docking', name: 'AutoDock Vina', inputSlots: [], inputSlotDetails: [] },
+        toolchainOption
       ]
     }
-    if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'builtin-vina-docking'
-    if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = builtinOption
+    if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'vina-docking'
+    if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = toolchainOption
     submitToolTaskMock.mockReset()
-    submitToolTaskMock.mockResolvedValue({ id: 'task-builtin' })
+    submitToolTaskMock.mockResolvedValue({ id: 'task-toolchain' })
     uploadFileMock.mockReset()
     uploadFileMock.mockResolvedValue({ data: { id: 'file-uploaded' } })
   })
 
-  it('preselects built-in Vina from ?tool= and renders contract slots instead of AutoDock form', async () => {
+  it('preselects toolchain Vina from ?tool= and renders contract slots instead of AutoDock form', async () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screening-toolchain-vina-inputs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-dock-summary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="screen-config-receptor-source"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="screen-config-ligand-source"]').exists()).toBe(false)
 
     const engineSelect = wrapper.find('[data-testid="screening-engine-select"]')
-    expect((engineSelect.element as HTMLSelectElement).value).toBe('builtin-vina')
+    expect((engineSelect.element as HTMLSelectElement).value).toBe('toolchain-vina')
   })
 
-  it('switches single-Vina engine to built-in Vina and back without leaving the slot form mounted', async () => {
+  it('switches single-Vina engine to toolchain Vina and back without leaving the slot form mounted', async () => {
     route.query = {}
     if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'autodock-vina-docking'
     if (mockModelState.selectedOptionRef) {
@@ -2162,14 +2166,47 @@ describe('ScreenConfig built-in Vina engine', () => {
     await flushPromises()
 
     const engineSelect = wrapper.find('[data-testid="screening-engine-select"]')
-    await engineSelect.setValue('builtin-vina')
+    await engineSelect.setValue('toolchain-vina')
     await flushPromises()
-    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screening-toolchain-vina-inputs"]').exists()).toBe(true)
 
     await engineSelect.setValue('vina')
     await flushPromises()
-    expect(wrapper.find('[data-testid="screening-builtin-vina-inputs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screening-toolchain-vina-inputs"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="screen-config-receptor-source"]').exists()).toBe(true)
+  })
+
+  it('applies the published tool example and lets a new upload replace one slot', async () => {
+    const option = { ...toolchainOption, id: 'published-id' }
+    mockModelState.optionsRef!.value = [option]
+    mockModelState.selectedOptionRef!.value = option
+    getToolExample.mockResolvedValue({ data: { params: {}, input_files: [{ field: 'protein' }] } })
+    applyToolExample.mockResolvedValue({ data: {
+      params: {}, files: { protein: { id: 'example-protein' }, ligand: { id: 'example-ligand' } }
+    } })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(getToolExample).toHaveBeenCalledWith('published-id')
+    await wrapper.get('[data-testid="screening-toolchain-example"]').trigger('click')
+    await flushPromises()
+    expect(applyToolExample).toHaveBeenCalledWith('published-id')
+    const form = wrapper.getComponent({ name: 'ToolRunInputForm' })
+    form.vm.$emit('update-standard-upload-list', 'ligand', [{ originFileObj: new File(['test'], 'test.sdf') }])
+    await flushPromises()
+    await wrapper.get('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+      toolSlug: 'vina-docking', standardInputUploads: { protein: 'example-protein', ligand: 'file-uploaded' }
+    }))
+  })
+
+  it.each(['unpublished', 'incomplete'])('disables submission when Vina is %s', async state => {
+    mockModelState.optionsRef!.value = state === 'unpublished' ? [] : [{ ...toolchainOption, inputSlotDetails: [] }]
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'ToolRunInputForm' }).exists()).toBe(false)
+    expect(wrapper.get('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
   })
 
   it('submits contract slots without leaking AutoDock keys', async () => {
@@ -2195,12 +2232,12 @@ describe('ScreenConfig built-in Vina engine', () => {
       standardInputUploads: Record<string, string>
       inputBindings: Record<string, string>
     }
-    expect(payload.toolSlug).toBe('builtin-vina-docking')
+    expect(payload.toolSlug).toBe('vina-docking')
     expect(payload.standardInputUploads).toEqual({
       protein: 'file-uploaded',
       ligand: 'file-uploaded'
     })
     expect(Object.keys(payload.inputBindings)).toHaveLength(0)
-    expect(pushMock).toHaveBeenCalledWith('/tasks/task-builtin/result')
+    expect(pushMock).toHaveBeenCalledWith('/tasks/task-toolchain/result')
   })
 })

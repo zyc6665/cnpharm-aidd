@@ -28,6 +28,7 @@ describe('resolveTaskResultKind', () => {
     expect(resolveTaskResultKind('lddm-pocket-ligand-generation')).toBe('generation')
     expect(resolveTaskResultKind('therapainter-peptide-prediction')).toBe('generation')
     expect(resolveTaskResultKind('molp-pc-property-prediction')).toBe('predict')
+    expect(resolveTaskResultKind('vina-docking')).toBe('screening')
     expect(resolveTaskResultKind('builtin-vina-docking')).toBe('screening')
     expect(resolveTaskResultKind('gnina-docking')).toBe('screening')
     expect(resolveTaskResultKind('gromacs-md')).toBe('md')
