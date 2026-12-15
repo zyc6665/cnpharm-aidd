@@ -61,6 +61,7 @@ import sqlalchemy as sa
 
 from app.common.time import utcnow
 from app.config import settings
+from app.execution.executor_types import is_retired_builtin
 from app.services.toolchain_tool_definitions import TOOLCHAIN_IMAGE_PLACEHOLDER, TOOLCHAIN_TOOL_MODELS
 
 logger = logging.getLogger(__name__)
@@ -1025,8 +1026,30 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             ).first()
             existing_version_number = number_row[0] if number_row else None
         if spec.status == "draft" and row[2] == "published":
-            # 镜像配置被移除时保留上一次可用版本，避免新工具与旧工具同时不可用。
-            # 旧 builtin 的下架不再依赖本轮是否写入替代工具，见下方 retire loop。
+            if spec.slug in TOOLCHAIN_SLUGS:
+                # 镜像未配置/未验证时，旧 published toolchain 版本仍指向旧 digest：
+                # 若继续公开，目录可选但提交会落到旧 runner（或不存在的镜像）。
+                # 因此把它降为 draft + 私有，等新镜像验证后再由下一轮 seeding 发布。
+                bind.execute(
+                    sa.text(
+                        "UPDATE tools SET status = 'draft', is_public = false, updated_at = :now "
+                        "WHERE id = :id"
+                    ),
+                    {"id": str(row[0]), "now": now},
+                )
+            else:
+                # 非 toolchain 工具的镜像配置被移除时保留上一次可用版本，避免
+                # 新工具与旧工具同时不可用。
+                existing.append(spec.slug)
+                continue
+            existing.append(spec.slug)
+            continue
+        if (
+            spec.slug in TOOLCHAIN_SLUGS
+            and spec.status == "draft"
+            and row[2] == "draft"
+        ):
+            # 无已验证镜像时不改写已有 draft 版本，避免每次启动都新建 placeholder 版本。
             existing.append(spec.slug)
             continue
         if _is_up_to_date(bind, spec, row):
@@ -1056,6 +1079,16 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         )
     )
     for old_slug, _new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+        # 只下架当前版本仍是旧 builtin 执行器的行；若管理员已把同名工具切到
+        # k8s_job/ssh 等可运行执行器，不能再按 slug 无条件隐藏。
+        old_row = bind.execute(
+            sa.text("SELECT id, current_version_id FROM tools WHERE slug = :slug"),
+            {"slug": old_slug},
+        ).first()
+        if old_row is not None:
+            old_config = _load_existing_config(bind, old_row[1])
+            if old_config and not is_retired_builtin(old_config):
+                continue
         # 旧内置执行器已从代码中删除，旧行即使保留也无法执行；只要还被公开
         # 就会形成「目录可选、提交必 422」的窗口，因此下架必须无条件，不能
         # 依赖替代镜像本轮是否已发布（镜像未就绪时宁可暂时没有该工具）。

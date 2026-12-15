@@ -165,6 +165,8 @@ async def schedule_workflow_node(
                 input_bindings=task_input_bindings,
                 standard_input_uploads=prepared.standard_input_uploads,
             ),
+            # 节点任务按 run 内固化版本执行，不因实时版本后来废弃/停用而失败。
+            allow_historical_version=True,
         )
 
     state = dict(node_states.get(node_id) or {})

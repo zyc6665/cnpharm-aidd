@@ -145,6 +145,53 @@ async def test_build_standard_input_upload_plan_rejects_wrong_primary_format(
 
 
 @pytest.mark.asyncio
+async def test_build_plan_rejects_direct_upload_when_tool_requires_derived_role(
+    tmp_path: Path,
+) -> None:
+    """Vina protein 槽需要 receptor_pdbqt，直传原始 PDB 必须在建任务前被拒。"""
+    uploaded_file = _uploaded_file(
+        tmp_path, filename="protein.pdb", content=b"ATOM\n"
+    )
+    manifest = {
+        "api_version": "aidd.platform/tool-package",
+        "kind": "ToolPackage",
+        "metadata": {"slug": "vina-docking", "name": "Vina", "version": "1.0.0"},
+        "artifacts": {
+            "inputs": [
+                {
+                    "name": "protein",
+                    "type": "protein_structure@1",
+                    "required": True,
+                    "required_roles": ["receptor_pdbqt"],
+                    "role_preferences": ["receptor_pdbqt", "prepared_pdb"],
+                    "suggested_preparation_tool": "protein-preparation",
+                }
+            ],
+            "outputs": [],
+        },
+    }
+    tool_version = SimpleNamespace(config={"tool_package_manifest": manifest})
+    tool = SimpleNamespace(
+        id="tool-vina",
+        slug="vina-docking",
+        name="Vina",
+        description=None,
+        status="published",
+        is_public=True,
+        current_version=tool_version,
+    )
+
+    with pytest.raises(ValidationException, match="派生文件角色"):
+        await build_standard_input_upload_plans(
+            FakeDb({uploaded_file.id: uploaded_file}),
+            tool=tool,
+            tool_version=tool_version,
+            project_id="project-1",
+            standard_input_uploads={"protein": uploaded_file.id},
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "state",
     [

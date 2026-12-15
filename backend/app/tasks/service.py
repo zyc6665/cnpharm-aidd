@@ -385,6 +385,7 @@ async def _load_tool_and_version(
     task_data: TaskCreate,
     *,
     allow_inactive_candidate: bool = False,
+    allow_historical_version: bool = False,
 ) -> tuple[Tool, ToolVersion, str]:
     result = await db.execute(
         select(Tool)
@@ -414,9 +415,16 @@ async def _load_tool_and_version(
     if tool_version.tool_id != tool.id:
         raise ValidationException("工具版本不属于该工具")
     ensure_executor_not_retired(tool_version)
-    if tool_version.deprecated:
+    # 工作流节点重建/重试按 run 内固化版本执行；管理员后来把该版本标记
+    # deprecated/inactive 不应让已经在跑的历史 run 突然无法继续。普通提交
+    # （allow_historical_version=False）仍保持严格的版本可用性检查。
+    if tool_version.deprecated and not allow_historical_version:
         raise ValidationException("工具版本已废弃，不可运行")
-    if not tool_version.is_active and not allow_inactive_candidate:
+    if (
+        not tool_version.is_active
+        and not allow_inactive_candidate
+        and not allow_historical_version
+    ):
         raise ValidationException("工具版本未激活，不可运行")
 
     return tool, tool_version, str(version_id)
@@ -430,11 +438,13 @@ async def _prepare_tool_task_run(
     extra_data: dict[str, object] | None = None,
     assign_default_project: bool,
     allow_inactive_candidate: bool = False,
+    allow_historical_version: bool = False,
 ) -> tuple[Tool, ToolVersion, str, PreparedRun, dict[str, object]]:
     tool, tool_version, version_id = await _load_tool_and_version(
         db,
         task_data,
         allow_inactive_candidate=allow_inactive_candidate,
+        allow_historical_version=allow_historical_version,
     )
 
     task_extra_data = dict(extra_data or {})
@@ -747,6 +757,7 @@ async def create_and_schedule_tool_task(
     direct_runner=default_direct_task_runner,
     extra_data: dict[str, object] | None = None,
     allow_inactive_candidate: bool = False,
+    allow_historical_version: bool = False,
 ) -> Task:
     """Create a normal platform task and schedule it through the configured backend."""
     tool, tool_version, version_id, prepared, extra_data = await _prepare_tool_task_run(
@@ -756,6 +767,7 @@ async def create_and_schedule_tool_task(
         extra_data=extra_data,
         assign_default_project=True,
         allow_inactive_candidate=allow_inactive_candidate,
+        allow_historical_version=allow_historical_version,
     )
     # docs/10 §8.3：trace_id 要能写进任务元数据，任务详情页才能直接跳追踪面板。
     # 本仓库的 Task 没有独立 ``env_json`` 列，等价物就是 ``extra_data``（JSON 列，

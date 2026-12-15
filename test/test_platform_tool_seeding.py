@@ -682,6 +682,71 @@ async def test_existing_toolchain_slug_owned_by_other_is_skipped(seed_db, monkey
 
 
 @pytest.mark.asyncio
+async def test_draft_spec_demotes_stale_published_toolchain(
+    seed_db, monkeypatch
+) -> None:
+    """镜像缺失时不能继续公开指向旧 digest 的 toolchain 工具。"""
+    db, _ = seed_db
+    await _add_admin(db)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    await seed_platform_tools(db)
+    await db.commit()
+
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    await seed_platform_tools(db)
+    await db.commit()
+
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "sdf-to-pdb")
+        )
+    ).one()
+    assert tuple(row) == ("draft", False)
+
+
+@pytest.mark.asyncio
+async def test_retire_skips_slug_switched_to_runnable_executor(seed_db, monkeypatch) -> None:
+    """同名工具已切到 k8s_job 时不能被旧 slug 下架逻辑误伤。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+
+    tool = Tool(
+        slug="builtin-sdf-to-pdb",
+        name="migrated",
+        status="published",
+        is_public=True,
+        owner_id=admin.id,
+    )
+    db.add(tool)
+    await db.flush()
+    version = ToolVersion(
+        tool_id=tool.id,
+        version="2.0.0",
+        config={"type": "k8s_job", "image": "registry.example/sdf:1"},
+        is_active=True,
+    )
+    db.add(version)
+    await db.flush()
+    tool.current_version_id = version.id
+    await db.commit()
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "builtin-sdf-to-pdb" not in result["retired"]
+    row = (
+        await db.execute(
+            select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb")
+        )
+    ).one()
+    assert tuple(row) == ("published", True)
+
+
+@pytest.mark.asyncio
 async def test_retire_normalizes_null_is_public(seed_db, monkeypatch) -> None:
     """已是 deprecated 但 is_public 为 NULL 的旧行，播种后归一为 false。"""
     db, _ = seed_db

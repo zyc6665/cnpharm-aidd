@@ -117,6 +117,26 @@ async def _build_standard_input_upload_plan(
         primary_role=primary_role,
         slot_name=slot_name,
     )
+    tool_required_roles = [
+        str(role).strip().lower()
+        for role in (slot.get("required_roles") or [])
+        if str(role).strip()
+    ]
+    if tool_required_roles and primary_role.role not in tool_required_roles:
+        # 直传只能物化一个文件，且必落规范里的 required 主角色（通常是
+        # structure_file）。工具如果额外要求 receptor_pdbqt 这类派生产物，
+        # 直传的原始 PDB 无法满足必须的角色契约——必须在建任务前给出可执行
+        # 提示，而不是让任务进容器后由 runner 拒绝。
+        raise ValidationException(
+            "该输入槽需要工具要求的派生文件角色，不能直接上传原始文件",
+            detail={
+                "input_name": slot_name,
+                "required_roles": tool_required_roles,
+                "uploaded_role": primary_role.role,
+                "suggested_tool_slug": slot.get("suggested_preparation_tool")
+                or slot.get("suggested_preparation_tool_slug"),
+            },
+        )
     unsupported_roles = [
         role.role
         for role in required_roles

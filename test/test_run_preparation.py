@@ -558,6 +558,134 @@ async def test_prepare_run_blocks_raw_artifact_when_prepared_role_required(
 
 
 @pytest.mark.asyncio
+async def test_prepare_run_blocks_raw_artifact_for_toolchain_vina(
+    db_session: AsyncSession,
+) -> None:
+    """标准绑定给 Vina protein 槽时也必须走 required_roles 校验，不能绕过 receptor_pdbqt。"""
+    owner = await _create_owner(db_session)
+    raw_file = await _create_file(
+        db_session, owner, filename="raw-vina.pdb", content=b"ATOM raw\n"
+    )
+    protein_version = await _create_protein_version(
+        db_session,
+        owner,
+        name="raw-vina-protein",
+        roles={"structure_file": raw_file},
+        preparation_status="raw",
+    )
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="vina-docking",
+        provider_type=ToolProviderType.PLATFORM.value,
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "vina-docking"),
+    )
+
+    prepared = await prepare_run(
+        db_session,
+        input=RunPreparationInput(
+            tool=tool,
+            tool_version=version,
+            context=RunContext(
+                surface="tool_detail",
+                user_id=str(owner.id),
+                project_id="project-1",
+            ),
+            params={},
+            file_ids=[],
+            input_bindings={"protein": protein_version.id},
+            standard_input_uploads={},
+        ),
+    )
+
+    assert prepared.ready is False
+    assert prepared.binding_decisions["protein"]["status"] == "needs_preparation"
+    assert (
+        prepared.binding_decisions["protein"]["suggested_tool_slug"]
+        == "protein-preparation"
+    )
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_filters_undeclared_standard_binding_aliases(
+    db_session: AsyncSession,
+) -> None:
+    """标准提交里未声明的 input_bindings 键不能进入 staging 或任务绑定。"""
+    owner = await _create_owner(db_session)
+    protein_file = await _create_file(
+        db_session, owner, filename="protein-preparation-ok.pdb", content=b"ATOM ok\n"
+    )
+    protein_version = await _create_protein_version(
+        db_session,
+        owner,
+        name="protein-for-preparation",
+        roles={"structure_file": protein_file},
+        preparation_status="raw",
+    )
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="protein-preparation",
+        provider_type=ToolProviderType.PLATFORM.value,
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
+    )
+
+    prepared = await prepare_run(
+        db_session,
+        input=RunPreparationInput(
+            tool=tool,
+            tool_version=version,
+            context=RunContext(
+                surface="tool_detail",
+                user_id=str(owner.id),
+                project_id="project-1",
+            ),
+            params={},
+            file_ids=[],
+            input_bindings={"protein": protein_version.id, "protein_pdb": "version-2"},
+            standard_input_uploads={"protein": protein_file.id, "protein_pdb": protein_file.id},
+        ),
+    )
+
+    assert prepared.ready is True
+    assert prepared.input_bindings == {"protein": protein_version.id}
+    assert prepared.standard_input_uploads == {"protein": protein_file.id}
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_rejects_bindings_without_declared_slots(
+    db_session: AsyncSession,
+) -> None:
+    """只提交未声明别名时不能静默丢掉全部输入，应前置报错。"""
+    owner = await _create_owner(db_session)
+    tool, version = await _create_tool(
+        db_session,
+        owner,
+        slug="protein-preparation",
+        provider_type=ToolProviderType.PLATFORM.value,
+        config=next(m["config"] for m in TOOLCHAIN_TOOL_MODELS if m["slug"] == "protein-preparation"),
+    )
+
+    with pytest.raises(ValidationException, match="缺少工具声明的输入槽位"):
+        await prepare_run(
+            db_session,
+            input=RunPreparationInput(
+                tool=tool,
+                tool_version=version,
+                context=RunContext(
+                    surface="tool_detail",
+                    user_id=str(owner.id),
+                    project_id="project-1",
+                ),
+                params={},
+                file_ids=[],
+                input_bindings={"protein_pdb": "version-2"},
+                standard_input_uploads={},
+            ),
+        )
+
+
+@pytest.mark.asyncio
 async def test_prepare_run_keeps_toolchain_standard_upload(
     db_session: AsyncSession,
 ) -> None:

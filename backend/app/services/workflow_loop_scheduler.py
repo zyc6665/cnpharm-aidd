@@ -196,6 +196,8 @@ async def schedule_loop_node(
                         input_bindings=prepared.input_bindings,
                         standard_input_uploads=prepared.standard_input_uploads,
                     ),
+                    # 循环体按 run 内固化版本执行，不受实时版本状态变化影响。
+                    allow_historical_version=True,
                 )
         except QuotaExceededException as exc:
             # As with map items: a mid-batch rejection must not discard the

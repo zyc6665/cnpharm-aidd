@@ -238,6 +238,8 @@ async def schedule_map_node(
                         input_bindings=task_input_bindings,
                         standard_input_uploads=standard_input_uploads,
                     ),
+                    # map 子项按 run 内固化版本执行，不受实时版本状态变化影响。
+                    allow_historical_version=True,
                 )
         except QuotaExceededException as exc:
             # Capacity rejection can arrive after an earlier item was already
