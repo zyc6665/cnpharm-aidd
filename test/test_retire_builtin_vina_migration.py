@@ -1,0 +1,116 @@
+"""20261215_01：无条件下架 builtin-vina-docking 旧行。"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "backend"
+    / "alembic"
+    / "versions"
+    / "20261215_01_retire_builtin_vina.py"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("migration_20261215_01", MIGRATION)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_engine(tmp_path):
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'retire_vina.db'}")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                "CREATE TABLE tools (id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), "
+                "status VARCHAR(64), is_public BOOLEAN)"
+            )
+        )
+    return engine
+
+
+def test_migration_constants() -> None:
+    module = _load()
+    assert module.revision == "20261215_01"
+    assert module.down_revision == "20261212_01"
+    assert module.SLUG == "builtin-vina-docking"
+    # 独立备份表，避免与 20261212_01 的 downgrade 互相删除备份。
+    assert module.BACKUP_TABLE != "builtin_tool_deprecation_backup"
+
+
+def test_upgrade_deprecates_unconditionally_even_without_replacement(tmp_path) -> None:
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','builtin-vina-docking','published',1)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["builtin-vina-docking"] == "deprecated:0"
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.downgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["builtin-vina-docking"] == "published:1"
+
+
+def test_upgrade_is_idempotent_and_downgrade_restores_first_backup(tmp_path) -> None:
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','builtin-vina-docking','published',1)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+        # 第二次 upgrade 时行已 deprecated，不应覆盖首次备份的 published 状态。
+        module.upgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["builtin-vina-docking"] == "deprecated:0"
+
+    with engine.begin() as conn:
+        module.op = Operations(MigrationContext.configure(conn))
+        module.downgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["builtin-vina-docking"] == "published:1"
+
+
+def test_missing_slug_is_noop(tmp_path) -> None:
+    module = _load()
+    engine = _make_engine(tmp_path)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO tools VALUES ('1','vina-docking','published',1)"
+        )
+        module.op = Operations(MigrationContext.configure(conn))
+        module.upgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["vina-docking"] == "published:1"
+        assert module.BACKUP_TABLE not in sa.inspect(conn).get_table_names()
+        module.downgrade()
+        rows = dict(
+            conn.exec_driver_sql("SELECT slug, status || ':' || is_public FROM tools").fetchall()
+        )
+        assert rows["vina-docking"] == "published:1"

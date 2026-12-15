@@ -525,29 +525,28 @@ async def test_toolchain_tools_transition_from_draft_to_published_on_image_injec
 async def test_retires_old_builtin_only_after_replacement_is_published(seed_db, monkeypatch) -> None:
     db, _ = seed_db
     admin = await _add_admin(db)
-    # 先造已发布的旧行（含 builtin-vina-docking：本 PR 已删其 builtin 执行器），
-    # 新工具在无镜像时是草稿 -> 不应下架
-    retired_slugs = ("builtin-sdf-to-pdb", "builtin-vina-docking")
-    db.add_all(
-        [
-            Tool(slug=slug, name="old", status="published", is_public=True, owner_id=admin.id)
-            for slug in retired_slugs
-        ]
+    # 先造一条已发布的旧行，新工具在无镜像时是草稿 -> 不应下架
+    db.add(
+        Tool(
+            slug="builtin-sdf-to-pdb",
+            name="old",
+            status="published",
+            is_public=True,
+            owner_id=admin.id,
+        )
     )
     await db.commit()
     monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
     monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
     await seed_platform_tools(db)
-    for slug in retired_slugs:
-        row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == slug))).one()
-        assert tuple(row) == ("published", True)
+    row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
+    assert tuple(row) == ("published", True)
 
     monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64)
     monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
     await seed_platform_tools(db)
-    for slug in retired_slugs:
-        row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == slug))).one()
-        assert tuple(row) == ("deprecated", False)
+    row = (await db.execute(select(Tool.status, Tool.is_public).where(Tool.slug == "builtin-sdf-to-pdb"))).one()
+    assert tuple(row) == ("deprecated", False)
 
 
 def test_each_toolchain_manifest_validates_as_standard_package() -> None:

@@ -1,0 +1,86 @@
+"""下架 builtin-vina-docking 旧工具行
+
+Revision ID: 20261215_01
+Revises: 20261212_01
+Create Date: 2026-12-15
+
+PR #428（toolchain 拆分 4/5）删除了 builtin 执行器，`builtin-vina-docking` 的旧行
+若继续 ``published``，前端对接页仍会以该 slug 判定「内置 Vina」可用，用户选中后
+提交必得 422。20261212_01 当时刻意保留了该行等前端切换；但执行器已随本 PR 删除，
+不能再留「UI 可选、提交必失败」的窗口。本迁移**无条件**下架该行（不依赖
+``vina-docking`` 是否已发布），让前端落到未注册态（disabled + 提示）；正式入口
+由 PR5 前端切到 ``vina-docking`` 后恢复。
+
+与 20261212_01 使用独立的备份表，避免两段迁移的 downgrade 互相删除对方的备份。
+"""
+
+from __future__ import annotations
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "20261215_01"
+down_revision = "20261212_01"
+branch_labels = None
+depends_on = None
+
+SLUG = "builtin-vina-docking"
+BACKUP_TABLE = "builtin_vina_deprecation_backup"
+
+
+def _has_tools(bind) -> bool:
+    tables = set(sa.inspect(bind).get_table_names())
+    if "tools" not in tables:
+        return False
+    columns = {column["name"] for column in sa.inspect(bind).get_columns("tools")}
+    return {"status", "is_public"} <= columns
+
+
+def upgrade() -> None:
+    bind = op.get_bind()
+    if not _has_tools(bind):
+        return
+    row = bind.execute(
+        sa.text("SELECT id FROM tools WHERE slug = :slug"), {"slug": SLUG}
+    ).first()
+    if row is None:
+        return
+    bind.execute(
+        sa.text(
+            f"CREATE TABLE IF NOT EXISTS {BACKUP_TABLE} ("
+            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+        )
+    )
+    bind.execute(
+        sa.text(
+            f"INSERT INTO {BACKUP_TABLE} (id, slug, status, is_public) "
+            "SELECT id, slug, status, is_public FROM tools WHERE slug = :slug "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"slug": SLUG},
+    )
+    bind.execute(
+        sa.text(
+            "UPDATE tools SET status = 'deprecated', is_public = false "
+            "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true)"
+        ),
+        {"slug": SLUG},
+    )
+
+
+def downgrade() -> None:
+    bind = op.get_bind()
+    if not _has_tools(bind):
+        return
+    if BACKUP_TABLE not in set(sa.inspect(bind).get_table_names()):
+        # 没有备份说明本次 upgrade 没有备份过任何行，不擅自改状态。
+        return
+    bind.execute(
+        sa.text(
+            "UPDATE tools SET "
+            "status = (SELECT b.status FROM " + BACKUP_TABLE + " AS b WHERE b.id = tools.id), "
+            "is_public = (SELECT b.is_public FROM " + BACKUP_TABLE + " AS b WHERE b.id = tools.id) "
+            f"WHERE EXISTS (SELECT 1 FROM {BACKUP_TABLE} AS b WHERE b.id = tools.id)"
+        )
+    )
+    bind.execute(sa.text(f"DROP TABLE {BACKUP_TABLE}"))
