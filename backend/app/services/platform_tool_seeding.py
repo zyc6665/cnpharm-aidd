@@ -589,6 +589,24 @@ def _load_head_models() -> dict[str, dict]:
     return models
 
 
+def _toolchain_image_unverified_reason() -> str:
+    """说明当前 toolchain 镜像为什么处于草稿/不可公开态，用于降级告警日志。"""
+    image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
+    if not image or image == TOOLCHAIN_IMAGE_PLACEHOLDER:
+        return "AIDD_TOOLCHAIN_IMAGE 未配置或仍为占位符"
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", image):
+        return "AIDD_TOOLCHAIN_IMAGE 不是合法的 @sha256 摘要格式"
+    if os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").lower() != "true":
+        return "AIDD_TOOLCHAIN_IMAGE_VERIFIED 未设为 true"
+    return "toolchain 镜像未通过验证"
+
+
+def _legacy_builtin_retire_enabled() -> bool:
+    """是否允许播种期自动下架已退役的 builtin 执行器旧行。"""
+    raw = os.environ.get("AIDD_LEGACY_BUILTIN_RETIRE", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _spec_from_model(model: dict) -> PlatformToolSpec:
     """通用 spec 构造器：所有工具（含原有 4 个）统一从 model dict 生成落库定义。
 
@@ -1030,6 +1048,12 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
                 # 镜像未配置/未验证时，旧 published toolchain 版本仍指向旧 digest：
                 # 若继续公开，目录可选但提交会落到旧 runner（或不存在的镜像）。
                 # 因此把它降为 draft + 私有，等新镜像验证后再由下一轮 seeding 发布。
+                downgrade_reason = _toolchain_image_unverified_reason()
+                logger.warning(
+                    "平台工具 seeding 将已发布工具 %s 降级为 draft/私有：%s",
+                    spec.slug,
+                    downgrade_reason,
+                )
                 bind.execute(
                     sa.text(
                         "UPDATE tools SET status = 'draft', is_public = false, updated_at = :now "
@@ -1072,44 +1096,49 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
         existing.append(spec.slug)
 
     retired: list[str] = []
-    bind.execute(
-        sa.text(
-            "CREATE TABLE IF NOT EXISTS deprecated_builtin_tool_backup ("
-            "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+    if not _legacy_builtin_retire_enabled():
+        logger.warning(
+            "AIDD_LEGACY_BUILTIN_RETIRE=false，跳过旧内置工具播种期下架（仅建议用于回滚保活窗口）"
         )
-    )
-    for old_slug, _new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
-        # 只下架当前版本仍是旧 builtin 执行器的行；若管理员已把同名工具切到
-        # k8s_job/ssh 等可运行执行器，不能再按 slug 无条件隐藏。
-        old_row = bind.execute(
-            sa.text("SELECT id, current_version_id FROM tools WHERE slug = :slug"),
-            {"slug": old_slug},
-        ).first()
-        if old_row is not None:
-            old_config = _load_existing_config(bind, old_row[1])
-            if old_config and not is_retired_builtin(old_config):
-                continue
-        # 旧内置执行器已从代码中删除，旧行即使保留也无法执行；只要还被公开
-        # 就会形成「目录可选、提交必 422」的窗口，因此下架必须无条件，不能
-        # 依赖替代镜像本轮是否已发布（镜像未就绪时宁可暂时没有该工具）。
-        if "deprecated_builtin_tool_backup" in set(sa.inspect(bind).get_table_names()):
-            bind.execute(
-                sa.text(
-                    "INSERT INTO deprecated_builtin_tool_backup (id, slug, status, is_public) "
-                    "SELECT id, slug, status, is_public FROM tools WHERE slug = :slug "
-                    "ON CONFLICT (id) DO NOTHING"
-                ),
-                {"slug": old_slug},
-            )
-        result = bind.execute(
+    else:
+        bind.execute(
             sa.text(
-                "UPDATE tools SET status = 'deprecated', is_public = false, updated_at = :now "
-                "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true OR is_public IS NULL)"
-            ),
-            {"slug": old_slug, "now": now},
+                "CREATE TABLE IF NOT EXISTS deprecated_builtin_tool_backup ("
+                "id VARCHAR(64) PRIMARY KEY, slug VARCHAR(255), status VARCHAR(64), is_public BOOLEAN)"
+            )
         )
-        if result.rowcount:
-            retired.append(old_slug)
+        for old_slug, _new_slug in RETIRED_BUILTIN_REPLACEMENTS.items():
+            # 只下架当前版本仍是旧 builtin 执行器的行；若管理员已把同名工具切到
+            # k8s_job/ssh 等可运行执行器，不能再按 slug 无条件隐藏。
+            old_row = bind.execute(
+                sa.text("SELECT id, current_version_id FROM tools WHERE slug = :slug"),
+                {"slug": old_slug},
+            ).first()
+            if old_row is not None:
+                old_config = _load_existing_config(bind, old_row[1])
+                if old_config and not is_retired_builtin(old_config):
+                    continue
+            # 旧内置执行器已从代码中删除，旧行即使保留也无法执行；只要还被公开
+            # 就会形成「目录可选、提交必 422」的窗口，因此下架必须无条件，不能
+            # 依赖替代镜像本轮是否已发布（镜像未就绪时宁可暂时没有该工具）。
+            if "deprecated_builtin_tool_backup" in set(sa.inspect(bind).get_table_names()):
+                bind.execute(
+                    sa.text(
+                        "INSERT INTO deprecated_builtin_tool_backup (id, slug, status, is_public) "
+                        "SELECT id, slug, status, is_public FROM tools WHERE slug = :slug "
+                        "ON CONFLICT (id) DO NOTHING"
+                    ),
+                    {"slug": old_slug},
+                )
+            result = bind.execute(
+                sa.text(
+                    "UPDATE tools SET status = 'deprecated', is_public = false, updated_at = :now "
+                    "WHERE slug = :slug AND (status <> 'deprecated' OR is_public = true OR is_public IS NULL)"
+                ),
+                {"slug": old_slug, "now": now},
+            )
+            if result.rowcount:
+                retired.append(old_slug)
 
     _sync_model_family_categories(bind, now)
     return {"created": created, "existing": existing, "skipped": skipped, "retired": retired}

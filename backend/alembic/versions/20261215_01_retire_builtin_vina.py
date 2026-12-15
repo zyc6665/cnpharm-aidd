@@ -12,6 +12,12 @@ PR #428（toolchain 拆分 4/5）删除了 builtin 执行器，`builtin-vina-doc
 由 PR5 前端切到 ``vina-docking`` 后恢复。
 
 与 20261212_01 使用独立的备份表，避免两段迁移的 downgrade 互相删除对方的备份。
+
+回滚口径：``downgrade()`` 仅恢复工具行的 ``status``/``is_public`` 并清理备份表，
+版本配置中的 ``config.type`` 仍是 ``builtin``。因此数据库回滚**仅在与代码同步回滚
+到 #428 之前时持久有效**；若未回滚代码直接重启后端，启动期播种会自动再次下架
+仍指向 retired builtin 的旧行（如需在当前代码版本临时保活，须显式设置环境变量
+``AIDD_LEGACY_BUILTIN_RETIRE=false``）。
 """
 
 from __future__ import annotations
