@@ -541,7 +541,14 @@ def slug_only_tool_definition(pocket_tool: Tool) -> dict:
     }
 
 
-async def create_fake_scheduled_task(*, db, current_user, task_data, direct_runner=None):
+async def create_fake_scheduled_task(
+    *,
+    db,
+    current_user,
+    task_data,
+    direct_runner=None,
+    allow_historical_version: bool = False,
+):
     tool = await db.get(Tool, task_data.tool_id)
     task = Task(
         user_id=current_user.id,
