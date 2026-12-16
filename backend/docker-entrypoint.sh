@@ -20,6 +20,9 @@ case "${ROLE}" in
         if is_truthy "${AUTO_MIGRATE:-false}"; then
             python -m alembic upgrade head
         fi
+        if [ -n "${BOOTSTRAP_ADMIN_USERNAME:-}" ] || [ -n "${BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
+            python -m app.database.bootstrap_admin
+        fi
         exec uvicorn app.main:app \
             --host "${UVICORN_HOST:-0.0.0.0}" \
             --port "${UVICORN_PORT:-8000}" \
@@ -41,8 +44,11 @@ case "${ROLE}" in
     migrate)
         exec python -m alembic upgrade head
         ;;
+    bootstrap-admin)
+        exec python -m app.database.bootstrap_admin
+        ;;
     *)
-        echo "Unsupported SERVICE_ROLE: ${ROLE} (expected: api|worker|beat|migrate)" >&2
+        echo "Unsupported SERVICE_ROLE: ${ROLE} (expected: api|worker|beat|migrate|bootstrap-admin)" >&2
         exit 2
         ;;
 esac

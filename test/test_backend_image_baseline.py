@@ -63,6 +63,8 @@ def _run_entrypoint(
     for key in (
         "SERVICE_ROLE",
         "AUTO_MIGRATE",
+        "BOOTSTRAP_ADMIN_USERNAME",
+        "BOOTSTRAP_ADMIN_PASSWORD",
         "DB_POOL_MODE",
         "UVICORN_HOST",
         "UVICORN_PORT",
@@ -203,6 +205,25 @@ def test_entrypoint_passthrough_preserves_explicit_command(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     assert lines == [
         "celery||-A app.worker.celery_app worker --queues=heavy_compute"
+    ]
+
+
+def test_entrypoint_api_runs_bootstrap_admin_when_configured(tmp_path: Path) -> None:
+    """配置 BOOTSTRAP_ADMIN_* 时，api 角色应在迁移后、uvicorn 前执行 bootstrap_admin。"""
+    result, lines = _run_entrypoint(
+        tmp_path,
+        env_overrides={
+            "SERVICE_ROLE": "api",
+            "AUTO_MIGRATE": "true",
+            "BOOTSTRAP_ADMIN_USERNAME": "admin",
+            "BOOTSTRAP_ADMIN_PASSWORD": "StrongPassword123!",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert lines == [
+        "python||-m alembic upgrade head",
+        "python||-m app.database.bootstrap_admin",
+        "uvicorn||app.main:app --host 0.0.0.0 --port 8000 --workers 4",
     ]
 
 
