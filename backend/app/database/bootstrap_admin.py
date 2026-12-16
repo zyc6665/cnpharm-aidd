@@ -2,7 +2,7 @@
 
 使用方式（仅首次上线时临时配置，建好后删除环境变量）：
     BOOTSTRAP_ADMIN_USERNAME=admin
-    BOOTSTRAP_ADMIN_PASSWORD=<至少 8 位强密码>
+    BOOTSTRAP_ADMIN_PASSWORD=<至少 12 位、不超过 72 UTF-8 字节的强密码>
     BOOTSTRAP_ADMIN_EMAIL=admin@example.com        # 可选
     BOOTSTRAP_ADMIN_DISPLAY_NAME=平台管理员          # 可选
 
@@ -11,8 +11,10 @@
 
 安全与幂等约束：
 - 两个必填变量都未配置时静默退出（退出码 0）；
-- 只配置其一或密码少于 8 位时报错退出（退出码 2）；
-- 若同名或同邮箱账号已存在，直接跳过，绝不覆盖已有密码或角色；
+- 只配置其一、用户名不合法或口令不满足 ``app.pwdpolicy`` 策略（>=12 位且 <=72 字节）
+  时报错退出（退出码 2）；
+- 若同名账号已存在（含多副本并发首启命中唯一索引），幂等跳过，绝不覆盖已有密码或角色；
+- 若同名账号不存在但 ``BOOTSTRAP_ADMIN_EMAIL`` 已被其他账号占用，打印告警并报错退出；
 - 全程绝不打印明文密码。
 """
 
@@ -25,20 +27,22 @@ import re
 import sys
 from collections.abc import Mapping
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import hash_password
+from app.config import settings
 from app.models.users import AuthSource, User, UserRole, UserStatus
+from app.pwdpolicy import validate_password_policy
 
 logger = logging.getLogger(__name__)
 
-_MIN_PASSWORD_LENGTH = 8
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class BootstrapAdminError(ValueError):
-    """引导环境变量非法。"""
+    """引导环境变量非法或冲突。"""
 
 
 def _read_config(
@@ -57,10 +61,10 @@ def _read_config(
         raise BootstrapAdminError(
             "BOOTSTRAP_ADMIN_USERNAME 仅允许字母、数字、点、下划线和连字符（1~64 位）"
         )
-    if len(raw_password) < _MIN_PASSWORD_LENGTH:
-        raise BootstrapAdminError(
-            f"BOOTSTRAP_ADMIN_PASSWORD 长度不能少于 {_MIN_PASSWORD_LENGTH} 位"
-        )
+    try:
+        validate_password_policy(raw_password)
+    except ValueError as exc:
+        raise BootstrapAdminError(f"BOOTSTRAP_ADMIN_PASSWORD 不符合口令策略: {exc}") from None
     raw_email = (env.get("BOOTSTRAP_ADMIN_EMAIL") or "").strip().lower() or None
     display_name = (
         (env.get("BOOTSTRAP_ADMIN_DISPLAY_NAME") or "").strip() or "平台管理员"
@@ -73,23 +77,45 @@ async def ensure_bootstrap_admin(
     *,
     env: Mapping[str, str] | None = None,
 ) -> bool:
-    """幂等引导首个本地管理员；实际创建返回 True，跳过返回 False。"""
+    """幂等引导首个本地管理员；实际创建返回 True，幂等跳过返回 False。"""
     source_env = os.environ if env is None else env
     config = _read_config(source_env)
     if config is None:
         return False
 
-    username, password, email, display_name = config
-    conditions = [func.lower(User.username) == username]
-    if email is not None:
-        conditions.append(func.lower(User.email) == email)
+    if not settings.AUTH_PASSWORD_LOGIN_ENABLED:
+        logger.warning(
+            "当前 AUTH_PASSWORD_LOGIN_ENABLED=false（纯 SSO 模式），引导创建的本地管理员无法通过口令登录"
+        )
 
-    existing = (
-        await db.execute(select(User).where(or_(*conditions)).limit(1))
+    username, password, email, display_name = config
+
+    existing_by_username = (
+        await db.execute(
+            select(User).where(func.lower(User.username) == username).limit(1)
+        )
     ).scalar_one_or_none()
-    if existing is not None:
-        logger.info("引导管理员账号已存在（username=%s），跳过创建", existing.username)
+    if existing_by_username is not None:
+        logger.info(
+            "引导管理员账号已存在（username=%s），跳过创建",
+            existing_by_username.username,
+        )
         return False
+
+    if email is not None:
+        existing_by_email = (
+            await db.execute(
+                select(User).where(func.lower(User.email) == email).limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_by_email is not None:
+            logger.warning(
+                "引导管理员邮箱已被其他账号占用（existing_username=%s），未创建引导管理员",
+                existing_by_email.username,
+            )
+            raise BootstrapAdminError(
+                f"BOOTSTRAP_ADMIN_EMAIL 已被账号 {existing_by_email.username} 占用，未创建引导管理员"
+            )
 
     admin = User(
         username=username,
@@ -101,7 +127,25 @@ async def ensure_bootstrap_admin(
         auth_source=AuthSource.LOCAL.value,
     )
     db.add(admin)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raced = (
+            await db.execute(
+                select(User).where(func.lower(User.username) == username).limit(1)
+            )
+        ).scalar_one_or_none()
+        if raced is not None:
+            logger.info(
+                "并发首启命中唯一索引，引导管理员账号已存在（username=%s），幂等跳过",
+                raced.username,
+            )
+            return False
+        raise BootstrapAdminError(
+            "引导管理员创建时触发唯一约束冲突（可能邮箱已被占用），未创建引导管理员"
+        ) from None
+
     logger.info("已引导创建首个本地管理员账号（username=%s）", username)
     return True
 
