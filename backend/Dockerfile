@@ -125,7 +125,8 @@ RUN cp /app/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh && \
 RUN mkdir -p /app/storage/uploads /app/storage/logs /app/logs/audit && \
     useradd --create-home --shell /usr/sbin/nologin scitool && \
     chown -R scitool:scitool /app/storage /app/logs && \
-    chmod 755 /app/storage /app/logs
+    chmod 755 /app/storage && \
+    chmod 750 /app/logs
 
 # 暴露端口
 EXPOSE 8000

@@ -227,7 +227,8 @@ def test_dockerfile_grants_scitool_write_dirs_for_logs_and_storage() -> None:
     for path in ("/app/storage/uploads", "/app/storage/logs", "/app/logs/audit"):
         assert path in create_block
     assert "chown -R scitool:scitool /app/storage /app/logs" in create_block
-    assert "chmod 755 /app/storage /app/logs" in create_block
+    assert "chmod 755 /app/storage" in create_block
+    assert "chmod 750 /app/logs" in create_block
     assert "USER scitool" in production
 
     assert "/app/logs/audit" in development

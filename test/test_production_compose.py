@@ -68,8 +68,10 @@ def test_production_compose_enables_resource_scheduling_and_beat():
     assert worker_environment["WORKER_CAPABILITY_JSON"]
     assert "$${HOSTNAME}" in worker_environment["WORKER_CAPABILITY_JSON"]
     assert services["celery-beat"]["command"] == (
-        "celery -A app.worker.celery_app beat --loglevel=info"
+        "celery -A app.worker.celery_app beat --loglevel=info "
+        "--schedule=${CELERY_BEAT_SCHEDULE_FILE:-/tmp/celerybeat-schedule}"
     )
+    assert "--schedule=" in services["celery-beat"]["command"]
     assert services["celery-beat"]["environment"]["WORKER_CAPABILITY_HEARTBEAT_QUEUES"] == (
         "default,heavy_compute,gpu_queue"
     )
