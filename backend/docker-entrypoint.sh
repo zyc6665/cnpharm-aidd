@@ -38,8 +38,11 @@ case "${ROLE}" in
         ;;
     beat)
         export DB_POOL_MODE="${DB_POOL_MODE:-null}"
+        # 定时任务均为幂等巡检/对账/指标采集，默认落 /tmp 在容器重启重建 schedule 可接受；
+        # 如需持久化可通过 CELERY_BEAT_SCHEDULE_FILE 覆盖到可写挂载路径。
         exec celery -A app.worker.celery_app beat \
-            --loglevel="${CELERY_LOGLEVEL:-info}"
+            --loglevel="${CELERY_LOGLEVEL:-info}" \
+            --schedule="${CELERY_BEAT_SCHEDULE_FILE:-/tmp/celerybeat-schedule}"
         ;;
     migrate)
         exec python -m alembic upgrade head

@@ -179,7 +179,9 @@ services:
   celery-beat:
     image: scitool-backend:${APP_VERSION:-latest}
     restart: unless-stopped
-    command: celery -A app.worker.celery_app beat --loglevel=info
+    # /app 归 root 所有，非 root 用户 scitool 运行 beat 必须将 schedule 文件显式指向可写目录；
+    # 定时任务均为幂等巡检/对账/指标采集，重启重建 schedule 可接受，如需持久化可通过 CELERY_BEAT_SCHEDULE_FILE 覆盖。
+    command: celery -A app.worker.celery_app beat --loglevel=info --schedule=${CELERY_BEAT_SCHEDULE_FILE:-/tmp/celerybeat-schedule}
     environment:
       <<: *app_environment
       WORKER_CAPABILITY_HEARTBEAT_QUEUES: default,heavy_compute,gpu_queue
