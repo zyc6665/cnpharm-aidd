@@ -72,6 +72,7 @@ def _run_entrypoint(
         "WORKER_LISTEN_QUEUES",
         "CELERY_WORKER_CONCURRENCY",
         "CELERY_LOGLEVEL",
+        "CELERY_BEAT_SCHEDULE_FILE",
     ):
         env.pop(key, None)
 
@@ -184,7 +185,8 @@ def test_entrypoint_beat_and_migrate_roles(tmp_path: Path) -> None:
     )
     assert beat_res.returncode == 0, beat_res.stderr
     assert beat_lines == [
-        "celery|null|-A app.worker.celery_app beat --loglevel=info"
+        "celery|null|-A app.worker.celery_app beat --loglevel=info "
+        "--schedule=/tmp/celerybeat-schedule"
     ]
 
     mig_res, mig_lines = _run_entrypoint(
@@ -193,6 +195,42 @@ def test_entrypoint_beat_and_migrate_roles(tmp_path: Path) -> None:
     )
     assert mig_res.returncode == 0, mig_res.stderr
     assert mig_lines == ["python||-m alembic upgrade head"]
+
+
+def test_entrypoint_beat_schedule_file_can_be_overridden(tmp_path: Path) -> None:
+    """CELERY_BEAT_SCHEDULE_FILE 可覆盖 beat 默认的 --schedule 路径。"""
+    result, lines = _run_entrypoint(
+        tmp_path,
+        env_overrides={
+            "SERVICE_ROLE": "beat",
+            "CELERY_BEAT_SCHEDULE_FILE": "/app/storage/logs/celerybeat-schedule",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert lines == [
+        "celery|null|-A app.worker.celery_app beat --loglevel=info "
+        "--schedule=/app/storage/logs/celerybeat-schedule"
+    ]
+
+
+def test_dockerfile_grants_scitool_write_dirs_for_logs_and_storage() -> None:
+    """生产镜像应预先创建并授权 /app/logs（含 audit）与 /app/storage 给 scitool。"""
+    content = DOCKERFILE_PATH.read_text(encoding="utf-8")
+    production = content.split("FROM python:3.11-slim AS production", 1)[1]
+    create_block = production.split("# 创建非 root 用户和必要的可写目录", 1)[1].split(
+        "EXPOSE", 1
+    )[0]
+    development = content.split("FROM base AS development", 1)[1].split(
+        "FROM python:3.11-slim AS production", 1
+    )[0]
+
+    for path in ("/app/storage/uploads", "/app/storage/logs", "/app/logs/audit"):
+        assert path in create_block
+    assert "chown -R scitool:scitool /app/storage /app/logs" in create_block
+    assert "chmod 755 /app/storage /app/logs" in create_block
+    assert "USER scitool" in production
+
+    assert "/app/logs/audit" in development
 
 
 def test_entrypoint_passthrough_preserves_explicit_command(tmp_path: Path) -> None:

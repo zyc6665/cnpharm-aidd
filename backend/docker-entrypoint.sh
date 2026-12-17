@@ -39,7 +39,8 @@ case "${ROLE}" in
     beat)
         export DB_POOL_MODE="${DB_POOL_MODE:-null}"
         exec celery -A app.worker.celery_app beat \
-            --loglevel="${CELERY_LOGLEVEL:-info}"
+            --loglevel="${CELERY_LOGLEVEL:-info}" \
+            --schedule="${CELERY_BEAT_SCHEDULE_FILE:-/tmp/celerybeat-schedule}"
         ;;
     migrate)
         exec python -m alembic upgrade head

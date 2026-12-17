@@ -76,7 +76,7 @@ RUN pip install --no-cache --no-index --find-links=/wheels -r requirements-dev.t
     rm -rf /wheels
 
 # 创建必要的目录
-RUN mkdir -p /app/storage/uploads /app/storage/logs
+RUN mkdir -p /app/storage/uploads /app/storage/logs /app/logs/audit
 
 # 暴露端口
 EXPOSE 8000
@@ -122,10 +122,10 @@ RUN cp /app/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh && \
     chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # 创建非 root 用户和必要的可写目录
-RUN mkdir -p storage/uploads storage/logs && \
+RUN mkdir -p /app/storage/uploads /app/storage/logs /app/logs/audit && \
     useradd --create-home --shell /usr/sbin/nologin scitool && \
-    chown -R scitool:scitool /app/storage && \
-    chmod 755 /app/storage
+    chown -R scitool:scitool /app/storage /app/logs && \
+    chmod 755 /app/storage /app/logs
 
 # 暴露端口
 EXPOSE 8000
