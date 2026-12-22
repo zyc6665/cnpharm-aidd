@@ -73,6 +73,7 @@ const PocketPicker = defineComponent({
 })
 const ParameterForm = defineComponent({
   props: ['modelValue', 'schema', 'overrides', 'primaryKeys', 'disabled'],
+  emits: ['update:modelValue'],
   template: '<div />'
 })
 const RadioGroup = defineComponent({
@@ -174,6 +175,13 @@ async function chooseFragment(file: File) {
   await chooseUpload('molecule-upload-fragment', file)
 }
 
+async function setParams(patch: Record<string, unknown>) {
+  const form = wrapper.getComponent(ParameterForm)
+  const current = form.props('modelValue') as Record<string, unknown>
+  form.vm.$emit('update:modelValue', { ...current, ...patch })
+  await flushPromises()
+}
+
 beforeEach(async () => {
   localStorage.clear()
   mocks.query = {}
@@ -195,7 +203,8 @@ beforeEach(async () => {
       },
       n_samples: { type: 'integer', default: 5 },
       batch_size: { type: 'integer', default: 4 },
-      num_steps: { type: 'integer', default: 50 },
+      num_steps: { type: 'integer', default: 100 },
+      init_step: { type: 'number', minimum: 0.05, maximum: 1.0, default: 1.0 },
       model_variant: { type: 'string', enum: ['base', 'large'], default: 'base' },
       sbdd_strategy: { type: 'string', enum: ['strategy_a', 'strategy_b'], default: 'strategy_a' },
       pocket_radius: { type: 'number', default: 12 },
@@ -714,7 +723,8 @@ describe('MoleculeGeneration', () => {
     expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
       n_samples: 5,
       batch_size: 4,
-      num_steps: 50,
+      num_steps: 100,
+      init_step: 1.0,
       model_variant: 'base',
       sbdd_strategy: 'strategy_a',
       pocket_radius: 12,
@@ -724,6 +734,10 @@ describe('MoleculeGeneration', () => {
     await get('molecule-mode-optimize').trigger('click')
     expect(hidden('molecule-fragment-section')).toBe(false)
     expect(get('molecule-fragment-section').text()).toContain('design.molecule.fragmentHintOptimize')
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 50,
+      init_step: 0.5
+    })
 
     const ligand = structureFile('ligand.sdf', `${molBlock}\r\n$$$$\r\n`)
     await chooseFragment(ligand)
@@ -742,6 +756,7 @@ describe('MoleculeGeneration', () => {
         n_samples: 5,
         batch_size: 4,
         num_steps: 50,
+        init_step: 0.5,
         model_variant: 'base',
         sbdd_strategy: 'strategy_a',
         pocket_radius: 12,
@@ -752,6 +767,28 @@ describe('MoleculeGeneration', () => {
       }),
       standardInputUploads: { protein_pdb: 'protein', fragment_sdf: 'ligand' }
     }))
+
+    await get('molecule-mode-denovo').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 100,
+      init_step: 1.0
+    })
+  })
+
+  it('preserves manually modified num_steps and init_step across PocketXMol mode switches', async () => {
+    await selectModel(POCKETXMOL)
+    await get('molecule-mode-optimize').trigger('click')
+    await flushPromises()
+    await setParams({ num_steps: 60 })
+
+    await get('molecule-mode-denovo').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 60,
+      init_step: 1.0
+    })
   })
 
   it('preselects the model named by the tool query parameter', async () => {

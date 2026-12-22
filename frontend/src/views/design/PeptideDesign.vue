@@ -124,10 +124,10 @@
           data-testid="peptide-structure-missing"
         />
         <a-alert
-          v-else-if="hasSelection && !hasCenter"
+          v-else-if="hasSelection && !hasPocketReference"
           type="warning"
           show-icon
-          :message="pocketCenterMissingMessage"
+          :message="pocketReferenceMissingMessage"
           class="pocket-alert"
           data-testid="peptide-center-missing"
         />
@@ -259,6 +259,7 @@
     normalizeParameters,
     validateParameters,
     describeParameterError,
+    type ParameterValue,
     type ParameterValues
   } from '@/domain/tools/parameterSchema'
   import type { ResearchProject } from '@/types/projects'
@@ -478,17 +479,29 @@
     )
   })
 
+  /**
+   * 口袋定位依据：中心坐标、项目口袋、参考配体、口袋文件或参考多肽 PDB 任一生效即可，
+   * 后端适配会按 ref_ligand > pocket > peptide_pdb 的优先级解析口袋。
+   */
+  const hasPocketReference = computed(() =>
+    Boolean(
+      hasCenter.value ||
+        pocketSelection.value?.pocketId ||
+        refLigandUpload.value ||
+        pocketPanelState.value.pocketFile ||
+        peptidePdbUpload.value
+    )
+  )
+
   const pocketLabelText = computed(() =>
     activePocketMode.value === 'project'
       ? pocketSelection.value?.pocketLabel || '-'
       : pocketPanelState.value.label
   )
 
-  const pocketCenterMissingMessage = computed(() => {
-    if (activePocketMode.value === 'ref_ligand') return t('design.molecule.missingRefLigand')
-    if (activePocketMode.value === 'coords') return t('design.molecule.missingCoords')
-    return t('design.molecule.pocketMissingCenter')
-  })
+  const pocketReferenceMissingMessage = computed(() =>
+    t('design.peptide.pocketReferenceMissing')
+  )
 
   const structureMissingMessage = computed(() =>
     t(
@@ -567,6 +580,67 @@
     return te(key) ? t(key) : ''
   }
 
+  /** 各多肽模式对齐上游 configs/sample/examples/*.yml 的官方默认参数。 */
+  const PEPTIDE_MODE_DEFAULT_KEYS = [
+    'num_steps',
+    'init_step',
+    'bb_level_min',
+    'sc_level_min'
+  ] as const
+  const DEFAULT_PEPTIDE_MODE_DEFAULTS: Record<string, number> = {
+    num_steps: 100,
+    init_step: 1.0,
+    bb_level_min: 0.0,
+    sc_level_min: 0.0
+  }
+  const PEPTIDE_MODE_DEFAULTS: Record<string, Record<string, number>> = {
+    pep_opt: {
+      num_steps: 30,
+      init_step: 0.3,
+      bb_level_min: 0.8,
+      sc_level_min: 0.2
+    },
+    pep_invfold_bbflex: {
+      num_steps: 100,
+      init_step: 1.0,
+      bb_level_min: 0.95,
+      sc_level_min: 0.0
+    }
+  }
+
+  function peptideModeDefaultsFor(mode: string): Record<string, number> {
+    return PEPTIDE_MODE_DEFAULTS[mode] ?? DEFAULT_PEPTIDE_MODE_DEFAULTS
+  }
+
+  function isUnchangedFromDefault(value: ParameterValue, expected: number): boolean {
+    if (value === undefined || value === null || value === '') return true
+    const numeric = Number(value)
+    return Number.isFinite(numeric) && numeric === expected
+  }
+
+  function applyPeptideModeDefaults(mode: string, previousDefaults: Record<string, number>): void {
+    if (!isStructuralMode.value || !mode) return
+    const properties = schemaProperties.value
+    if (properties.peptide_mode) form.params.peptide_mode = mode
+    const nextDefaults = peptideModeDefaultsFor(mode)
+    for (const field of PEPTIDE_MODE_DEFAULT_KEYS) {
+      if (!properties[field]) continue
+      const previousDefault = previousDefaults[field] ?? DEFAULT_PEPTIDE_MODE_DEFAULTS[field] ?? 0
+      if (isUnchangedFromDefault(form.params[field], previousDefault)) {
+        form.params[field] = nextDefaults[field]
+      }
+    }
+  }
+
+  watch(
+    peptideMode,
+    (mode, previousMode) => {
+      if (!isStructuralMode.value || !mode || mode === previousMode) return
+      applyPeptideModeDefaults(mode, peptideModeDefaultsFor(previousMode || ''))
+    },
+    { flush: 'sync' }
+  )
+
   function syncPeptideMode(restoredValue?: unknown): void {
     const modes = peptideModes.value
     if (!modes.length) {
@@ -610,6 +684,10 @@
     const next: ParameterValues = { ...form.params }
     if (isStructuralMode.value) {
       if (activePeptideMode.value) next.peptide_mode = activePeptideMode.value
+      // 未设置有效中心坐标时绝不提交 0/0/0，交给后端按参考结构解析口袋。
+      delete next.center_x
+      delete next.center_y
+      delete next.center_z
       const center = activeCenter.value
       if (hasCenter.value && center) {
         next.center_x = center.x
@@ -671,7 +749,7 @@
       !resolving.value &&
         !pocketParsing.value &&
         structureReady.value &&
-        hasCenter.value &&
+        hasPocketReference.value &&
         !peptidePdbIssue.value &&
         parameterErrors.value.length === 0
     )
@@ -735,11 +813,6 @@
     return inputSlotNames.value.has(name)
   }
 
-  function toNumber(value: unknown, fallback = 0): number {
-    const parsed = typeof value === 'number' ? value : Number(value)
-    return Number.isFinite(parsed) ? parsed : fallback
-  }
-
   function validate(): string | null {
     if (!projectId.value) return t('design.peptide.projectRequired')
     if (!isStructuralMode.value) {
@@ -750,7 +823,7 @@
       return null
     }
     if (!structureReady.value) return structureMissingMessage.value
-    if (!hasCenter.value) return pocketCenterMissingMessage.value
+    if (!hasPocketReference.value) return pocketReferenceMissingMessage.value
     if (peptidePdbIssue.value) return t(peptidePdbIssue.value)
     if (parameterErrors.value.length > 0) return firstParameterError.value
     return null
@@ -788,11 +861,16 @@
       const center = activeCenter.value
       const normalized = normalizeParameters(peptideSchema.value, effectiveParams.value)
       parameterMemory.persist(normalized)
-      const params = {
-        ...normalized,
-        center_x: toNumber(center?.x, 0),
-        center_y: toNumber(center?.y, 0),
-        center_z: toNumber(center?.z, 0)
+      const params: Record<string, string | number | boolean> = { ...normalized }
+      if (hasCenter.value && center) {
+        const cx = Number(center.x)
+        const cy = Number(center.y)
+        const cz = Number(center.z)
+        if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+          params.center_x = cx
+          params.center_y = cy
+          params.center_z = cz
+        }
       }
 
       let proteinPdbFileId =
@@ -872,6 +950,9 @@
     option => {
       form.params = parameterMemory.restore(option?.parameterSchema ?? null).values
       syncPeptideMode()
+      if (isStructuralMode.value) {
+        applyPeptideModeDefaults(activePeptideMode.value, DEFAULT_PEPTIDE_MODE_DEFAULTS)
+      }
     },
     { immediate: true }
   )

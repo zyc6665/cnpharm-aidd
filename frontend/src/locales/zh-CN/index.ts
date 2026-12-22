@@ -2331,6 +2331,7 @@ export default {
       structuralInputs: '受体蛋白与口袋',
       structureFileHint: '作为受体结构，支持 .pdb / .cif / .ent。',
       structureMissing: '请先选择或上传受体蛋白结构。',
+      pocketReferenceMissing: '请先定位口袋：可输入中心坐标、选择项目口袋，或上传参考配体 / 参考多肽 PDB。',
       peptideMode: '多肽设计模式',
       peptidePdbTitle: '参考多肽结构',
       peptidePdbRequired: '当前模式需要上传参考多肽 PDB 结构。',

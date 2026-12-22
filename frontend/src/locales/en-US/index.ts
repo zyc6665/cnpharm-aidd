@@ -2352,6 +2352,7 @@ export default {
       structuralInputs: 'Receptor protein & pocket',
       structureFileHint: 'Receptor structure; supports .pdb / .cif / .ent.',
       structureMissing: 'Select or upload a receptor protein structure first.',
+      pocketReferenceMissing: 'Define the pocket first: enter center coordinates, pick a project pocket, or upload a reference ligand / reference peptide PDB.',
       peptideMode: 'Peptide design mode',
       peptidePdbTitle: 'Reference peptide structure',
       peptidePdbRequired: 'This mode requires a reference peptide PDB structure.',

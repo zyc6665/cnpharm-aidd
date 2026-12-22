@@ -92,8 +92,10 @@ const pocketxmolTool = {
           peptide_sequence: { type: 'string', default: '' },
           n_samples: { type: 'integer', default: 5 },
           batch_size: { type: 'integer', default: 4 },
-          num_steps: { type: 'integer', default: 50 },
-          init_step: { type: 'integer', default: 0 },
+          num_steps: { type: 'integer', default: 100 },
+          init_step: { type: 'number', minimum: 0.05, maximum: 1.0, default: 1.0 },
+          bb_level_min: { type: 'number', minimum: 0, maximum: 1, default: 0.0 },
+          sc_level_min: { type: 'number', minimum: 0, maximum: 1, default: 0.0 },
           seed: { type: 'integer', default: 0 },
           model_variant: { type: 'string', enum: ['base', 'large'], default: 'base' },
           pocket_radius: { type: 'number', default: 12 },
@@ -364,7 +366,10 @@ describe('PeptideDesign', () => {
       peptide_length: 10,
       n_samples: 5,
       batch_size: 4,
-      num_steps: 50,
+      num_steps: 100,
+      init_step: 1.0,
+      bb_level_min: 0.0,
+      sc_level_min: 0.0,
       model_variant: 'base'
     })
   })
@@ -478,6 +483,109 @@ describe('PeptideDesign', () => {
       center_z: 3
     })
     expect(payload.standardInputUploads).toEqual({ protein_pdb: 'file-protein.pdb' })
+  })
+
+  it('submits with protein_pdb and peptide_pdb only when no center coordinates are set', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-mode-pep_invfold').trigger('click')
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload(
+      'peptide-upload-structure',
+      structureFile('protein-only.pdb', 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n')
+    )
+    await chooseUpload(
+      'peptide-upload-peptide-pdb',
+      structureFile('peptide-only.pdb', 'ATOM      2  CA  GLY A   1       1.000   2.000   3.000  1.00  0.00           C\nEND\n')
+    )
+
+    expect(hidden('peptide-pdb-alert')).toBe(true)
+    expect(hidden('peptide-center-missing')).toBe(true)
+    expect(blocked()).toBe(false)
+
+    await submit().trigger('click')
+    await flushPromises()
+
+    const payload = mocks.submit.mock.calls[0]?.[0]
+    expect(payload.params).toMatchObject({ peptide_mode: 'pep_invfold' })
+    expect(payload.params).not.toHaveProperty('center_x')
+    expect(payload.params).not.toHaveProperty('center_y')
+    expect(payload.params).not.toHaveProperty('center_z')
+    expect(payload.standardInputUploads).toEqual({
+      protein_pdb: 'file-protein-only.pdb',
+      peptide_pdb: 'file-peptide-only.pdb'
+    })
+  })
+
+  it('applies official peptide mode defaults and preserves manual overrides when switching modes', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-mode-pep_opt').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      peptide_mode: 'pep_opt',
+      num_steps: 30,
+      init_step: 0.3,
+      bb_level_min: 0.8,
+      sc_level_min: 0.2
+    })
+
+    await prepareStructuralInputs()
+    await chooseUpload(
+      'peptide-upload-peptide-pdb',
+      structureFile('pep-opt.pdb', 'ATOM      2  CA  GLY A   1       1.000   2.000   3.000  1.00  0.00           C\nEND\n')
+    )
+    expect(blocked()).toBe(false)
+    await submit().trigger('click')
+    await flushPromises()
+
+    const optPayload = mocks.submit.mock.calls[0]?.[0]
+    expect(optPayload.params).toMatchObject({
+      peptide_mode: 'pep_opt',
+      num_steps: 30,
+      init_step: 0.3,
+      bb_level_min: 0.8,
+      sc_level_min: 0.2
+    })
+
+    await get('peptide-mode-pep_invfold_bbflex').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      peptide_mode: 'pep_invfold_bbflex',
+      num_steps: 100,
+      init_step: 1.0,
+      bb_level_min: 0.95,
+      sc_level_min: 0.0
+    })
+
+    await submit().trigger('click')
+    await flushPromises()
+    const bbflexPayload = mocks.submit.mock.calls[1]?.[0]
+    expect(bbflexPayload.params).toMatchObject({
+      peptide_mode: 'pep_invfold_bbflex',
+      num_steps: 100,
+      init_step: 1.0,
+      bb_level_min: 0.95,
+      sc_level_min: 0.0
+    })
+  })
+
+  it('preserves manually modified parameters when switching peptide modes', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-mode-pep_opt').trigger('click')
+    await flushPromises()
+    await setParams({ num_steps: 60 })
+
+    await get('peptide-mode-pep_invfold_bbflex').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      peptide_mode: 'pep_invfold_bbflex',
+      num_steps: 60,
+      init_step: 1.0,
+      bb_level_min: 0.95,
+      sc_level_min: 0.0
+    })
   })
 
   it('resets and restores per-model parameter memory when switching models', async () => {

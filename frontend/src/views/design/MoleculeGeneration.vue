@@ -404,6 +404,7 @@
     normalizeParameters,
     validateParameters,
     describeParameterError,
+    type ParameterValue,
     type ParameterValues
   } from '@/domain/tools/parameterSchema'
   import type {
@@ -703,13 +704,64 @@
     fragmentError.value = ''
   }
 
+  /** 小分子模式对齐上游 configs/sample/examples/*.yml 的官方默认参数。 */
+  const MOLECULE_MODE_DEFAULT_KEYS = ['num_steps', 'init_step'] as const
+  const DEFAULT_MOLECULE_MODE_DEFAULTS: Record<string, number> = {
+    num_steps: 100,
+    init_step: 1.0
+  }
+  const MOLECULE_MODE_DEFAULTS: Record<string, Record<string, number>> = {
+    optimize: {
+      num_steps: 50,
+      init_step: 0.5
+    }
+  }
+
+  function moleculeModeDefaultsFor(mode: string): Record<string, number> {
+    return MOLECULE_MODE_DEFAULTS[mode] ?? DEFAULT_MOLECULE_MODE_DEFAULTS
+  }
+
+  function schemaModeFieldDefaults(): Record<string, number> {
+    const defaults: Record<string, number> = {}
+    for (const field of MOLECULE_MODE_DEFAULT_KEYS) {
+      const raw = schema.value?.properties?.[field]?.default
+      const numeric = Number(raw)
+      defaults[field] = Number.isFinite(numeric)
+        ? numeric
+        : (DEFAULT_MOLECULE_MODE_DEFAULTS[field] ?? 0)
+    }
+    return defaults
+  }
+
+  function isUnchangedFromDefault(value: ParameterValue, expected: number): boolean {
+    if (value === undefined || value === null || value === '') return true
+    const numeric = Number(value)
+    return Number.isFinite(numeric) && numeric === expected
+  }
+
+  function applyMoleculeModeDefaults(mode: string, previousDefaults: Record<string, number>): void {
+    const properties = schema.value?.properties ?? {}
+    const nextDefaults = moleculeModeDefaultsFor(mode)
+    for (const field of MOLECULE_MODE_DEFAULT_KEYS) {
+      if (!properties[field]) continue
+      const previousDefault =
+        previousDefaults[field] ?? DEFAULT_MOLECULE_MODE_DEFAULTS[field] ?? 0
+      if (isUnchangedFromDefault(form.params[field], previousDefault)) {
+        form.params[field] = nextDefaults[field]
+      }
+    }
+  }
+
   function resetGeneration(): void {
     generationMode.value = generationModes.value.find(mode => mode === schema.value?.properties?.generation_mode?.default)
       ?? generationModes.value[0] ?? 'denovo'
     clearFragment()
   }
 
-  watch(generationMode, mode => {
+  watch(generationMode, (mode, previousMode) => {
+    if (supportsGenerationMode.value && mode !== previousMode) {
+      applyMoleculeModeDefaults(mode, moleculeModeDefaultsFor(previousMode || ''))
+    }
     if (mode === 'denovo') {
       clearFragment()
       return
@@ -912,6 +964,9 @@
     if (hasPocketHandoffQuery.value) sourceMode.value = 'project'
     form.params = { ...defaults, ...restored, ...queryParamHints() }
     resetGeneration()
+    if (supportsGenerationMode.value) {
+      applyMoleculeModeDefaults(generationMode.value, schemaModeFieldDefaults())
+    }
   }
 
   function resetParams(): void {
@@ -924,6 +979,9 @@
     }
     form.params = buildDefaultValues(schema.value, { omit: modeParamKeys.value })
     resetGeneration()
+    if (supportsGenerationMode.value) {
+      applyMoleculeModeDefaults(generationMode.value, schemaModeFieldDefaults())
+    }
     restoredFromMemory.value = false
     restoredDiffKeys.value = []
     message.success(t('design.molecule.paramsReset'))
