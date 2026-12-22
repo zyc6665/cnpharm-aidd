@@ -10,6 +10,17 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+# 与 backend/alembic/versions/20261031_09_model_packages.py 等现存种子保持一致的内网镜像仓库。
+REGISTRY = "10.202.2.228:30500"
+_PLACEHOLDER_REGISTRY = "registry.example"
+
+
+def _rewrite_registry(image: str, *, registry: str = REGISTRY) -> str:
+    """将离线参考模板中的占位域名 registry.example 替换为内网镜像仓库地址。"""
+    if image.startswith(f"{_PLACEHOLDER_REGISTRY}/"):
+        return f"{registry}/{image[len(_PLACEHOLDER_REGISTRY) + 1:]}"
+    return image
+
 
 def _build_extended_model(
     manifest: dict[str, Any],
@@ -19,9 +30,25 @@ def _build_extended_model(
     gpu_memory_mb: int,
     memory_gb: int,
     cpu: int = 4,
+    registry: str = REGISTRY,
 ) -> dict[str, Any]:
-    meta = manifest["metadata"]
-    image = manifest["variants"][0]["image"]
+    resolved_manifest = copy.deepcopy(manifest)
+    meta = resolved_manifest["metadata"]
+
+    # 统一改写 primary 与各 variant 的镜像地址，确保 config.image / primary / variants 三处一致。
+    for variant in resolved_manifest.get("variants") or []:
+        if isinstance(variant, dict) and isinstance(variant.get("image"), str):
+            variant["image"] = _rewrite_registry(variant["image"], registry=registry)
+
+    image = resolved_manifest["variants"][0]["image"]
+    primary = (
+        resolved_manifest.get("runtime", {})
+        .get("artifacts", {})
+        .get("primary")
+    )
+    if isinstance(primary, dict) and isinstance(primary.get("image"), str):
+        primary["image"] = image
+
     return {
         "slug": meta["slug"],
         "name": meta["name"],
@@ -39,7 +66,7 @@ def _build_extended_model(
             "timeout_sec": timeout_minutes * 60,
             "gpu_required": True,
             "gpu_memory_required_mb": gpu_memory_mb,
-            "parameters_schema": copy.deepcopy(manifest["parameters_schema"]),
+            "parameters_schema": copy.deepcopy(resolved_manifest["parameters_schema"]),
             "runtime": {},
             "resource_profile": {
                 "tier": "gpu",
@@ -50,7 +77,7 @@ def _build_extended_model(
                 "timeout_minutes": timeout_minutes,
                 "parallelism": 1,
             },
-            "tool_package_manifest": copy.deepcopy(manifest),
+            "tool_package_manifest": resolved_manifest,
         },
     }
 

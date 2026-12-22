@@ -731,6 +731,22 @@ def _is_newer_version(current: Any, target: Any) -> bool:
     return cur_padded > tgt_padded
 
 
+def _is_same_or_newer_base_version(current: Any, target: Any) -> bool:
+    """忽略 ``-k8s-gpu`` / ``+build`` 等后缀，比较基础 semver 是否 >= 目标版本。"""
+    if not isinstance(current, str) or not isinstance(target, str):
+        return False
+    cur_base = re.split(r"[-+]", current.strip(), maxsplit=1)[0]
+    tgt_base = re.split(r"[-+]", target.strip(), maxsplit=1)[0]
+    cur = _parse_semver(cur_base)
+    tgt = _parse_semver(tgt_base)
+    if cur is None or tgt is None:
+        return False
+    width = max(len(cur), len(tgt))
+    cur_padded = cur + (0,) * (width - len(cur))
+    tgt_padded = tgt + (0,) * (width - len(tgt))
+    return cur_padded >= tgt_padded
+
+
 def _canonical_config(raw: Any) -> str | None:
     """把库里读出的 config（可能是 dict 或 JSON 字符串）规范化成可比对字符串。"""
     parsed = _parse_config_dict(raw)
@@ -918,6 +934,22 @@ def _is_up_to_date(bind, spec: PlatformToolSpec, tool_row) -> bool:
             spec.slug,
             version,
             spec.version,
+        )
+        return True
+    if (
+        isinstance(parsed_config, dict)
+        and isinstance(parsed_config.get("tool_package_manifest"), dict)
+        and (
+            "tool_package_source" in parsed_config
+            or (isinstance(version, str) and "-k8s-" in version)
+        )
+        and _is_same_or_newer_base_version(version, spec.version)
+    ):
+        logger.info(
+            "平台工具 %s 已存在通过 ToolPackage 注册且版本不低于 %s 的有效配置（当前 %s），跳过覆写",
+            spec.slug,
+            spec.version,
+            version,
         )
         return True
     if version != spec.version or changelog != spec.changelog:

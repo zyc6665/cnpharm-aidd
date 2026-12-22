@@ -923,6 +923,95 @@ async def test_lddm_and_gnina_seed_as_published_with_valid_package_manifests(
         assert ver.version == exp_ver
         assert ver.is_active is True
         assert timeout_minutes_for(slug) == exp_timeout
-        parsed = ToolPackageManifest.model_validate(ver.config["tool_package_manifest"])
+        assert ver.config["image"].startswith("10.202.2.228:30500/aidd/compute-")
+        assert "@sha256:" in ver.config["image"]
+        assert "registry.example" not in json.dumps(ver.config)
+        manifest = ver.config["tool_package_manifest"]
+        assert manifest["runtime"]["artifacts"]["primary"]["image"] == ver.config["image"]
+        for variant in manifest["variants"]:
+            assert variant["image"] == ver.config["image"]
+        parsed = ToolPackageManifest.model_validate(manifest)
         validation = validate_tool_package(parsed)
         assert validation.is_valid, f"{slug} manifest invalid: {validation.errors}"
+
+
+def test_extended_model_manifests_match_example_tool_yaml() -> None:
+    """P2-1：确保静态播种定义与 example/{lddm,gnina}/tool-package/tool.yaml 保持同步。"""
+    import yaml
+    from app.services.extended_model_tool_definitions import (
+        _GNINA_MANIFEST,
+        _LDDM_MANIFEST,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    lddm_yaml = yaml.safe_load(
+        (repo_root / "example/lddm/tool-package/tool.yaml").read_text(encoding="utf-8")
+    )
+    gnina_yaml = yaml.safe_load(
+        (repo_root / "example/gnina/tool-package/tool.yaml").read_text(encoding="utf-8")
+    )
+    assert _LDDM_MANIFEST == lddm_yaml
+    assert _GNINA_MANIFEST == gnina_yaml
+
+
+@pytest.mark.asyncio
+async def test_existing_k8s_gpu_lddm_is_preserved_and_not_overwritten(
+    seed_db, monkeypatch
+) -> None:
+    """P1-2：存量库中通过 ToolPackage 升级到 1.0.2-k8s-gpu 的 LDDM 不得被启动期播种覆写。"""
+    db, _ = seed_db
+    monkeypatch.setattr(settings, "AIDD_SYSTEM_USER_ID", None)
+    admin = await _add_admin(db)
+
+    existing_config = {
+        "type": "k8s_job",
+        "image": "10.202.2.228:30500/aidd/compute-lddm@sha256:0ae09214d11704dd097ced85e0269484420032cb8fc0ed42ac45b0ba8d8bdb16",
+        "variant": "nvidia-cuda",
+        "resource_profile": "gpu-large",
+        "runtime": {
+            "entrypoint": ["/usr/bin/tini", "--", "/opt/aidd/platform_adaptor/entrypoint.sh"],
+        },
+        "tool_package_source": {
+            "package_slug": "lddm-pocket-ligand-generation",
+            "package_version": "1.0.2",
+        },
+        "tool_package_manifest": {
+            "api_version": "aidd.platform/tool-package",
+            "kind": "ToolPackage",
+            "metadata": {"slug": "lddm-pocket-ligand-generation", "version": "1.0.2"},
+        },
+    }
+    tool = Tool(
+        slug="lddm-pocket-ligand-generation",
+        name="LDDM 口袋条件分子生成",
+        status="published",
+        is_public=True,
+        owner_id=admin.id,
+    )
+    db.add(tool)
+    await db.flush()
+    ver = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.2-k8s-gpu",
+        changelog="迁移 20261201_02 升级后的存量版本",
+        config=existing_config,
+        is_active=True,
+    )
+    db.add(ver)
+    await db.flush()
+    tool.current_version_id = ver.id
+    await db.commit()
+
+    result = await seed_platform_tools(db)
+    await db.commit()
+
+    assert "lddm-pocket-ligand-generation" in result["existing"]
+    refreshed = (
+        await db.execute(select(ToolVersion).where(ToolVersion.id == ver.id))
+    ).scalar_one()
+    assert refreshed.version == "1.0.2-k8s-gpu"
+    assert refreshed.changelog == "迁移 20261201_02 升级后的存量版本"
+    assert refreshed.config["variant"] == "nvidia-cuda"
+    assert refreshed.config["resource_profile"] == "gpu-large"
+    assert refreshed.config["runtime"]["entrypoint"] == existing_config["runtime"]["entrypoint"]
+    assert refreshed.config["tool_package_source"] == existing_config["tool_package_source"]
