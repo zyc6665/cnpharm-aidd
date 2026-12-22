@@ -155,7 +155,11 @@
           </a-radio-group>
         </section>
 
-        <section class="design-section" data-testid="peptide-pdb-section">
+        <section
+          v-if="supportsInputSlot('peptide_pdb') && peptidePdbModeActive"
+          class="design-section"
+          data-testid="peptide-pdb-section"
+        >
           <h3 class="design-section__title">{{ t('design.peptide.peptidePdbTitle') }}</h3>
           <p class="field-hint" data-testid="peptide-pdb-hint">{{ peptidePdbHint }}</p>
           <div class="source-upload">

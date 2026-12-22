@@ -333,7 +333,7 @@ describe('PeptideDesign', () => {
 
     expect(hidden('peptide-section-input')).toBe(false)
     expect(hidden('peptide-mode-section')).toBe(false)
-    expect(hidden('peptide-pdb-section')).toBe(false)
+    expect(hidden('peptide-pdb-section')).toBe(true)
 
     const modes = [
       'pep_denovo',
@@ -349,7 +349,6 @@ describe('PeptideDesign', () => {
       expect(wrapper.find(byId(`peptide-mode-${mode}`)).exists()).toBe(true)
     }
     expect(get('peptide-mode-section').text()).toContain(t('design.peptide.modeTitles.pep_invfold'))
-    expect(get('peptide-pdb-hint').text()).toBe(t('design.peptide.peptidePdbHintOptional'))
 
     const form = wrapper.getComponent(ParameterForm)
     expect(form.props('overrides')).toMatchObject({
