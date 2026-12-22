@@ -51,6 +51,8 @@ EXPECTED_TOOL_SLUGS = frozenset(
         "gmx-mmpbsa",
         "lddm-pocket-ligand-generation",
         "gnina-docking",
+        "pocketxmol-pocket-ligand-generation",
+        "pocketxmol-peptide-design",
         "ligand-preparation",
         "protein-preparation",
         "rdkit-conformer",
@@ -908,6 +910,8 @@ async def test_lddm_and_gnina_seed_as_published_with_valid_package_manifests(
     expected = {
         "lddm-pocket-ligand-generation": ("1.0.2", 720, "molecule_generation"),
         "gnina-docking": ("1.0.0", 240, "docking"),
+        "pocketxmol-pocket-ligand-generation": ("1.0.0", 720, "molecule_generation"),
+        "pocketxmol-peptide-design": ("1.0.0", 720, "peptide_design"),
     }
     for slug, (exp_ver, exp_timeout, exp_cat) in expected.items():
         tool = (await db.execute(select(Tool).where(Tool.slug == slug))).scalar_one()
@@ -936,11 +940,13 @@ async def test_lddm_and_gnina_seed_as_published_with_valid_package_manifests(
 
 
 def test_extended_model_manifests_match_example_tool_yaml() -> None:
-    """P2-1：确保静态播种定义与 example/{lddm,gnina}/tool-package/tool.yaml 保持同步。"""
+    """P2-1：确保静态播种定义与 example/{lddm,gnina,pocketxmol}/tool-package/tool.yaml 保持同步。"""
     import yaml
     from app.services.extended_model_tool_definitions import (
         _GNINA_MANIFEST,
         _LDDM_MANIFEST,
+        _POCKETXMOL_PEPTIDE_MANIFEST,
+        _POCKETXMOL_SMALLMOL_MANIFEST,
     )
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -950,8 +956,58 @@ def test_extended_model_manifests_match_example_tool_yaml() -> None:
     gnina_yaml = yaml.safe_load(
         (repo_root / "example/gnina/tool-package/tool.yaml").read_text(encoding="utf-8")
     )
+    pocketxmol_smallmol_yaml = yaml.safe_load(
+        (repo_root / "example/pocketxmol/smallmol/tool-package/tool.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    pocketxmol_peptide_yaml = yaml.safe_load(
+        (repo_root / "example/pocketxmol/peptide/tool-package/tool.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
     assert _LDDM_MANIFEST == lddm_yaml
     assert _GNINA_MANIFEST == gnina_yaml
+    assert _POCKETXMOL_SMALLMOL_MANIFEST == pocketxmol_smallmol_yaml
+    assert _POCKETXMOL_PEPTIDE_MANIFEST == pocketxmol_peptide_yaml
+
+
+@pytest.mark.asyncio
+async def test_pocketxmol_tools_seed_with_digest_and_manifests(
+    seed_db, monkeypatch
+) -> None:
+    """PocketXMol 两个 ToolPackage 启动期落库为 published，镜像 digest 对齐内网 registry。"""
+    db, _ = seed_db
+    monkeypatch.setattr(settings, "AIDD_SYSTEM_USER_ID", None)
+    await _add_admin(db)
+
+    await seed_platform_tools(db)
+    await db.commit()
+
+    digest = "sha256:7e348f0c13a4abfd98839481467a4242a4d1e91a1e7b67915317c74c738ba730"
+    for slug, family in (
+        ("pocketxmol-pocket-ligand-generation", "molecule_generation"),
+        ("pocketxmol-peptide-design", "peptide_design"),
+    ):
+        tool = (await db.execute(select(Tool).where(Tool.slug == slug))).scalar_one()
+        assert tool.status == "published"
+        assert tool.is_public is True
+        assert tool.category == family
+        ver = (
+            await db.execute(
+                select(ToolVersion).where(ToolVersion.id == tool.current_version_id)
+            )
+        ).scalar_one()
+        assert ver.version == "1.0.0"
+        expected_image = f"10.202.2.228:30500/aidd/compute-pocketxmol@{digest}"
+        assert ver.config["image"] == expected_image
+        assert ver.config["timeout_sec"] == 720 * 60
+        manifest = ver.config["tool_package_manifest"]
+        assert manifest["runtime"]["artifacts"]["primary"]["image"] == expected_image
+        assert manifest["runtime"]["artifacts"]["primary"]["image_digest"] == digest
+        for variant in manifest["variants"]:
+            assert variant["image"] == expected_image
+        assert "registry.example" not in json.dumps(ver.config)
 
 
 @pytest.mark.asyncio

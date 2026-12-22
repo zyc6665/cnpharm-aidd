@@ -1,0 +1,380 @@
+api_version: aidd.platform/tool-package
+kind: ToolPackage
+metadata:
+  slug: pocketxmol-pocket-ligand-generation
+  name: PocketXMol 小分子口袋设计
+  version: 1.0.0
+  description: 基于 PocketXMol（Cell 2026）的 3D 原子相互作用统一生成模型，支持口袋内从头药物设计、片段生长、片段连接、分子优化与分子对接。
+artifacts:
+  inputs:
+  - name: protein_pdb
+    title: 蛋白结构
+    type: protein_structure@1
+    required: true
+    role_preferences:
+    - prepared_pdb
+    - structure_file
+  - name: pocket
+    title: 结合口袋
+    type: binding_pocket@1
+    required: false
+  - name: fragment_sdf
+    title: 片段或配体结构（片段生长 / 片段连接 / 优化 / 对接模式必填）
+    type: ligand_structure@1
+    required: false
+    role_preferences:
+    - structure_file
+    - structure_3d_sdf
+  - name: ref_ligand
+    title: 参考配体（可选；未传时由口袋/输入配体/口袋中心自动确定）
+    type: ligand_structure@1
+    required: false
+    role_preferences:
+    - structure_file
+    - structure_3d_sdf
+  outputs:
+  - name: molecules
+    type: molecule_table@1
+    cardinality: one
+    required: true
+  - name: ligands
+    type: ligand_structure@1
+    cardinality: one
+    required: true
+  - name: report
+    type: run_report@1
+    cardinality: one
+    required: false
+parameters_schema:
+  type: object
+  properties:
+    generation_mode:
+      type: string
+      enum:
+      - denovo
+      - fragment
+      - linking
+      - optimize
+      - dock
+      default: denovo
+      title: 生成模式
+      description: denovo：口袋内从头分子生成（可选 ar 自回归细化 / simple 单次生成）；fragment：固定片段生长（maskfill
+        + variable_mol_size）；linking：在显式分组或至少两个不连通片段之间生成连接子；optimize：全分子（part1_atom_groups
+        留空，task=sbdd）或局部（提供 part1_atom_groups，task=maskfill）优化；dock：口袋内分子对接。
+    model_variant:
+      type: string
+      enum:
+      - pxm_use
+      - pxm
+      default: pxm_use
+      title: 模型权重变体
+      description: pxm_use（默认，推理推荐）或 pxm（通用训练权重），对应 data/trained_models/<variant>/checkpoints/pocketxmol.ckpt。
+    device:
+      type: string
+      enum:
+      - auto
+      - gpu
+      - cpu
+      default: auto
+      title: 计算设备
+      description: auto：有 GPU 时用 cuda:0，否则退回 CPU；gpu 强制 cuda:0；cpu 走 CPU。
+    n_samples:
+      type: integer
+      minimum: 1
+      maximum: 500
+      default: 10
+      title: 生成数量
+      description: 本次生成总数（映射 sample.num_mols）。
+    batch_size:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      title: 并行批大小
+      description: 单批并行采样数（映射 sample.batch_size / --batch_size），运行时自动取 min(batch_size,
+        n_samples)。
+    num_steps:
+      type: integer
+      minimum: 10
+      maximum: 500
+      default: 100
+      title: 采样步数
+      description: 映射 noise.num_steps（10~500）。optimize 模式上游示例推荐 50 步：参数未显式传入时默认 50，显式传入则按传入值忠实执行。
+    init_step:
+      type: number
+      minimum: 0.05
+      maximum: 1.0
+      default: 1.0
+      title: 初始噪声强度
+      description: 映射 noise.init_step（0.05~1.0）。1.0 从纯噪声起步；optimize 模式推荐 0.5（越小越接近输入结构），未显式传入时默认
+        0.5，显式传入则按传入值忠实执行。
+    seed:
+      type: integer
+      minimum: 0
+      default: 2024
+      title: 随机种子
+      description: 映射 sample.seed 与 CLI --seed。
+    pocket_radius:
+      type: number
+      minimum: 5.0
+      maximum: 30.0
+      default: 15.0
+      title: 口袋提取半径（Å）
+      description: 映射 data.pocket_args.radius（5~30）。
+    pocket_criterion:
+      type: string
+      enum:
+      - center_of_mass
+      - min
+      default: center_of_mass
+      title: 口袋距离判据
+      description: 映射 data.pocket_args.criterion：center_of_mass（残基质心）或 min（最近原子）。
+    center_x:
+      type: number
+      title: 口袋中心 X
+      description: 可选；与 center_y/center_z 同时给出时映射 data.pocket_args.pocket_coord 与
+        transforms.featurizer_pocket.center。
+    center_y:
+      type: number
+      title: 口袋中心 Y
+      description: 与 center_x/center_z 同时给出。
+    center_z:
+      type: number
+      title: 口袋中心 Z
+      description: 与 center_x/center_y 同时给出。
+    use_mol_as_pocket_center:
+      type: boolean
+      default: false
+      title: 以输入配体质心为中心
+      description: 映射 transforms.featurizer.mol_as_pocket_center。
+    sbdd_strategy:
+      type: string
+      enum:
+      - ar
+      - simple
+      default: ar
+      title: SBDD 生成策略
+      description: 仅 denovo 生效：ar = 自回归细化（task.transform.name=ar + noise.name=maskfill
+        + ar_config，开销更高）；simple = 单次生成（task.transform.name=sbdd + noise.name=sbdd）。
+    ar_r:
+      type: integer
+      minimum: 1
+      maximum: 10
+      default: 3
+      title: AR 细化半径
+      description: 映射 noise.ar_config.r（仅 denovo+ar，1~10）。
+    ar_threshold_node:
+      type: number
+      minimum: 0.5
+      maximum: 1.0
+      default: 0.98
+      title: AR 原子类型收敛阈值
+      description: 映射 noise.ar_config.threshold_node（仅 denovo+ar）。
+    ar_threshold_pos:
+      type: number
+      minimum: 0.5
+      maximum: 1.0
+      default: 0.91
+      title: AR 坐标收敛阈值
+      description: 映射 noise.ar_config.threshold_pos（仅 denovo+ar）。
+    ar_threshold_bond:
+      type: number
+      minimum: 0.5
+      maximum: 1.0
+      default: 0.98
+      title: AR 键类型收敛阈值
+      description: 映射 noise.ar_config.threshold_bond（仅 denovo+ar）。
+    ar_max_step:
+      type: integer
+      minimum: 1
+      maximum: 30
+      default: 10
+      title: AR 最大细化轮数
+      description: 映射 noise.ar_config.max_ar_step（仅 denovo+ar，1~30）。
+    mol_size_strategy:
+      type: string
+      enum:
+      - mol_atoms_based
+      - pocket_atoms_based
+      default: mol_atoms_based
+      title: 分子尺寸策略
+      description: 映射 transforms.variable_mol_size.num_atoms_distri.strategy。
+    mol_size_mean:
+      type: number
+      minimum: 5.0
+      maximum: 120.0
+      default: 28.0
+      title: 目标原子数均值
+      description: 映射 num_atoms_distri.mean.bias。
+    mol_size_mean_coef:
+      type: number
+      minimum: 0.0
+      maximum: 2.0
+      default: 0.0
+      title: 目标原子数均值系数
+      description: 映射 num_atoms_distri.mean.coef。
+    mol_size_std:
+      type: number
+      minimum: 0.0
+      maximum: 30.0
+      default: 2.0
+      title: 目标原子数标准差
+      description: 映射 num_atoms_distri.std.bias（std.coef 固定为 0.0）。
+    mol_size_min:
+      type: integer
+      minimum: 2
+      maximum: 100
+      default: 5
+      title: 最少原子数
+      description: 映射 num_atoms_distri.min。
+    part1_pert:
+      type: string
+      enum:
+      - fixed
+      - free
+      - small
+      default: fixed
+      title: 片段扰动模式
+      description: fragment/linking/optimize(partial) 映射 task.transform.settings.part1_pert；denovo+ar
+        上游仅支持 small/free，默认按 small 执行（fixed 不支持）；denovo+simple 与 dock 忽略。
+    part1_from_prior:
+      type: boolean
+      default: false
+      title: 片段从先验分布初始化
+      description: 仅 part1_pert=free 生效，映射 noise.prior.part1.from_prior（true 从未知位姿先验采样，false
+        从输入坐标起步）。
+    part1_level_min:
+      type: number
+      minimum: 0.0
+      maximum: 1.0
+      default: 0.0
+      title: 片段信息水平下限
+      description: 映射 noise.level.part1.min（0~1）。默认 0.0 表示采用模式官方默认：denovo+ar=0.6、part1_pert=small=0.8、其余=0.0；填
+        >0 的值则显式覆盖。
+    part1_atom_groups:
+      type: string
+      default: ''
+      title: 已知片段原子分组
+      description: 如 `0-6;23-37`（分号分组；组内支持逗号/空格与 `a-b` 区间），映射 preset_partition.grouped_node_p1
+        并写入 variable_mol_size.not_remove。留空时 fragment/linking 自动按输入 SDF 连通分量提取；linking
+        要求连通分量数或显式分组数 >= 2；optimize 留空走全分子优化、填写则走局部优化。
+    anchor_atom_groups:
+      type: string
+      default: ''
+      title: 连接锚点原子分组
+      description: 如 `6;23`，映射 preset_partition.grouped_anchor_p1 并设置 settings.known_anchor={all:1}；留空则
+        known_anchor={none:1}。
+    ligand_smiles:
+      type: string
+      default: ''
+      title: 对接配体 SMILES
+      description: 仅 dock 可选：直接用 SMILES 作为 data.input_ligand，与 fragment_sdf 二选一。SMILES
+        输入建议同时提供口袋/参考配体或口袋中心。
+    dock_noise_mode:
+      type: string
+      enum:
+      - free
+      - flexible
+      default: free
+      title: 对接噪声模式
+      description: 仅 dock 生效：free=高斯位置噪声（settings.free=1），flexible=柔性噪声（settings.flexible=1）。
+    fixed_atoms:
+      type: string
+      default: ''
+      title: 对接固定原子
+      description: 仅 dock 生效：0 基原子索引（如 `0,1` 或 `0-3`），映射 task.transform.fix_some.atom
+        与 noise.pre_process=fix_some。
+    atom_space_constraints:
+      type: string
+      default: ''
+      title: 对接空间约束
+      description: 仅 dock 生效：JSON 数组如 `[{"atom":0,"coord":[x,y,z],"radius":2.0}]`，映射
+        noise.post_process={name:know_some, atom_space:[...]}；coord 可省略表示沿用输入配体坐标。
+    save_traj_prob:
+      type: number
+      minimum: 0.0
+      maximum: 1.0
+      default: 0.0
+      title: 轨迹保存比例
+      description: 映射 sample.save_traj_prob（0 不保存，1 保存全部轨迹到 artifacts/trajectories）。
+    run_tuned_ranker:
+      type: boolean
+      default: false
+      title: 运行 tuned ranker 重打分
+      description: 采样完成后运行 scripts/believe_use_pdb.py（configs/sample/confidence/tuned_cfd.yml），将
+        tuned_cfd 列合并进 molecules 表与 report。
+  additionalProperties: false
+adapter:
+  input:
+  - input: protein_pdb
+    method: mount_protein_structure_pdb
+  - input: pocket
+    method: mount_binding_pocket_primary_pdb_and_metadata
+  - input: fragment_sdf
+    method: mount_ligand_structure_sdf
+  - input: ref_ligand
+    method: mount_reference_ligand_sdf
+  output:
+  - output: molecules
+    method: collect_generated_molecule_table
+    validator_profile: molecule_table_v1_core
+  - output: ligands
+    method: collect_combined_ligand_sdf
+    validator_profile: ligand_structure_v1_core
+  - output: report
+    method: collect_adapter_report_json
+    validator_profile: run_report_v1_core
+exposure:
+  agent: true
+  workflow: true
+  direct_run: true
+runtime:
+  python: '3.11'
+  cuda: '12.4'
+  executor_support:
+  - k8s_job
+  selection_policy: prefer container image by immutable digest; pocketxmol code, weights
+    (pxm/pxm_use/tuned_ranker) and data/ccd bundled in image
+  artifacts:
+    primary:
+      kind: container
+      image: registry.example/aidd/compute-pocketxmol:1.0.0
+      image_digest: sha256:7e348f0c13a4abfd98839481467a4242a4d1e91a1e7b67915317c74c738ba730
+      includes:
+      - python
+      - cuda_runtime
+      - dependencies
+      - runtime_wrapper
+      - weights
+    fallback:
+      kind: conda_pack
+      uri: artifacts://model-envs/pocketxmol-pocket-ligand-generation/1.0.0/conda-env.tar.gz
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      includes:
+      - python
+      - dependencies
+  cache_policy:
+    key_fields:
+    - metadata.slug
+    - metadata.version
+    - runtime.artifacts.selected.digest_or_sha256
+    mutable_host_paths_forbidden: true
+variants:
+- name: nvidia-cuda
+  accelerator: nvidia_cuda
+  executor_types:
+  - container
+  image: registry.example/aidd/compute-pocketxmol@sha256:7e348f0c13a4abfd98839481467a4242a4d1e91a1e7b67915317c74c738ba730
+  entrypoint:
+  - /usr/bin/tini
+  - --
+  - /opt/aidd/platform_adaptor/entrypoint.sh
+  resources:
+    cpu: 4
+    memory_mb: 16384
+    gpu_memory_mb: 16384
+    devices:
+    - nvidia.com/gpu
+    driver: '>=535'
+  validation_status: unvalidated
+  hardware_validated: false

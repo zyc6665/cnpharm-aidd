@@ -86,6 +86,8 @@ REQUIRED_TOOL_SLUGS = (
     "gmx-mmpbsa",
     "lddm-pocket-ligand-generation",
     "gnina-docking",
+    "pocketxmol-pocket-ligand-generation",
+    "pocketxmol-peptide-design",
     # 原内置工具（抽离到通用 toolchain 镜像，标准 Tool Package 注册）
     "ligand-preparation",
     "protein-preparation",
@@ -107,6 +109,8 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     # 分子生成：Pocket2Mol 逐分子串行采样，100 分子实测需要 40 分钟以上。
     "pocket2mol-pocket-ligand-generation": 720,
     "lddm-pocket-ligand-generation": 720,
+    "pocketxmol-pocket-ligand-generation": 720,
+    "pocketxmol-peptide-design": 720,
     # MD：轨迹长度由用户决定，长轨迹跑几小时到几天都正常。
     "gromacs-md": 4320,
     "gmx-mmpbsa": 1440,
