@@ -62,6 +62,7 @@ import sqlalchemy as sa
 from app.common.time import utcnow
 from app.config import settings
 from app.execution.executor_types import is_retired_builtin
+from app.services.extended_model_tool_definitions import EXTENDED_MODEL_TOOL_MODELS
 from app.services.toolchain_tool_definitions import TOOLCHAIN_IMAGE_PLACEHOLDER, TOOLCHAIN_TOOL_MODELS
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,8 @@ REQUIRED_TOOL_SLUGS = (
     "therapainter-peptide-prediction",
     "gromacs-md",
     "gmx-mmpbsa",
+    "lddm-pocket-ligand-generation",
+    "gnina-docking",
     # 原内置工具（抽离到通用 toolchain 镜像，标准 Tool Package 注册）
     "ligand-preparation",
     "protein-preparation",
@@ -103,6 +106,7 @@ REQUIRED_TOOL_SLUGS = (
 TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     # 分子生成：Pocket2Mol 逐分子串行采样，100 分子实测需要 40 分钟以上。
     "pocket2mol-pocket-ligand-generation": 720,
+    "lddm-pocket-ligand-generation": 720,
     # MD：轨迹长度由用户决定，长轨迹跑几小时到几天都正常。
     "gromacs-md": 4320,
     "gmx-mmpbsa": 1440,
@@ -115,6 +119,7 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     "therapainter-peptide-prediction": 240,
     # 虚拟筛选：对接是 CPU 任务，分子数上千时要几十分钟。
     "autodock-vina-docking": 240,
+    "gnina-docking": 240,
     # 原内置轻工具：单次执行远小于 60 分钟，统一按平台默认上限登记
     "ligand-preparation": 60,
     "protein-preparation": 60,
@@ -521,6 +526,10 @@ def _load_head_models() -> dict[str, dict]:
             if spec.get("new_changelog") is not None:
                 model["changelog"] = spec["new_changelog"]
 
+    # 扩展计算模型（LDDM / GNINA）：静态 Python 定义，启动期幂等落库为 published。
+    for model in EXTENDED_MODEL_TOOL_MODELS:
+        models[model["slug"]] = copy.deepcopy(model)
+
     # 通用 toolchain 工具：定义是静态 Python 数据，不再从迁移模块加载。
     image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
     for model in TOOLCHAIN_TOOL_MODELS:
@@ -722,6 +731,22 @@ def _is_newer_version(current: Any, target: Any) -> bool:
     return cur_padded > tgt_padded
 
 
+def _is_same_or_newer_base_version(current: Any, target: Any) -> bool:
+    """忽略 ``-k8s-gpu`` / ``+build`` 等后缀，比较基础 semver 是否 >= 目标版本。"""
+    if not isinstance(current, str) or not isinstance(target, str):
+        return False
+    cur_base = re.split(r"[-+]", current.strip(), maxsplit=1)[0]
+    tgt_base = re.split(r"[-+]", target.strip(), maxsplit=1)[0]
+    cur = _parse_semver(cur_base)
+    tgt = _parse_semver(tgt_base)
+    if cur is None or tgt is None:
+        return False
+    width = max(len(cur), len(tgt))
+    cur_padded = cur + (0,) * (width - len(cur))
+    tgt_padded = tgt + (0,) * (width - len(tgt))
+    return cur_padded >= tgt_padded
+
+
 def _canonical_config(raw: Any) -> str | None:
     """把库里读出的 config（可能是 dict 或 JSON 字符串）规范化成可比对字符串。"""
     parsed = _parse_config_dict(raw)
@@ -909,6 +934,22 @@ def _is_up_to_date(bind, spec: PlatformToolSpec, tool_row) -> bool:
             spec.slug,
             version,
             spec.version,
+        )
+        return True
+    if (
+        isinstance(parsed_config, dict)
+        and isinstance(parsed_config.get("tool_package_manifest"), dict)
+        and (
+            "tool_package_source" in parsed_config
+            or (isinstance(version, str) and "-k8s-" in version)
+        )
+        and _is_same_or_newer_base_version(version, spec.version)
+    ):
+        logger.info(
+            "平台工具 %s 已存在通过 ToolPackage 注册且版本不低于 %s 的有效配置（当前 %s），跳过覆写",
+            spec.slug,
+            spec.version,
+            version,
         )
         return True
     if version != spec.version or changelog != spec.changelog:
