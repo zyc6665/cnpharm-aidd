@@ -1,6 +1,6 @@
 <template>
   <main class="design-page" data-testid="peptide-design-page">
-    <AppPageHeader :title="t('design.peptide.title')" :subtitle="t('design.peptide.subtitle')" show-back />
+    <AppPageHeader :title="pageTitle" :subtitle="pageSubtitle" show-back />
 
     <a-spin :spinning="resolving">
       <a-alert
@@ -11,12 +11,18 @@
         data-testid="peptide-tool-error"
       />
 
-      <section class="design-section">
+      <section class="design-section" data-testid="peptide-section-model">
         <h3 class="design-section__title">{{ t('design.modelSelect.label') }}</h3>
-        <ModelSelect v-model="selectedSlug" :options="modelOptions" :loading="modelLoading" />
+        <ModelSelect
+          v-model="selectedSlug"
+          :options="modelOptions"
+          :loading="modelLoading"
+          :disabled="submitting"
+        />
       </section>
 
-      <section class="design-section">
+      <!-- 纯序列模式（如 TheraPainter）：保持既有项目选择与参数交互 -->
+      <section v-if="!isStructuralMode" class="design-section" data-testid="peptide-section-project">
         <h3 class="design-section__title">{{ t('design.peptide.project') }}</h3>
         <a-select
           v-model:value="projectId"
@@ -24,19 +30,188 @@
           :placeholder="t('design.peptide.projectPlaceholder')"
           show-search
           option-filter-prop="label"
+          :disabled="submitting"
           data-testid="peptide-project"
         />
       </section>
 
-      <section class="design-section">
+      <!-- 靶点口袋条件多肽设计模式（如 PocketXMol）：受体蛋白 + 口袋 + 多肽模式 + 参考肽链 -->
+      <template v-else>
+        <section class="design-section" data-testid="peptide-section-input">
+          <h3 class="design-section__title">{{ t('design.peptide.structuralInputs') }}</h3>
+          <div class="input-stack">
+            <div class="source-field">
+              <span class="source-label">{{ t('design.peptide.project') }}</span>
+              <a-select
+                v-model:value="projectId"
+                class="source-control"
+                show-search
+                option-filter-prop="label"
+                :options="projectOptions"
+                :placeholder="t('design.peptide.projectPlaceholder')"
+                :disabled="submitting"
+                data-testid="peptide-project"
+              />
+            </div>
+
+            <div class="input-block">
+              <div class="input-block__header">
+                <span class="source-label">{{ t('design.molecule.receptorSource') }}</span>
+                <a-radio-group
+                  v-model:value="sourceMode"
+                  size="small"
+                  button-style="solid"
+                  :disabled="submitting"
+                  data-testid="peptide-source-mode"
+                >
+                  <a-radio-button value="project">{{ t('design.molecule.sourceProject') }}</a-radio-button>
+                  <a-radio-button value="upload">{{ t('design.molecule.sourceUpload') }}</a-radio-button>
+                </a-radio-group>
+              </div>
+
+              <div v-if="sourceMode === 'project'" class="source-body">
+                <PocketPicker
+                  v-model="pocketSelection"
+                  :default-project-id="defaultProjectId"
+                  :project-id="projectId"
+                  :initial-target-id="initialTargetId"
+                  :initial-protein-id="initialProteinId"
+                  :initial-structure-id="initialStructureId"
+                  :initial-pocket-id="initialPocketId"
+                  hide-project-select
+                  :hide-pocket-select="activePocketMode !== 'project'"
+                  @structure-change="handleProjectStructureChange"
+                />
+              </div>
+
+              <div v-else class="source-body" data-testid="peptide-upload-source">
+                <div class="source-upload">
+                  <a-upload
+                    :show-upload-list="false"
+                    :before-upload="handleStructureFile"
+                    :disabled="submitting"
+                    accept=".pdb,.cif,.ent"
+                    data-testid="peptide-upload-structure"
+                  >
+                    <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
+                  </a-upload>
+                  <span v-if="structureFile" class="source-file" data-testid="peptide-upload-structure-name">
+                    {{ structureFile.name }}
+                  </span>
+                  <span v-else class="source-hint">{{ t('design.peptide.structureFileHint') }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="input-block">
+              <PocketCoordinatePanel
+                ref="pocketPanelRef"
+                v-model="pocketDefineMode"
+                :allow-project-mode="sourceMode === 'project'"
+                :disabled="submitting"
+                @change="handlePocketStateChange"
+              />
+            </div>
+          </div>
+        </section>
+
+        <a-alert
+          v-if="hasSelection && !structureReady"
+          type="warning"
+          show-icon
+          :message="t('design.peptide.structureMissing')"
+          class="pocket-alert"
+          data-testid="peptide-structure-missing"
+        />
+        <a-alert
+          v-else-if="hasSelection && !hasCenter"
+          type="warning"
+          show-icon
+          :message="pocketCenterMissingMessage"
+          class="pocket-alert"
+          data-testid="peptide-center-missing"
+        />
+
+        <section v-if="peptideModes.length" class="design-section" data-testid="peptide-mode-section">
+          <h3 class="design-section__title">{{ t('design.peptide.peptideMode') }}</h3>
+          <a-radio-group
+            v-model:value="peptideMode"
+            class="mode-cards"
+            :aria-label="t('design.peptide.peptideMode')"
+            :disabled="submitting"
+          >
+            <a-radio-button
+              v-for="mode in peptideModes"
+              :key="mode"
+              :value="mode"
+              class="mode-card"
+              :data-testid="`peptide-mode-${mode}`"
+            >
+              <span class="mode-card__body">
+                <strong class="mode-card__title">{{ peptideModeTitle(mode) }}</strong>
+                <span class="mode-card__desc">{{ peptideModeDescription(mode) }}</span>
+              </span>
+            </a-radio-button>
+          </a-radio-group>
+        </section>
+
+        <section class="design-section" data-testid="peptide-pdb-section">
+          <h3 class="design-section__title">{{ t('design.peptide.peptidePdbTitle') }}</h3>
+          <p class="field-hint" data-testid="peptide-pdb-hint">{{ peptidePdbHint }}</p>
+          <div class="source-upload">
+            <a-upload
+              :show-upload-list="false"
+              :before-upload="handlePeptidePdbFile"
+              :disabled="submitting"
+              accept=".pdb"
+              data-testid="peptide-upload-peptide-pdb"
+            >
+              <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
+            </a-upload>
+            <span v-if="peptidePdbUpload" class="source-file" data-testid="peptide-upload-peptide-pdb-name">
+              {{ peptidePdbUpload.name }}
+            </span>
+            <span v-else class="source-hint">
+              {{ peptidePdbRequired ? t('design.peptide.peptidePdbRequired') : t('design.peptide.peptidePdbOptional') }}
+            </span>
+            <a-button
+              v-if="peptidePdbUpload"
+              size="small"
+              :disabled="submitting"
+              data-testid="peptide-pdb-clear"
+              @click="clearPeptidePdb"
+            >
+              {{ t('design.peptide.clear') }}
+            </a-button>
+          </div>
+          <a-alert
+            v-if="peptidePdbIssue"
+            class="field-alert"
+            type="error"
+            show-icon
+            :message="t(peptidePdbIssue)"
+            data-testid="peptide-pdb-alert"
+          />
+        </section>
+      </template>
+
+      <section class="design-section" data-testid="peptide-section-params">
         <h3 class="design-section__title">{{ t('design.section.parameters') }}</h3>
         <ModelParameterForm
           v-if="selectedOption?.parameterSchema"
           v-model="form.params"
           :schema="selectedOption.parameterSchema"
+          :overrides="hiddenParams"
+          :primary-keys="primaryParamKeys"
           :disabled="submitting"
         />
-        <a-alert v-if="sequenceLength && (sequenceLength < 4 || sequenceLength > 200)" type="error" :message="t(sequenceLength < 4 ? 'design.peptide.sequenceTooShort' : 'design.peptide.sequenceTooLong')" />
+        <a-alert
+          v-if="sequenceLengthIssue"
+          class="field-alert"
+          type="error"
+          :message="t(sequenceLengthIssue)"
+          data-testid="peptide-sequence-length-alert"
+        />
       </section>
 
       <div class="design-actions">
@@ -47,7 +222,7 @@
           data-testid="peptide-submit"
           @click="handleSubmit"
         >
-          {{ t('design.peptide.submit') }}
+          {{ t(isStructuralMode ? 'design.peptide.submitStructural' : 'design.peptide.submit') }}
         </a-button>
       </div>
     </a-spin>
@@ -61,38 +236,61 @@
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import ModelSelect from '@/components/design/ModelSelect.vue'
-  import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
+  import ModelParameterForm, {
+    type ParameterFieldOverride
+  } from '@/components/design/ModelParameterForm.vue'
+  import PocketPicker from './components/PocketPicker.vue'
+  import PocketCoordinatePanel, {
+    type PocketCoordinateState,
+    type PocketDefineMode
+  } from '@/components/design/PocketCoordinatePanel.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
   import { useParameterMemory } from '@/composables/useParameterMemory'
-  import { listDesignProjects, resolveToolBySlug, submitDesignTask } from '@/api/design'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
-    buildDefaultValues,
+    listDesignProjects,
+    resolvePocketInputBinding,
+    resolveToolBySlug,
+    submitDesignTask
+  } from '@/api/design'
+  import { uploadProjectArtifact } from '@/api/artifacts'
+  import { uploadFile } from '@/api/files'
+  import {
     normalizeParameters,
     validateParameters,
     describeParameterError,
     type ParameterValues
   } from '@/domain/tools/parameterSchema'
   import type { ResearchProject } from '@/types/projects'
-  import type { ResolvedDesignTool } from '@/types/design'
+  import type {
+    DesignPocketSelection,
+    DesignStructureSelection,
+    ResolvedDesignTool
+  } from '@/types/design'
   import { PEPTIDE_DESIGN_TOOL_SLUG } from '@/types/design'
 
   const router = useRouter()
   const route = useRoute()
-  const { t } = useI18n()
+  const { t, te } = useI18n()
 
   const props = withDefaults(defineProps<{ initialProjectId?: string }>(), {
     initialProjectId: ''
   })
+
+  const queryString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
   const resolving = ref(false)
   const submitting = ref(false)
   const toolError = ref(false)
   const resolvedTool = ref<ResolvedDesignTool | null>(null)
   const projects = ref<ResearchProject[]>([])
-  const projectId = ref(
-    props.initialProjectId ||
-      (typeof route.query.project_id === 'string' ? route.query.project_id : '')
-  )
+  const projectId = ref(props.initialProjectId || queryString(route.query.project_id))
+
+  const defaultProjectId = computed(() => props.initialProjectId || queryString(route.query.project_id))
+  const initialTargetId = computed(() => queryString(route.query.target_id))
+  const initialProteinId = computed(() => queryString(route.query.protein_id))
+  const initialStructureId = computed(() => queryString(route.query.structure_id))
+  const initialPocketId = computed(() => queryString(route.query.pocket_id))
 
   const {
     options: modelOptions,
@@ -107,25 +305,377 @@
 
   const form = reactive<{ params: ParameterValues }>({ params: {} })
   const peptideSchema = computed(() => selectedOption.value?.parameterSchema ?? null)
+  const schemaProperties = computed(() => peptideSchema.value?.properties ?? {})
+
+  interface InputSlotInfo {
+    name: string
+    type?: string
+  }
+
+  /** 汇总工具契约里声明的全部输入槽（兼容 artifacts.inputs / capability.inputs / 旧契约形状）。 */
+  const supportedInputSlots = computed<InputSlotInfo[]>(() => {
+    const slots: InputSlotInfo[] = []
+    const seen = new Set<string>()
+    const add = (name: unknown, type?: unknown): void => {
+      const normalizedName = typeof name === 'string' ? name.trim() : ''
+      if (!normalizedName || seen.has(normalizedName)) return
+      seen.add(normalizedName)
+      slots.push({ name: normalizedName, type: typeof type === 'string' ? type : undefined })
+    }
+
+    for (const slot of selectedOption.value?.inputSlotDetails ?? []) add(slot.name, slot.type)
+    for (const name of selectedOption.value?.inputSlots ?? []) add(name)
+
+    const contract = resolvedTool.value?.tool.contract
+    for (const slot of contract?.artifacts?.inputs ?? []) {
+      add((slot as { name?: string }).name, (slot as { type?: string }).type)
+    }
+    for (const input of contract?.capability?.inputs ?? []) add(input.field, input.semantic_type)
+
+    const legacyContract = contract as unknown as { inputs?: unknown; inputContracts?: unknown } | null
+    for (const list of [legacyContract?.inputs, legacyContract?.inputContracts]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
+        if (typeof item === 'string') {
+          add(item)
+        } else if (item && typeof item === 'object') {
+          const record = item as { name?: unknown; field?: unknown; type?: unknown; semantic_type?: unknown }
+          add(record.name ?? record.field, record.type ?? record.semantic_type)
+        }
+      }
+    }
+    return slots
+  })
+
+  const inputSlotNames = computed(() => new Set(supportedInputSlots.value.map(slot => slot.name)))
+  const inputSlotTypes = computed(
+    () => new Set(supportedInputSlots.value.map(slot => slot.type).filter((type): type is string => Boolean(type)))
+  )
+  const inputFieldNames = computed(
+    () => new Set([
+      ...(selectedOption.value?.inputFields ?? []),
+      ...supportedInputSlots.value.map(slot => slot.name)
+    ])
+  )
+
+  const hasProteinInput = computed(() =>
+    inputSlotNames.value.has('protein_pdb') ||
+      inputSlotTypes.value.has('protein_structure@1') ||
+      inputSlotTypes.value.has('protein_pdb') ||
+      inputSlotTypes.value.has('protein_structure') ||
+      inputFieldNames.value.has('protein_pdb') ||
+      inputFieldNames.value.has('receptor_pdb') ||
+      Boolean(schemaProperties.value.protein_pdb)
+  )
+  const hasPeptideModeParam = computed(() => Boolean(schemaProperties.value.peptide_mode))
+  /** 契约驱动探测：含受体输入或 peptide_mode 参数即走靶点口袋条件多肽设计工作台。 */
+  const isStructuralMode = computed(() => hasProteinInput.value || hasPeptideModeParam.value)
+
+  const pageTitle = computed(() =>
+    isStructuralMode.value ? t('design.peptide.structuralTitle') : t('design.peptide.title')
+  )
+  const pageSubtitle = computed(() =>
+    isStructuralMode.value ? t('design.peptide.structuralSubtitle') : t('design.peptide.subtitle')
+  )
+
+  // 受体蛋白 / 口袋输入状态（与 MoleculeGeneration.vue 保持同一套交互链路）
+  const sourceMode = ref<'project' | 'upload'>('project')
+  const pocketSelection = ref<DesignPocketSelection | null>(null)
+  const projectStructure = ref<DesignStructureSelection | null>(null)
+  const structureFile = ref<File | null>(null)
+  const peptidePdbUpload = ref<File | null>(null)
+  const pocketPanelRef = ref<InstanceType<typeof PocketCoordinatePanel> | null>(null)
+  const pocketDefineMode = ref<PocketDefineMode>('project')
+  const pocketPanelState = ref<PocketCoordinateState>({
+    mode: 'project',
+    center: null,
+    boxSize: null,
+    label: '-',
+    parsing: false,
+    hasAnyInput: false,
+    refLigandFile: null,
+    refLigandUpload: null,
+    pocketFile: null
+  })
+
+  const activePocketMode = computed<PocketDefineMode>(() =>
+    sourceMode.value === 'upload' && pocketDefineMode.value === 'project'
+      ? 'ref_ligand'
+      : pocketDefineMode.value
+  )
+
+  const activeProjectStructure = computed<DesignStructureSelection | null>(() => {
+    if (projectStructure.value) return projectStructure.value
+    if (!pocketSelection.value) return null
+    return {
+      projectId: pocketSelection.value.projectId,
+      targetId: pocketSelection.value.targetId,
+      proteinId: pocketSelection.value.proteinId,
+      structureId: pocketSelection.value.structureId,
+      structureFileId: pocketSelection.value.structureFileId,
+      structureUrn: pocketSelection.value.structureUrn
+    }
+  })
+
+  const pocketParsing = computed(() => pocketPanelState.value.parsing)
+  const refLigandUpload = computed(() => pocketPanelState.value.refLigandUpload)
+
+  function handlePocketStateChange(state: PocketCoordinateState): void {
+    pocketPanelState.value = state
+  }
+
+  function handleProjectStructureChange(value: DesignStructureSelection | null): void {
+    projectStructure.value = value
+  }
+
+  watch(
+    sourceMode,
+    (mode, prevMode) => {
+      if (mode === 'upload' && pocketDefineMode.value === 'project') {
+        pocketDefineMode.value = 'ref_ligand'
+      } else if (mode === 'project' && prevMode === 'upload') {
+        pocketPanelRef.value?.clearCoordinates()
+        if (pocketSelection.value) {
+          pocketDefineMode.value = 'project'
+        }
+      }
+    },
+    { flush: 'sync' }
+  )
+
+  watch(
+    pocketSelection,
+    selection => {
+      if (!selection) return
+      if (selection.projectId && !projectId.value) projectId.value = selection.projectId
+      pocketDefineMode.value = 'project'
+    },
+    { flush: 'sync' }
+  )
+
+  const structureReady = computed(() =>
+    sourceMode.value === 'project'
+      ? Boolean(activeProjectStructure.value?.structureFileId)
+      : Boolean(structureFile.value)
+  )
+
+  const activeCenter = computed(() =>
+    activePocketMode.value === 'project'
+      ? pocketSelection.value?.center ?? null
+      : pocketPanelState.value.center
+  )
+
+  const hasCenter = computed(() => {
+    const center = activeCenter.value
+    return Boolean(
+      center &&
+        center.x !== null &&
+        center.y !== null &&
+        center.z !== null &&
+        Number.isFinite(center.x) &&
+        Number.isFinite(center.y) &&
+        Number.isFinite(center.z)
+    )
+  })
+
+  const pocketLabelText = computed(() =>
+    activePocketMode.value === 'project'
+      ? pocketSelection.value?.pocketLabel || '-'
+      : pocketPanelState.value.label
+  )
+
+  const pocketCenterMissingMessage = computed(() => {
+    if (activePocketMode.value === 'ref_ligand') return t('design.molecule.missingRefLigand')
+    if (activePocketMode.value === 'coords') return t('design.molecule.missingCoords')
+    return t('design.molecule.pocketMissingCenter')
+  })
+
+  const structureMissingMessage = computed(() =>
+    t(
+      activeProjectStructure.value?.structureId
+        ? 'design.molecule.pocketMissingFile'
+        : 'design.molecule.selectProteinStructure'
+    )
+  )
+
+  const hasSelection = computed(() =>
+    Boolean(
+      pocketSelection.value ||
+        activeProjectStructure.value?.structureFileId ||
+        structureFile.value ||
+        pocketPanelState.value.hasAnyInput
+    )
+  )
+
+  // 多肽模式（由 schema.properties.peptide_mode.enum 动态驱动）
+  const PEPTIDE_PDB_REQUIRED_MODES: readonly string[] = [
+    'pep_invfold',
+    'pep_invfold_bbflex',
+    'pep_sc_pack',
+    'pep_opt',
+    'pep_constrained'
+  ]
+
+  const peptideModes = computed<string[]>(() => {
+    const field = peptideSchema.value?.properties?.peptide_mode
+    if (!field || !Array.isArray(field.enum)) return []
+    return field.enum
+      .map(value => (typeof value === 'string' ? value.trim() : ''))
+      .filter(Boolean)
+  })
+
+  const peptideMode = ref('')
+
+  const activePeptideMode = computed(() => {
+    const modes = peptideModes.value
+    if (modes.includes(peptideMode.value)) return peptideMode.value
+    const fallback = peptideSchema.value?.properties?.peptide_mode?.default
+    if (typeof fallback === 'string' && modes.includes(fallback)) return fallback
+    return modes[0] ?? ''
+  })
+
+  const peptidePdbRequired = computed(() =>
+    isStructuralMode.value && PEPTIDE_PDB_REQUIRED_MODES.includes(activePeptideMode.value)
+  )
+  const peptideSequenceValue = computed(() => String(form.params.peptide_sequence ?? '').trim())
+
+  const peptidePdbIssue = computed(() => {
+    if (!isStructuralMode.value) return ''
+    if (peptidePdbRequired.value && !peptidePdbUpload.value) {
+      return 'design.peptide.peptidePdbRequired'
+    }
+    if (activePeptideMode.value === 'pep_dock' && !peptidePdbUpload.value && !peptideSequenceValue.value) {
+      return 'design.peptide.peptideDockInputRequired'
+    }
+    return ''
+  })
+
+  const peptidePdbHint = computed(() => {
+    if (!isStructuralMode.value) return ''
+    if (peptidePdbRequired.value) return t('design.peptide.peptidePdbHintRequired')
+    if (activePeptideMode.value === 'pep_dock') return t('design.peptide.peptidePdbHintDock')
+    return t('design.peptide.peptidePdbHintOptional')
+  })
+
+  function peptideModeTitle(mode: string): string {
+    const key = `design.peptide.modeTitles.${mode}`
+    return te(key) ? t(key) : mode
+  }
+
+  function peptideModeDescription(mode: string): string {
+    const key = `design.peptide.modeDescriptions.${mode}`
+    return te(key) ? t(key) : ''
+  }
+
+  function syncPeptideMode(restoredValue?: unknown): void {
+    const modes = peptideModes.value
+    if (!modes.length) {
+      peptideMode.value = ''
+      return
+    }
+    const defaultValue = peptideSchema.value?.properties?.peptide_mode?.default
+    const candidates = [
+      typeof restoredValue === 'string' ? restoredValue : '',
+      typeof form.params.peptide_mode === 'string' ? form.params.peptide_mode : '',
+      typeof defaultValue === 'string' ? defaultValue : ''
+    ]
+    peptideMode.value = candidates.find(value => value && modes.includes(value)) ?? modes[0] ?? ''
+  }
+
+  const parameterOmitKeys = computed(() =>
+    isStructuralMode.value ? ['center_x', 'center_y', 'center_z'] : ['sequence']
+  )
   const parameterMemory = useParameterMemory({
     scope: 'peptide',
     slug: selectedSlug,
     schema: peptideSchema,
-    omitKeys: ['sequence']
+    omitKeys: parameterOmitKeys
   })
 
   const projectOptions = computed(() =>
     projects.value.map(project => ({ value: project.id, label: project.name }))
   )
 
-  const sequenceLength = computed(() => String(form.params.sequence ?? '').replace(/\s/g, '').length)
-  const canSubmit = computed(
-    () =>
-      Boolean(resolvedTool.value && projectId.value) &&
-      sequenceLength.value >= 4 &&
-      sequenceLength.value <= 200 &&
-      validateParameters(selectedOption.value?.parameterSchema ?? null, form.params).length === 0
+  const sequenceLength = computed(() =>
+    isStructuralMode.value ? 0 : String(form.params.sequence ?? '').replace(/\s/g, '').length
   )
+  const sequenceLengthIssue = computed(() => {
+    if (isStructuralMode.value || !sequenceLength.value) return ''
+    if (sequenceLength.value < 4) return 'design.peptide.sequenceTooShort'
+    if (sequenceLength.value > 200) return 'design.peptide.sequenceTooLong'
+    return ''
+  })
+
+  const effectiveParams = computed<ParameterValues>(() => {
+    const next: ParameterValues = { ...form.params }
+    if (isStructuralMode.value) {
+      if (activePeptideMode.value) next.peptide_mode = activePeptideMode.value
+      const center = activeCenter.value
+      if (hasCenter.value && center) {
+        next.center_x = center.x
+        next.center_y = center.y
+        next.center_z = center.z
+      }
+    }
+    return next
+  })
+
+  const parameterErrors = computed(() => validateParameters(peptideSchema.value, effectiveParams.value))
+  const firstParameterError = computed(() => {
+    const [error] = parameterErrors.value
+    return error ? describeParameterError(peptideSchema.value, error, t) : ''
+  })
+
+  /** 隐藏由模式卡片 / 口袋组件接管的参数，剩余原生 schema 参数完整保留。 */
+  const hiddenParams = computed<Record<string, ParameterFieldOverride>>(() => {
+    if (!isStructuralMode.value) return {}
+    return {
+      center_x: { hidden: true },
+      center_y: { hidden: true },
+      center_z: { hidden: true },
+      ...(hasPeptideModeParam.value ? { peptide_mode: { hidden: true } } : {})
+    }
+  })
+
+  /** 高频主参数直接展示，其余原生参数全部收进「高级参数」折叠区。 */
+  const primaryParamKeys = computed<string[]>(() => {
+    if (!isStructuralMode.value) return []
+    const properties = schemaProperties.value
+    const keys: string[] = []
+    const add = (...names: string[]): void => {
+      for (const name of names) {
+        if (properties[name] && !keys.includes(name)) keys.push(name)
+      }
+    }
+    add('n_samples', 'batch_size', 'num_steps', 'init_step', 'model_variant', 'seed')
+    if (activePeptideMode.value === 'pep_denovo' || activePeptideMode.value === 'pep_cyclic_denovo') {
+      add('peptide_length')
+    }
+    if (activePeptideMode.value === 'pep_dock') add('peptide_sequence')
+    if (!keys.length) {
+      add('n_samples', 'batch_size', 'num_steps', 'model_variant', 'peptide_length', 'peptide_sequence')
+    }
+    return keys
+  })
+
+  const canSubmit = computed(() => {
+    if (!resolvedTool.value || !projectId.value) return false
+    if (!isStructuralMode.value) {
+      return (
+        sequenceLength.value >= 4 &&
+        sequenceLength.value <= 200 &&
+        parameterErrors.value.length === 0
+      )
+    }
+    return Boolean(
+      !resolving.value &&
+        !pocketParsing.value &&
+        structureReady.value &&
+        hasCenter.value &&
+        !peptidePdbIssue.value &&
+        parameterErrors.value.length === 0
+    )
+  })
 
   async function loadProjects(): Promise<void> {
     try {
@@ -138,29 +688,76 @@
     }
   }
 
+  const loadSequence = useRequestSequence()
+
   async function loadTool(): Promise<void> {
+    const seq = loadSequence.next()
+    const slug = selectedSlug.value
+    resolvedTool.value = null
     resolving.value = true
     toolError.value = false
     try {
-      resolvedTool.value = await resolveToolBySlug(selectedSlug.value)
-      toolError.value = !resolvedTool.value
+      const tool = await resolveToolBySlug(slug)
+      if (loadSequence.isCurrent(seq) && selectedSlug.value === slug) {
+        resolvedTool.value = tool
+        toolError.value = !tool
+      }
     } catch {
-      toolError.value = true
+      if (loadSequence.isCurrent(seq) && selectedSlug.value === slug) {
+        resolvedTool.value = null
+        toolError.value = true
+      }
     } finally {
-      resolving.value = false
+      if (loadSequence.isCurrent(seq) && selectedSlug.value === slug) resolving.value = false
     }
+  }
+
+  async function handleStructureFile(file: File): Promise<false> {
+    structureFile.value = file
+    return false
+  }
+
+  async function handlePeptidePdbFile(file: File): Promise<false> {
+    const lower = file.name.toLowerCase()
+    if (!lower.endsWith('.pdb') && !lower.endsWith('.ent')) {
+      message.warning(t('design.peptide.peptidePdbInvalid'))
+      return false
+    }
+    peptidePdbUpload.value = file
+    return false
+  }
+
+  function clearPeptidePdb(): void {
+    peptidePdbUpload.value = null
+  }
+
+  function supportsInputSlot(name: string): boolean {
+    return inputSlotNames.value.has(name)
+  }
+
+  function toNumber(value: unknown, fallback = 0): number {
+    const parsed = typeof value === 'number' ? value : Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
   }
 
   function validate(): string | null {
     if (!projectId.value) return t('design.peptide.projectRequired')
-    if (sequenceLength.value < 4) return t('design.peptide.sequenceTooShort')
-    if (sequenceLength.value > 200) return t('design.peptide.sequenceTooLong')
-    const errors = validateParameters(selectedOption.value?.parameterSchema ?? null, form.params)
-    if (errors[0]) return describeParameterError(selectedOption.value?.parameterSchema, errors[0], t)
+    if (!isStructuralMode.value) {
+      if (sequenceLength.value < 4) return t('design.peptide.sequenceTooShort')
+      if (sequenceLength.value > 200) return t('design.peptide.sequenceTooLong')
+      const errors = validateParameters(peptideSchema.value, form.params)
+      if (errors[0]) return describeParameterError(peptideSchema.value, errors[0], t)
+      return null
+    }
+    if (!structureReady.value) return structureMissingMessage.value
+    if (!hasCenter.value) return pocketCenterMissingMessage.value
+    if (peptidePdbIssue.value) return t(peptidePdbIssue.value)
+    if (parameterErrors.value.length > 0) return firstParameterError.value
     return null
   }
 
   async function handleSubmit(): Promise<void> {
+    if (submitting.value) return
     if (!resolvedTool.value) {
       message.warning(t('design.peptide.toolMissing'))
       return
@@ -170,18 +767,98 @@
       message.warning(invalid)
       return
     }
+
     submitting.value = true
     try {
-      const normalized = normalizeParameters(selectedOption.value?.parameterSchema ?? null, form.params)
+      if (!isStructuralMode.value) {
+        const normalized = normalizeParameters(peptideSchema.value, form.params)
+        parameterMemory.persist(normalized)
+        const response = await submitDesignTask({
+          name: t('design.peptide.taskName'),
+          projectId: projectId.value,
+          toolId: resolvedTool.value.tool.id,
+          toolVersionId: resolvedTool.value.version.id,
+          params: normalized
+        })
+        message.success(t('design.peptide.submitted'))
+        await router.push({ name: 'GenerationResults', params: { id: response.data.id } })
+        return
+      }
+
+      const center = activeCenter.value
+      const normalized = normalizeParameters(peptideSchema.value, effectiveParams.value)
       parameterMemory.persist(normalized)
+      const params = {
+        ...normalized,
+        center_x: toNumber(center?.x, 0),
+        center_y: toNumber(center?.y, 0),
+        center_z: toNumber(center?.z, 0)
+      }
+
+      let proteinPdbFileId =
+        pocketSelection.value?.structureFileId ??
+        activeProjectStructure.value?.structureFileId ??
+        ''
+      if (sourceMode.value === 'upload' && structureFile.value) {
+        proteinPdbFileId = (await uploadFile(structureFile.value)).data.id
+        if (projectId.value) {
+          void Promise.resolve(
+            uploadProjectArtifact(projectId.value, {
+              file: structureFile.value,
+              artifact_type: 'protein_structure',
+              semantic_type: 'protein_structure',
+              standard_type: 'protein_structure',
+              standard_version: 1
+            })
+          ).catch(() => {
+            message.warning(t('design.molecule.archiveStructureFailed'))
+          })
+        }
+      }
+
+      const peptidePdbFileId = peptidePdbUpload.value
+        ? (await uploadFile(peptidePdbUpload.value)).data.id
+        : ''
+      const pocketFileId =
+        activePocketMode.value === 'pocket_file' && pocketPanelState.value.pocketFile
+          ? (await uploadFile(pocketPanelState.value.pocketFile)).data.id
+          : ''
+      const refLigandFileId =
+        activePocketMode.value === 'ref_ligand' && refLigandUpload.value
+          ? (await uploadFile(refLigandUpload.value)).data.id
+          : ''
+
+      const standardInputUploads: Record<string, string> = {}
+      if (proteinPdbFileId) standardInputUploads.protein_pdb = proteinPdbFileId
+      if (pocketFileId && supportsInputSlot('pocket')) standardInputUploads.pocket = pocketFileId
+      if (refLigandFileId && supportsInputSlot('ref_ligand')) {
+        standardInputUploads.ref_ligand = refLigandFileId
+      }
+      if (peptidePdbFileId) standardInputUploads.peptide_pdb = peptidePdbFileId
+
+      const inputBindings: Record<string, string> = {}
+      if (
+        activePocketMode.value === 'project' &&
+        pocketSelection.value?.pocketId &&
+        supportsInputSlot('pocket')
+      ) {
+        const binding = await resolvePocketInputBinding(
+          projectId.value,
+          pocketSelection.value.pocketId
+        )
+        if (binding.pocket) inputBindings.pocket = binding.pocket
+      }
+
       const response = await submitDesignTask({
-        name: t('design.peptide.taskName'),
+        name: t('design.peptide.structuralTaskName'),
         projectId: projectId.value,
         toolId: resolvedTool.value.tool.id,
         toolVersionId: resolvedTool.value.version.id,
-        params: normalized
+        params,
+        standardInputUploads,
+        ...(Object.keys(inputBindings).length ? { inputBindings } : {})
       })
-      message.success(t('design.peptide.submitted'))
+      message.success(t('design.peptide.submittedStructural'))
       await router.push({ name: 'GenerationResults', params: { id: response.data.id } })
     } catch {
       message.error(t('design.peptide.failed'))
@@ -194,6 +871,7 @@
     selectedOption,
     option => {
       form.params = parameterMemory.restore(option?.parameterSchema ?? null).values
+      syncPeptideMode()
     },
     { immediate: true }
   )
@@ -206,17 +884,19 @@
   watch(selectedSlug, () => {
     void loadTool()
   })
-
 </script>
 
 <style scoped lang="less">
   @import '@/assets/styles/variables.less';
 
-
   .field-hint {
-    margin: 12px 0 0;
+    margin: 0 0 12px;
     color: var(--color-text-secondary, #8c8c8c);
     font-size: 12px;
+  }
+
+  .field-alert {
+    margin-top: 12px;
   }
 
   .design-page {
@@ -241,6 +921,131 @@
 
   .number-input {
     width: 100%;
+  }
+
+  .input-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .input-block {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid @border-color;
+  }
+
+  .input-block__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .source-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .source-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .source-label {
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .source-control {
+    width: 100%;
+  }
+
+  .source-upload {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .source-file {
+    color: @text-primary;
+    font-size: @font-size-sm;
+    word-break: break-all;
+  }
+
+  .source-hint {
+    color: @text-tertiary;
+    font-size: @font-size-sm;
+    line-height: 1.5;
+  }
+
+  .mode-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 12px;
+    width: 100%;
+
+    :deep(.ant-radio-button-wrapper) {
+      height: auto;
+      padding: 12px 14px;
+      white-space: normal;
+      text-align: left;
+      background: @bg-elevated;
+      border: 1px solid @border-color;
+      border-radius: @border-radius-md;
+      transition: all @transition-fast;
+
+      &::before {
+        display: none;
+      }
+
+      &:hover {
+        border-color: @border-color-hover;
+      }
+
+      &.ant-radio-button-wrapper-checked {
+        border-color: @accent-color;
+        background: @accent-color-light;
+        box-shadow: 0 0 0 1px @accent-color-border;
+
+        .mode-card__title {
+          color: @accent-color;
+        }
+      }
+    }
+  }
+
+  .mode-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .mode-card__title {
+    display: block;
+    color: @text-primary;
+    font-size: @font-size-sm;
+    font-weight: @font-weight-semibold;
+    line-height: 1.4;
+  }
+
+  .mode-card__desc {
+    display: block;
+    color: @text-secondary;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-regular;
+    line-height: 1.5;
+  }
+
+  .pocket-alert {
+    margin-bottom: 24px;
   }
 
   .design-actions {

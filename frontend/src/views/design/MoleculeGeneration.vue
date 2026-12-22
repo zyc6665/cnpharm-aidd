@@ -148,7 +148,7 @@
 
       <section v-if="needsLigandFile" class="design-section fragment-section" data-testid="molecule-fragment-section">
         <h3 class="design-section__title">{{ t('design.molecule.fragmentTitle') }}</h3>
-        <p class="fragment-hint">{{ t(generationMode === 'linking' ? 'design.molecule.fragmentHintLinking' : 'design.molecule.fragmentHint') }}</p>
+        <p class="fragment-hint">{{ t(generationMode === 'linking' ? 'design.molecule.fragmentHintLinking' : generationMode === 'optimize' ? 'design.molecule.fragmentHintOptimize' : 'design.molecule.fragmentHint') }}</p>
         <p class="fragment-hint" data-testid="molecule-fragment-coordinate-hint">
           {{ t('design.molecule.fragmentCoordinateHint') }}
         </p>
@@ -613,7 +613,8 @@
   const modeTitles = {
     denovo: 'generationModeDenovo',
     fragment: 'generationModeFragment',
-    linking: 'generationModeLinking'
+    linking: 'generationModeLinking',
+    optimize: 'generationModeOptimize'
   } as const
   type GenerationMode = keyof typeof modeTitles
   const schema = computed(() => selectedOption.value?.parameterSchema ?? null)
@@ -793,7 +794,15 @@
   const submittedTaskId = ref<string | null>(null)
 
   /** 高频核心参数直接展示，采样超参统一收进「高级参数」。 */
-  const PRIMARY_PARAM_KEYS = ['temperature', 'num_samples', 'n_samples']
+  const PRIMARY_PARAM_KEYS = [
+    'temperature',
+    'num_samples',
+    'n_samples',
+    'batch_size',
+    'num_steps',
+    'n_steps',
+    'model_variant'
+  ]
 
   const userId = computed(() => userStore.userInfo?.id)
   const presetStorageKey = computed(() => `design:u:${userId.value}:parameter-presets:${selectedSlug.value}`)
@@ -983,15 +992,18 @@
       : pocketPanelState.value.boxSize
   )
 
-  const supportsRefLigandSlot = computed(() => {
+  function supportsInputSlot(name: string): boolean {
     const slots = resolvedTool.value?.tool.contract?.artifacts?.inputs
-    return Array.isArray(slots) && slots.some(slot => slot?.name === 'ref_ligand')
-  })
+    if (Array.isArray(slots) && slots.some(slot => slot?.name === name)) return true
+    return Boolean(
+      selectedOption.value?.inputSlots.includes(name) ||
+        selectedOption.value?.inputSlotDetails.some(slot => slot.name === name)
+    )
+  }
 
-  const supportsPocketSlot = computed(() => {
-    const slots = resolvedTool.value?.tool.contract?.artifacts?.inputs
-    return Array.isArray(slots) && slots.some(slot => slot?.name === 'pocket')
-  })
+  const supportsRefLigandSlot = computed(() => supportsInputSlot('ref_ligand'))
+
+  const supportsPocketSlot = computed(() => supportsInputSlot('pocket'))
 
   const hasCenter = computed(() => {
     const center = activeCenter.value

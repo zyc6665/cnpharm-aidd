@@ -17,7 +17,7 @@ import type { TaskStatus } from '@/types/models'
  */
 import {
   MOLECULE_GENERATION_TOOL_SLUGS,
-  PEPTIDE_DESIGN_TOOL_SLUG,
+  PEPTIDE_DESIGN_TOOL_SLUGS,
   STRUCTURE_PREDICT_TOOL_SLUG,
   POCKET_PREDICT_TOOL_SLUG,
 } from '@/types/design'
@@ -52,7 +52,7 @@ export const DESIGN_RUN_CATEGORIES: readonly DesignRunCategory[] = [
   },
   {
     key: 'peptide',
-    slugs: [PEPTIDE_DESIGN_TOOL_SLUG],
+    slugs: [...PEPTIDE_DESIGN_TOOL_SLUGS],
     resultPath: taskId => `/tasks/${taskId}/results`
   },
   {

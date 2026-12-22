@@ -26,6 +26,8 @@ describe('resolveTaskResultKind', () => {
     expect(resolveTaskResultKind(POCKET_PREDICT_TOOL_SLUG)).toBe('pocket')
     expect(resolveTaskResultKind('pocket2mol-pocket-ligand-generation')).toBe('generation')
     expect(resolveTaskResultKind('lddm-pocket-ligand-generation')).toBe('generation')
+    expect(resolveTaskResultKind('pocketxmol-pocket-ligand-generation')).toBe('generation')
+    expect(resolveTaskResultKind('pocketxmol-peptide-design')).toBe('generation')
     expect(resolveTaskResultKind('therapainter-peptide-prediction')).toBe('generation')
     expect(resolveTaskResultKind('molp-pc-property-prediction')).toBe('predict')
     expect(resolveTaskResultKind('vina-docking')).toBe('screening')

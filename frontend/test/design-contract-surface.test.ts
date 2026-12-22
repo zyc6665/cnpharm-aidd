@@ -35,13 +35,16 @@ describe('设计流程参数按选中模型动态渲染', () => {
     expect(text).not.toContain('num_molecules')
   })
 
-  it('多肽页使用 TheraPainter 的模型 schema', () => {
+  it('多肽页按模型契约兼容纯序列与靶点口袋条件两种形态', () => {
     const text = source('src/views/design/PeptideDesign.vue')
     expect(text).toContain('ModelParameterForm')
     expect(text).toContain('selectedOption?.parameterSchema')
     expect(text).toContain('normalizeParameters')
+    expect(text).toContain('peptide_mode')
+    expect(text).toContain('peptide_pdb')
+    expect(text).toContain('PocketPicker')
+    expect(text).toContain('PocketCoordinatePanel')
     expect(text).not.toContain('num_peptides')
-    expect(text).not.toContain('PocketPicker')
   })
 
   it('MD 使用 gromacs-md 的模型 schema 与 protein_pdb 槽位', () => {

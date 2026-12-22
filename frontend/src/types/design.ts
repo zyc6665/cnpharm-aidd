@@ -15,13 +15,23 @@ import type { AxisVector } from '@/types/targets'
 export const MOLECULE_GENERATION_TOOL_SLUG = 'pocket2mol-pocket-ligand-generation'
 /** LDDM 分子生成工具 slug（契约冻结，不可改）。 */
 export const LDDM_GENERATION_TOOL_SLUG = 'lddm-pocket-ligand-generation'
+/** PocketXMol 小分子生成工具 slug。 */
+export const POCKETXMOL_LIGAND_GENERATION_TOOL_SLUG = 'pocketxmol-pocket-ligand-generation'
 /** 所有分子生成工具 slug 集合。 */
 export const MOLECULE_GENERATION_TOOL_SLUGS = [
   MOLECULE_GENERATION_TOOL_SLUG,
   LDDM_GENERATION_TOOL_SLUG,
+  POCKETXMOL_LIGAND_GENERATION_TOOL_SLUG,
 ] as const
 /** P-16 多肽设计工具 slug（契约冻结，不可改）。 */
 export const PEPTIDE_DESIGN_TOOL_SLUG = 'therapainter-peptide-prediction'
+/** PocketXMol 多肽设计工具 slug。 */
+export const POCKETXMOL_PEPTIDE_DESIGN_TOOL_SLUG = 'pocketxmol-peptide-design'
+/** 所有多肽设计工具 slug 集合。 */
+export const PEPTIDE_DESIGN_TOOL_SLUGS = [
+  PEPTIDE_DESIGN_TOOL_SLUG,
+  POCKETXMOL_PEPTIDE_DESIGN_TOOL_SLUG,
+] as const
 /** 结构预测工具 slug（对齐后端 `app/services/domain_targets.py` 的 STRUCTURE_PREDICT_TOOL_SLUGS）。 */
 export const STRUCTURE_PREDICT_TOOL_SLUG = 'boltz2-structure-prediction'
 /** 口袋预测工具 slug（对齐后端 `POCKET_PREDICT_TOOL_SLUGS`）。 */

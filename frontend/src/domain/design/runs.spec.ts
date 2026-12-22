@@ -42,6 +42,8 @@ describe('resolveTaskResultPath', () => {
     expect(resolveTaskResultPath(POCKET_PREDICT_TOOL_SLUG, 't2')).toBe('/tasks/t2/result')
     expect(resolveTaskResultPath(MOLECULE_GENERATION_TOOL_SLUG, 't3')).toBe('/tasks/t3/result')
     expect(resolveTaskResultPath('lddm-pocket-ligand-generation', 't4')).toBe('/tasks/t4/result')
+    expect(resolveTaskResultPath('pocketxmol-pocket-ligand-generation', 't4b')).toBe('/tasks/t4b/result')
+    expect(resolveTaskResultPath('pocketxmol-peptide-design', 't4c')).toBe('/tasks/t4c/result')
     expect(resolveTaskResultPath('unknown-tool', 't5')).toBe('/tasks/t5/result')
     expect(resolveTaskResultPath(undefined, 't6')).toBe('/tasks/t6/result')
   })
