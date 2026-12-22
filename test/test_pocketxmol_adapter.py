@@ -1134,7 +1134,7 @@ def test_finalize_smallmol_and_postprocess_enriches_descriptors(tmp_path, monkey
     work_dir = tmp_path / "work"
     out_dir.mkdir()
     work_dir.mkdir()
-    exp_dir = tmp_path / "pxm_out" / "task_smallmol_denovo_pxm_use_20261222_010101"
+    exp_dir = tmp_path / "pxm_out" / "sm_denovo_20261222"
     sdf_dir = exp_dir / f"{exp_dir.name}_SDF"
     sdf_dir.mkdir(parents=True)
     for idx, smiles in enumerate(["CCOc1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]):
@@ -1223,7 +1223,7 @@ def test_finalize_peptide_and_postprocess_preserves_native_columns(tmp_path, mon
     work_dir = tmp_path / "work"
     out_dir.mkdir()
     work_dir.mkdir()
-    exp_dir = tmp_path / "pxm_out" / "task_peptide_pep_invfold_pxm_use_20261222_010101"
+    exp_dir = tmp_path / "pxm_out" / "pep_invfold_20261222"
     sdf_dir = exp_dir / f"{exp_dir.name}_SDF"
     sdf_dir.mkdir(parents=True)
     (sdf_dir / "0.pdb").write_text(PEPTIDE_PDB, encoding="utf-8")
