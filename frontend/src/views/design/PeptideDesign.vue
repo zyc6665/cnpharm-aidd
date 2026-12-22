@@ -480,16 +480,22 @@
   })
 
   /**
-   * 口袋定位依据：中心坐标、项目口袋、参考配体、口袋文件或参考多肽 PDB 任一生效即可，
-   * 后端适配会按 ref_ligand > pocket > peptide_pdb 的优先级解析口袋。
+   * 口袋定位依据必须与 handleSubmit 的实际提交条件完全对齐：只有当前生效的口袋模式
+   * 对应的来源（且工具契约声明了对应输入槽）才算数，避免失活的旧文件造成空口袋提交。
    */
   const hasPocketReference = computed(() =>
     Boolean(
       hasCenter.value ||
-        pocketSelection.value?.pocketId ||
-        refLigandUpload.value ||
-        pocketPanelState.value.pocketFile ||
-        peptidePdbUpload.value
+        (activePocketMode.value === 'project' &&
+          pocketSelection.value?.pocketId &&
+          supportsInputSlot('pocket')) ||
+        (activePocketMode.value === 'ref_ligand' &&
+          refLigandUpload.value &&
+          supportsInputSlot('ref_ligand')) ||
+        (activePocketMode.value === 'pocket_file' &&
+          pocketPanelState.value.pocketFile &&
+          supportsInputSlot('pocket')) ||
+        (peptidePdbModeActive.value && peptidePdbUpload.value)
     )
   )
 
@@ -550,6 +556,13 @@
   const peptidePdbRequired = computed(() =>
     isStructuralMode.value && PEPTIDE_PDB_REQUIRED_MODES.includes(activePeptideMode.value)
   )
+  /** 仅 pep_denovo / pep_cyclic_denovo 不使用参考多肽 PDB；其余模式（含 pep_dock）使用。 */
+  const PEPTIDE_PDB_INACTIVE_MODES: readonly string[] = ['pep_denovo', 'pep_cyclic_denovo']
+  const peptidePdbModeActive = computed(() => {
+    if (!isStructuralMode.value) return false
+    if (!peptideModes.value.length) return true
+    return !PEPTIDE_PDB_INACTIVE_MODES.includes(activePeptideMode.value)
+  })
   const peptideSequenceValue = computed(() => String(form.params.peptide_sequence ?? '').trim())
 
   const peptidePdbIssue = computed(() => {
@@ -894,15 +907,20 @@
         }
       }
 
-      const peptidePdbFileId = peptidePdbUpload.value
-        ? (await uploadFile(peptidePdbUpload.value)).data.id
-        : ''
+      const peptidePdbFileId =
+        peptidePdbModeActive.value && peptidePdbUpload.value
+          ? (await uploadFile(peptidePdbUpload.value)).data.id
+          : ''
       const pocketFileId =
-        activePocketMode.value === 'pocket_file' && pocketPanelState.value.pocketFile
+        activePocketMode.value === 'pocket_file' &&
+        pocketPanelState.value.pocketFile &&
+        supportsInputSlot('pocket')
           ? (await uploadFile(pocketPanelState.value.pocketFile)).data.id
           : ''
       const refLigandFileId =
-        activePocketMode.value === 'ref_ligand' && refLigandUpload.value
+        activePocketMode.value === 'ref_ligand' &&
+        refLigandUpload.value &&
+        supportsInputSlot('ref_ligand')
           ? (await uploadFile(refLigandUpload.value)).data.id
           : ''
 

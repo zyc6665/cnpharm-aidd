@@ -588,6 +588,106 @@ describe('PeptideDesign', () => {
     })
   })
 
+  it('blocks submission when a stale reference ligand is inactive after switching to coords with no center', async () => {
+    await selectModel(POCKETXMOL)
+    await get('molecule-pocket-mode-ligand').trigger('click')
+    await flushPromises()
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload(
+      'peptide-upload-structure',
+      structureFile('protein.pdb', 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n')
+    )
+    await chooseUpload(
+      'molecule-upload-ref-ligand',
+      structureFile('ref.sdf', [
+        'Ref',
+        '  RDKit          3D',
+        '',
+        '  2  1  0  0  0  0  0  0  0  0999 V2000',
+        '   10.0000   20.0000   30.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+        '   14.0000   26.0000   38.0000 O   0  0  0  0  0  0  0  0  0  0  0  0',
+        '  1  2  1  0',
+        'M  END',
+        '$$$$',
+        ''
+      ].join('\n'))
+    )
+    expect(blocked()).toBe(false)
+
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await flushPromises()
+
+    expect(get('peptide-center-missing').text()).toBe(t('design.peptide.pocketReferenceMissing'))
+    expect(blocked()).toBe(true)
+    await submit().trigger('click')
+    await flushPromises()
+    expect(mocks.submit).not.toHaveBeenCalled()
+  })
+
+  it('blocks submission when a stale pocket file is inactive after switching to coords with no center', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload(
+      'peptide-upload-structure',
+      structureFile('protein.pdb', 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n')
+    )
+    await get('molecule-pocket-mode-file').trigger('click')
+    await flushPromises()
+    await chooseUpload(
+      'molecule-upload-pocket',
+      structureFile('pocket0.pdb', 'HETATM    1  C1  UNL A   1       3.000   4.000   5.000  1.00  0.00           C\nEND\n')
+    )
+    expect(blocked()).toBe(false)
+
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await flushPromises()
+
+    expect(get('peptide-center-missing').text()).toBe(t('design.peptide.pocketReferenceMissing'))
+    expect(blocked()).toBe(true)
+    await submit().trigger('click')
+    await flushPromises()
+    expect(mocks.submit).not.toHaveBeenCalled()
+  })
+
+  it('does not treat or submit an inactive peptide_pdb after switching to de novo mode', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-mode-pep_invfold').trigger('click')
+    await flushPromises()
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload(
+      'peptide-upload-structure',
+      structureFile('protein.pdb', 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n')
+    )
+    await chooseUpload(
+      'peptide-upload-peptide-pdb',
+      structureFile('pep.pdb', 'ATOM      2  CA  GLY A   1       1.000   2.000   3.000  1.00  0.00           C\nEND\n')
+    )
+    expect(blocked()).toBe(false)
+
+    await get('peptide-mode-pep_denovo').trigger('click')
+    await flushPromises()
+    expect(get('peptide-center-missing').text()).toBe(t('design.peptide.pocketReferenceMissing'))
+    expect(blocked()).toBe(true)
+
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await flushPromises()
+    await get('molecule-center-x').setValue('1')
+    await get('molecule-center-y').setValue('2')
+    await get('molecule-center-z').setValue('3')
+    await flushPromises()
+    expect(blocked()).toBe(false)
+
+    await submit().trigger('click')
+    await flushPromises()
+
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    const payload = mocks.submit.mock.calls[0]?.[0]
+    expect(payload.standardInputUploads).toEqual({ protein_pdb: 'file-protein.pdb' })
+  })
+
   it('resets and restores per-model parameter memory when switching models', async () => {
     await selectModel(POCKETXMOL)
     await prepareStructuralInputs()
