@@ -1385,13 +1385,6 @@ def test_pocketxmol_tool_packages_validate_and_match_contract():
     ]
     assert peptide.parameters_schema["properties"]["peptide_mode"]["enum"] == [
         "pep_denovo",
-        "pep_cyclic_denovo",
-        "pep_invfold",
-        "pep_invfold_bbflex",
-        "pep_sc_pack",
-        "pep_opt",
-        "pep_constrained",
-        "pep_dock",
     ]
     assert peptide.parameters_schema["additionalProperties"] is False
     assert small.runtime.artifacts.primary.image_digest == (

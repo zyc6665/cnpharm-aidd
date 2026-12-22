@@ -781,12 +781,6 @@ AIDD_TOOL_CAPABILITIES: dict[str, ToolCapability] = {
             ),
             CapabilityInput(
                 "ligand_structure@1",
-                "peptide_pdb",
-                required=False,
-                accepted_extensions=(".pdb",),
-            ),
-            CapabilityInput(
-                "ligand_structure@1",
                 "ref_ligand",
                 required=False,
                 accepted_extensions=(".sdf", ".pdb"),

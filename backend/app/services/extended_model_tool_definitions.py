@@ -1067,18 +1067,13 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
  'metadata': {'slug': 'pocketxmol-peptide-design',
               'name': 'PocketXMol 多肽口袋设计',
               'version': '1.0.0',
-              'description': '基于 PocketXMol（Cell 2026）的多肽设计模型，支持线性/环肽从头设计、反折叠、骨架柔性反折叠、侧链堆积、多肽优化、约束设计与多肽对接。'},
+              'description': '基于 PocketXMol（Cell 2026）的口袋条件从头多肽设计模型，在靶点结合口袋中联合生成线性多肽序列与三维构象。'},
  'artifacts': {'inputs': [{'name': 'protein_pdb',
                            'title': '蛋白结构',
                            'type': 'protein_structure@1',
                            'required': True,
                            'role_preferences': ['prepared_pdb', 'structure_file']},
                           {'name': 'pocket', 'title': '结合口袋', 'type': 'binding_pocket@1', 'required': False},
-                          {'name': 'peptide_pdb',
-                           'title': '多肽结构（反折叠 / 侧链堆积 / 优化 / 约束设计 / 对接使用）',
-                           'type': 'ligand_structure@1',
-                           'required': False,
-                           'role_preferences': ['structure_file']},
                           {'name': 'ref_ligand',
                            'title': '参考配体（可选，用于口袋提取）',
                            'type': 'ligand_structure@1',
@@ -1098,24 +1093,10 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
                             'required': False}]},
  'parameters_schema': {'type': 'object',
                        'properties': {'peptide_mode': {'type': 'string',
-                                                       'enum': ['pep_denovo',
-                                                                'pep_cyclic_denovo',
-                                                                'pep_invfold',
-                                                                'pep_invfold_bbflex',
-                                                                'pep_sc_pack',
-                                                                'pep_opt',
-                                                                'pep_constrained',
-                                                                'pep_dock'],
+                                                       'enum': ['pep_denovo'],
                                                        'default': 'pep_denovo',
                                                        'title': '多肽设计模式',
-                                                       'description': 'pep_denovo：线性多肽从头设计（input_ligand=peplen_<peptide_length>，full）；pep_cyclic_denovo：环肽从头设计（cycpeplen_<N>，full）；pep_invfold：给定骨架的反折叠（mode=sc）；pep_invfold_bbflex：带骨架柔性的反折叠（mode=full，官方 '
-                                                                      'bb 信息水平 '
-                                                                      '0.95）；pep_sc_pack：侧链堆积（mode=packing，给定骨架+序列，不使用 '
-                                                                      'variable_sc_size）；pep_opt：多肽优化（mode=full，官方 '
-                                                                      'init_step=0.3/num_steps=30，参数显式传入值优先）；pep_constrained：带 '
-                                                                      'fix_pos/fix_type '
-                                                                      '约束的肽设计；pep_dock：多肽对接（peptide_sequence '
-                                                                      '或 peptide_pdb，task=dock）。'},
+                                                       'description': 'pep_denovo：口袋条件线性多肽从头设计（input_ligand=peplen_<peptide_length>，mode=full）。'},
                                       'model_variant': {'type': 'string',
                                                         'enum': ['pxm_use', 'pxm'],
                                                         'default': 'pxm_use',
@@ -1147,36 +1128,20 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
                                                          'maximum': 30,
                                                          'default': 10,
                                                          'title': '多肽长度（残基数）',
-                                                         'description': 'pep_denovo / pep_cyclic_denovo 映射 '
-                                                                        'data.input_ligand=peplen_<N> / '
-                                                                        'cycpeplen_<N>。输入 peptide_pdb '
-                                                                        '的模式由适配器以 PDB 实际残基数为准（记录 '
-                                                                        'effective_peptide_length 供 '
+                                                         'description': '映射 data.input_ligand=peplen_<N>（同时供 '
                                                                         'sdf2pdb_robust --len_pep 使用）。'},
-                                      'peptide_sequence': {'type': 'string',
-                                                           'default': '',
-                                                           'title': '多肽序列',
-                                                           'description': '仅 pep_dock 可选：单字母氨基酸序列（如 '
-                                                                          '`DTVDFFEVFL`），映射 '
-                                                                          'data.input_ligand=pepseq_<SEQ>；与 '
-                                                                          'peptide_pdb 二选一，优先使用 '
-                                                                          'peptide_sequence。'},
                                       'num_steps': {'type': 'integer',
                                                     'minimum': 10,
                                                     'maximum': 500,
                                                     'default': 100,
                                                     'title': '采样步数',
-                                                    'description': '映射 noise.num_steps（10~500）。pep_opt '
-                                                                   '上游示例推荐 30 步：未显式传入时默认 30，显式传入则按传入值忠实执行。'},
+                                                    'description': '映射 noise.num_steps（10~500）。'},
                                       'init_step': {'type': 'number',
                                                     'minimum': 0.05,
                                                     'maximum': 1.0,
                                                     'default': 1.0,
                                                     'title': '初始噪声强度',
-                                                    'description': '映射 noise.init_step（0.05~1.0）。1.0 '
-                                                                   '从纯噪声起步；pep_opt 推荐 0.2~0.4（上游示例 '
-                                                                   '0.3，越小越接近输入多肽），未显式传入时 pep_opt 默认 '
-                                                                   '0.3，显式传入则按传入值忠实执行。'},
+                                                    'description': '映射 noise.init_step（0.05~1.0，默认 1.0 从纯噪声起步）。'},
                                       'seed': {'type': 'integer',
                                                'minimum': 0,
                                                'default': 2024,
@@ -1206,11 +1171,6 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
                                       'center_z': {'type': 'number',
                                                    'title': '口袋中心 Z',
                                                    'description': '与 center_x/center_y 同时给出。'},
-                                      'use_mol_as_pocket_center': {'type': 'boolean',
-                                                                   'default': False,
-                                                                   'title': '以输入配体质心为中心',
-                                                                   'description': '映射 '
-                                                                                  'transforms.featurizer.mol_as_pocket_center。'},
                                       'sc_size_mean': {'type': 'number',
                                                        'minimum': 1.0,
                                                        'maximum': 20.0,
@@ -1232,83 +1192,6 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
                                                            'title': '侧链原子数标准差偏置',
                                                            'description': '映射 '
                                                                           'transforms.variable_sc_size.num_atoms_distri.std.bias。'},
-                                      'bb_level_min': {'type': 'number',
-                                                       'minimum': 0.0,
-                                                       'maximum': 1.0,
-                                                       'default': 0.0,
-                                                       'title': '主链信息水平下限',
-                                                       'description': '映射 noise.level.bb.min（0~1）。默认 0.0 '
-                                                                      '表示采用模式官方默认：pep_invfold_bbflex=0.95、pep_opt=0.8、其余=0.0；填 '
-                                                                      '>0 的值则显式覆盖。'},
-                                      'sc_level_min': {'type': 'number',
-                                                       'minimum': 0.0,
-                                                       'maximum': 1.0,
-                                                       'default': 0.0,
-                                                       'title': '侧链信息水平下限',
-                                                       'description': '映射 noise.level.sc.min（0~1）。默认 0.0 '
-                                                                      '表示采用模式官方默认：pep_opt=0.2、其余=0.0；填 >0 '
-                                                                      '的值则显式覆盖。'},
-                                      'fix_pos_res_bb': {'type': 'string',
-                                                         'default': '',
-                                                         'title': '固定坐标的残基主链索引',
-                                                         'description': '0 基残基索引列表（如 `0,1,8,9`）；pepdesign '
-                                                                        '模式映射 '
-                                                                        'task.transform.fix_pos.res_bb，pep_dock '
-                                                                        '映射 fix_some.res_bb + '
-                                                                        'noise.pre_process=fix_some。'},
-                                      'fix_pos_res_sc': {'type': 'string',
-                                                         'default': '',
-                                                         'title': '固定坐标的残基侧链索引',
-                                                         'description': '0 基残基索引列表（如 `0,1`）；映射 '
-                                                                        'fix_pos.res_sc（pepdesign）或 '
-                                                                        'fix_some.res_sc（pep_dock），并自动把对应侧链重原子加入 '
-                                                                        'variable_sc_size.not_remove。'},
-                                      'fix_pos_atoms': {'type': 'string',
-                                                        'default': '',
-                                                        'title': '固定坐标的原子索引',
-                                                        'description': '0 基原子索引列表（如 `73-78`）；映射 '
-                                                                       'fix_pos.atom（pepdesign）或 '
-                                                                       'fix_some.atom（pep_dock），并加入 '
-                                                                       'not_remove。'},
-                                      'fix_type_res_bb': {'type': 'string',
-                                                          'default': '',
-                                                          'title': '固定类型的残基主链索引',
-                                                          'description': '0 基残基索引列表；映射 '
-                                                                         'task.transform.fix_type_only.res_bb（仅 '
-                                                                         'pepdesign 类模式）。'},
-                                      'fix_type_res_sc': {'type': 'string',
-                                                          'default': '',
-                                                          'title': '固定类型的残基侧链索引',
-                                                          'description': '0 基残基索引列表；映射 '
-                                                                         'fix_type_only.res_sc，并自动把对应侧链重原子加入 '
-                                                                         'variable_sc_size.not_remove。'},
-                                      'fix_type_atoms': {'type': 'string',
-                                                         'default': '',
-                                                         'title': '固定类型的原子索引',
-                                                         'description': '0 基原子索引列表；映射 fix_type_only.atom，并加入 '
-                                                                        'not_remove。'},
-                                      'not_remove_atoms': {'type': 'string',
-                                                           'default': '',
-                                                           'title': '不删除的侧链原子索引',
-                                                           'description': '可选覆盖 '
-                                                                          'variable_sc_size.not_remove；留空时由适配器基于 '
-                                                                          'peptide_pdb 自动解析 '
-                                                                          'fix_pos_res_sc/fix_type_res_sc '
-                                                                          '对应侧链重原子索引，并合并 '
-                                                                          'fix_pos_atoms/fix_type_atoms。'},
-                                      'dock_noise_mode': {'type': 'string',
-                                                          'enum': ['free', 'flexible'],
-                                                          'default': 'free',
-                                                          'title': '对接噪声模式',
-                                                          'description': '仅 pep_dock '
-                                                                         '生效：free=高斯位置噪声，flexible=柔性噪声。'},
-                                      'atom_space_constraints': {'type': 'string',
-                                                                 'default': '',
-                                                                 'title': '对接空间约束',
-                                                                 'description': '仅 pep_dock 生效：JSON 数组如 '
-                                                                                '`[{"atom":0,"coord":[x,y,z],"radius":2.0}]`，映射 '
-                                                                                'noise.post_process={name:know_some, '
-                                                                                'atom_space:[...]}。'},
                                       'enable_naa_robust_pdb': {'type': 'boolean',
                                                                 'default': True,
                                                                 'title': '自动修正非标准氨基酸 PDB',
@@ -1332,7 +1215,6 @@ _POCKETXMOL_PEPTIDE_MANIFEST: dict[str, Any] = {'api_version': 'aidd.platform/to
                        'additionalProperties': False},
  'adapter': {'input': [{'input': 'protein_pdb', 'method': 'mount_protein_structure_pdb'},
                        {'input': 'pocket', 'method': 'mount_binding_pocket_primary_pdb_and_metadata'},
-                       {'input': 'peptide_pdb', 'method': 'mount_ligand_structure_sdf'},
                        {'input': 'ref_ligand', 'method': 'mount_reference_ligand_sdf'}],
              'output': [{'output': 'peptides',
                          'method': 'collect_generated_molecule_table',
@@ -1402,7 +1284,7 @@ EXTENDED_MODEL_TOOL_MODELS: list[dict[str, Any]] = [
     ),
     _build_extended_model(
         _POCKETXMOL_PEPTIDE_MANIFEST,
-        changelog="PocketXMol 多肽口袋设计 1.0.0（支持 pep_denovo / pep_cyclic_denovo / pep_invfold / pep_invfold_bbflex / pep_sc_pack / pep_opt / pep_constrained / pep_dock，内置启动播种）",
+        changelog="PocketXMol 多肽口袋设计 1.0.0（支持 pep_denovo 口袋条件从头多肽生成，内置启动播种）",
         timeout_minutes=720,
         gpu_memory_mb=16384,
         memory_gb=16,
