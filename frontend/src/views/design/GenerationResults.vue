@@ -1284,19 +1284,24 @@
     if (hasMatchingResultOrder(records)) return rows.value.indexOf(row)
     const smiles = rowSmiles(row)
     if (smiles) {
-      if (rows.value.some(other => other !== row && rowSmiles(other) === smiles)) return -1
       const matches = records.map(readSdfRecordSmiles)
-      const index = matches.indexOf(smiles)
-      return index === matches.lastIndexOf(smiles) ? index : -1
+      if (matches.some(Boolean)) {
+        if (rows.value.some(other => other !== row && rowSmiles(other) === smiles)) return -1
+        const index = matches.indexOf(smiles)
+        return index === matches.lastIndexOf(smiles) ? index : -1
+      }
     }
     const sequence = rowSequence(row).replace(/\s+/g, '')
     if (sequence) {
-      if (rows.value.some(other => other !== row && rowSequence(other).replace(/\s+/g, '') === sequence)) return -1
       const matches = records.map(readSdfRecordSequence)
-      const index = matches.indexOf(sequence)
-      if (index >= 0 && index === matches.lastIndexOf(sequence)) return index
+      if (matches.some(Boolean)) {
+        if (rows.value.some(other => other !== row && rowSequence(other).replace(/\s+/g, '') === sequence)) return -1
+        const index = matches.indexOf(sequence)
+        if (index >= 0 && index === matches.lastIndexOf(sequence)) return index
+        return -1
+      }
     }
-    // 肽段结果表没有 SMILES/标签时，按行序对应同数量的合并 SDF 记录。
+    // 合并 SDF 未写 SMILES/序列属性标签但记录数与结果表行数一致时（如 PocketXMol），按行序 1:1 对应。
     return records.length === rows.value.length ? rows.value.indexOf(row) : -1
   }
 
