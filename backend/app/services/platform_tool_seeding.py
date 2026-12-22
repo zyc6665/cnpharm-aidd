@@ -62,6 +62,7 @@ import sqlalchemy as sa
 from app.common.time import utcnow
 from app.config import settings
 from app.execution.executor_types import is_retired_builtin
+from app.services.extended_model_tool_definitions import EXTENDED_MODEL_TOOL_MODELS
 from app.services.toolchain_tool_definitions import TOOLCHAIN_IMAGE_PLACEHOLDER, TOOLCHAIN_TOOL_MODELS
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,8 @@ REQUIRED_TOOL_SLUGS = (
     "therapainter-peptide-prediction",
     "gromacs-md",
     "gmx-mmpbsa",
+    "lddm-pocket-ligand-generation",
+    "gnina-docking",
     # 原内置工具（抽离到通用 toolchain 镜像，标准 Tool Package 注册）
     "ligand-preparation",
     "protein-preparation",
@@ -103,6 +106,7 @@ REQUIRED_TOOL_SLUGS = (
 TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     # 分子生成：Pocket2Mol 逐分子串行采样，100 分子实测需要 40 分钟以上。
     "pocket2mol-pocket-ligand-generation": 720,
+    "lddm-pocket-ligand-generation": 720,
     # MD：轨迹长度由用户决定，长轨迹跑几小时到几天都正常。
     "gromacs-md": 4320,
     "gmx-mmpbsa": 1440,
@@ -115,6 +119,7 @@ TOOL_TIMEOUT_MINUTES: dict[str, int] = {
     "therapainter-peptide-prediction": 240,
     # 虚拟筛选：对接是 CPU 任务，分子数上千时要几十分钟。
     "autodock-vina-docking": 240,
+    "gnina-docking": 240,
     # 原内置轻工具：单次执行远小于 60 分钟，统一按平台默认上限登记
     "ligand-preparation": 60,
     "protein-preparation": 60,
@@ -520,6 +525,10 @@ def _load_head_models() -> dict[str, dict]:
                 model["version"] = spec["new_version"]
             if spec.get("new_changelog") is not None:
                 model["changelog"] = spec["new_changelog"]
+
+    # 扩展计算模型（LDDM / GNINA）：静态 Python 定义，启动期幂等落库为 published。
+    for model in EXTENDED_MODEL_TOOL_MODELS:
+        models[model["slug"]] = copy.deepcopy(model)
 
     # 通用 toolchain 工具：定义是静态 Python 数据，不再从迁移模块加载。
     image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()

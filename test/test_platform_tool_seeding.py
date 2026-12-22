@@ -49,6 +49,8 @@ EXPECTED_TOOL_SLUGS = frozenset(
         "therapainter-peptide-prediction",
         "gromacs-md",
         "gmx-mmpbsa",
+        "lddm-pocket-ligand-generation",
+        "gnina-docking",
         "ligand-preparation",
         "protein-preparation",
         "rdkit-conformer",
@@ -885,3 +887,42 @@ async def test_legacy_builtin_retire_switch_false_preserves_restored_builtin_aft
         for rec in caplog.records
         if rec.levelno == logging.WARNING
     )
+
+
+@pytest.mark.asyncio
+async def test_lddm_and_gnina_seed_as_published_with_valid_package_manifests(
+    seed_db, monkeypatch
+) -> None:
+    """LDDM 与 GNINA 启动期直接幂等落库为 published，且契约与超时符合平台约定。"""
+    from app.services.platform_tool_seeding import timeout_minutes_for
+    from app.tool_packages.schemas import ToolPackageManifest
+    from app.tool_packages.validator import validate_tool_package
+
+    db, _ = seed_db
+    monkeypatch.setattr(settings, "AIDD_SYSTEM_USER_ID", None)
+    await _add_admin(db)
+
+    await seed_platform_tools(db)
+    await db.commit()
+
+    expected = {
+        "lddm-pocket-ligand-generation": ("1.0.2", 720, "molecule_generation"),
+        "gnina-docking": ("1.0.0", 240, "docking"),
+    }
+    for slug, (exp_ver, exp_timeout, exp_cat) in expected.items():
+        tool = (await db.execute(select(Tool).where(Tool.slug == slug))).scalar_one()
+        assert tool.status == "published"
+        assert tool.is_public is True
+        assert tool.category == exp_cat
+        assert tool.current_version_id is not None
+        ver = (
+            await db.execute(
+                select(ToolVersion).where(ToolVersion.id == tool.current_version_id)
+            )
+        ).scalar_one()
+        assert ver.version == exp_ver
+        assert ver.is_active is True
+        assert timeout_minutes_for(slug) == exp_timeout
+        parsed = ToolPackageManifest.model_validate(ver.config["tool_package_manifest"])
+        validation = validate_tool_package(parsed)
+        assert validation.is_valid, f"{slug} manifest invalid: {validation.errors}"
