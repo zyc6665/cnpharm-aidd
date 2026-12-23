@@ -83,6 +83,7 @@ export const STAGE_STEP_MAP: Readonly<Record<string, WorkflowStepKey>> = {
   virtual_screening: 'moleculeGenerationOrVirtualScreening',
   'pocket2mol-pocket-ligand-generation': 'moleculeGenerationOrVirtualScreening',
   'lddm-pocket-ligand-generation': 'moleculeGenerationOrVirtualScreening',
+  'pocketxmol-pocket-ligand-generation': 'moleculeGenerationOrVirtualScreening',
   docking_scoring: 'molecularDockingAndAffinityPrediction',
   docking: 'molecularDockingAndAffinityPrediction',
   affinity_prediction: 'molecularDockingAndAffinityPrediction',
@@ -105,7 +106,8 @@ export const STAGE_STEP_MAP_DEFAULT_ALLOWED: Readonly<Record<string, string>> = 
   'boltz2-structure-prediction':
     '结构预测产出 protein_structure，5 个 WorkflowStepKey 没有结构预测阶段；仅作为输入准备工具，不进画布步骤',
   'gromacs-md': '分子动力学无对应 WorkflowStepKey，走独立 MD 页面，不在 5 步画布中',
-  'therapainter-peptide-prediction': '多肽设计走独立设计页 types/design.ts，不在 5 步画布中'
+  'therapainter-peptide-prediction': '多肽设计走独立设计页 types/design.ts，不在 5 步画布中',
+  'pocketxmol-peptide-design': '多肽设计走独立设计页 types/design.ts，不在 5 步画布中'
 }
 
 export interface WorkflowPreflightInputReport {
