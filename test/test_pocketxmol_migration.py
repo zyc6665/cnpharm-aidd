@@ -213,6 +213,21 @@ def test_downgrade_removes_unreferenced_and_preserves_referenced(tmp_path) -> No
             sa.text("SELECT COUNT(*) FROM tool_versions")
         ).scalar_one() == 1
 
+        # 保留被引用行后直接再次 upgrade：已有工具保持原 id/version 幂等不变，已删工具重新落库
+        _run(module, conn, "upgrade")
+        peptide_after_reupgrade = conn.execute(
+            sa.text(
+                "SELECT id, current_version_id FROM tools "
+                "WHERE slug = 'pocketxmol-peptide-design'"
+            )
+        ).one()
+        assert peptide_after_reupgrade == peptide
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM tools")).scalar_one() == 2
+        assert (
+            conn.execute(sa.text("SELECT COUNT(*) FROM tool_versions")).scalar_one()
+            == 2
+        )
+
         # 删除任务引用后再降级：两个工具都清理干净
         conn.execute(sa.text("DELETE FROM tasks"))
         _run(module, conn, "downgrade")

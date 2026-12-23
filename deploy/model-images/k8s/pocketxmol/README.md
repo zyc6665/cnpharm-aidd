@@ -4,7 +4,7 @@
 ToolPackage：
 
 - `pocketxmol-pocket-ligand-generation`（小分子口袋设计：`denovo / fragment / linking / optimize / dock`）
-- `pocketxmol-peptide-design`（多肽口袋设计：`pep_denovo / pep_cyclic_denovo / pep_invfold / pep_invfold_bbflex / pep_sc_pack / pep_opt / pep_constrained / pep_dock`）
+- `pocketxmol-peptide-design`（多肽口袋设计：平台契约当前仅开放 `pep_denovo` 从头多肽生成；底层适配器仍保留其余上游多肽模式以便后续按需放开）
 
 ## 镜像内容
 
@@ -34,10 +34,29 @@ ToolPackage：
 
 ## 构建与推送（4090）
 
-构建上下文中需包含 `repo/`、`platform_adaptor/`、`pocketxmol_platform.py`、`platform_run.sh`、`Dockerfile`：
+构建上下文需组装为包含 `repo/`、`platform_adaptor/`、`pocketxmol_platform.py`、`platform_run.sh`、`Dockerfile` 的目录，再执行构建与推送：
 
 ```bash
-docker build --progress=plain -t 127.0.0.1:30500/aidd/compute-pocketxmol:1.0.0 /data/zhouyc/kaiwu/BaseLine/pxm-build
+BUILD_CTX=/data/zhouyc/kaiwu/BaseLine/pxm-build
+UPSTREAM_REPO=/data/zhouyc/kaiwu/BaseLine/PocketXMol-master
+AIDD_REPO=/path/to/cnpharm-aidd
+
+rm -rf "$BUILD_CTX"
+mkdir -p "$BUILD_CTX/repo" "$BUILD_CTX/platform_adaptor"
+
+# 1. 复制上游源码与权重（排除示例输出与原始压缩包）
+rsync -a --exclude='outputs_examples/' --exclude='model_weights.tar.gz' \
+  "$UPSTREAM_REPO/" "$BUILD_CTX/repo/"
+
+# 2. 复制共享平台适配器与 PocketXMol 入口文件
+cp -a "$AIDD_REPO/deploy/model-images/k8s/platform_adaptor/." "$BUILD_CTX/platform_adaptor/"
+cp -a "$AIDD_REPO/deploy/model-images/k8s/pocketxmol/Dockerfile" \
+      "$AIDD_REPO/deploy/model-images/k8s/pocketxmol/pocketxmol_platform.py" \
+      "$AIDD_REPO/deploy/model-images/k8s/pocketxmol/platform_run.sh" \
+      "$BUILD_CTX/"
+
+# 3. 构建、推送并获取不可变 digest
+docker build --progress=plain -t 127.0.0.1:30500/aidd/compute-pocketxmol:1.0.0 "$BUILD_CTX"
 docker push 127.0.0.1:30500/aidd/compute-pocketxmol:1.0.0
 docker inspect --format='{{json .RepoDigests}}' 127.0.0.1:30500/aidd/compute-pocketxmol:1.0.0
 ```
