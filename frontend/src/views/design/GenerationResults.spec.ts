@@ -294,6 +294,126 @@ describe('GenerationResults', () => {
     })
   })
 
+  describe('PocketXMol standard artifacts', () => {
+    const ligandUrl = '/api/v1/artifacts/ligands/versions/v1/files/structure_file/download'
+    const sdfRecord = (name: string) => `${name}\n  PocketXMol\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n`
+    const peptideRecord = (sequence: string) =>
+      `${sequence}\n  PocketXMol\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n> <SEQUENCE>\n${sequence}\n\n$$$$\n`
+    const pocketxmolOutputs = [
+      { id: 'molecules', version_id: 'v1', semantic_type: 'molecule_table@1', filename: 'molecules.csv' },
+      { id: 'report', version_id: 'v1', semantic_type: 'run_report@1', filename: 'report.json' },
+      { id: 'ligands', version_id: 'v1', semantic_type: 'ligand_structure@1', filename: 'ligands.sdf' },
+    ]
+
+    beforeEach(() => {
+      vi.mocked(getTaskDetail).mockResolvedValue({
+        data: {
+          input_snapshots: [{
+            inputRole: 'RECEPTOR', fileId: 'receptor', detail: { slot: 'protein_pdb', filename: 'protein.pdb' },
+          }],
+        },
+      } as never)
+    })
+
+    it('loads the merged SDF preview for PocketXMol small-molecule results', async () => {
+      mockTable({
+        columns: [
+          { key: 'smiles', title: 'smiles', numeric: false },
+          { key: 'mol_index', title: 'mol_index', numeric: true },
+          { key: 'score', title: 'score', numeric: true },
+        ],
+        rows: [
+          { __rowKey: '0', smiles: 'CCO', mol_index: '1', score: '0.4' },
+          { __rowKey: '1', smiles: 'CCN', mol_index: '2', score: '0.9' },
+        ],
+      })
+      vi.mocked(getDesignGenerationResult).mockResolvedValue({
+        status: 'success',
+        project_id: 'p1',
+        tool_slug: 'pocketxmol-pocket-ligand-generation',
+        outputs: pocketxmolOutputs,
+      } as never)
+      vi.mocked(fetchProtectedFileText).mockResolvedValue(sdfRecord('pose 1') + sdfRecord('pose 2'))
+
+      const wrapper = await mountResults()
+
+      const viewer = wrapper.getComponent({ name: 'MoleculeViewer' })
+      expect(viewer.props('scene').entries).toEqual([
+        expect.objectContaining({ role: 'receptor', url: '/api/v1/files/receptor/download' }),
+        expect.objectContaining({ role: 'ligand', url: ligandUrl, format: 'sdf', sdfRecordIndex: 1 }),
+      ])
+    })
+
+    it('falls back to 1:1 row order when combined SDF has no SMILES property tags and CSV has no mol_index', async () => {
+      mockTable({
+        columns: [
+          { key: 'smiles', title: 'smiles', numeric: false },
+          { key: 'filename', title: 'filename', numeric: false },
+          { key: 'cfd_traj', title: 'cfd_traj', numeric: true },
+        ],
+        rows: [
+          { __rowKey: '0', smiles: 'CCO', filename: '0.sdf', cfd_traj: '0.1' },
+          { __rowKey: '1', smiles: 'CCN', filename: '1.sdf', cfd_traj: '0.8' },
+        ],
+      })
+      vi.mocked(getDesignGenerationResult).mockResolvedValue({
+        status: 'success',
+        project_id: 'p1',
+        tool_slug: 'pocketxmol-pocket-ligand-generation',
+        outputs: pocketxmolOutputs,
+      } as never)
+      vi.mocked(fetchProtectedFileText).mockResolvedValue(sdfRecord('pose 0') + sdfRecord('pose 1'))
+
+      const wrapper = await mountResults()
+
+      const viewer = wrapper.getComponent({ name: 'MoleculeViewer' })
+      expect(viewer.props('scene').entries).toEqual([
+        expect.objectContaining({ role: 'receptor', url: '/api/v1/files/receptor/download' }),
+        expect.objectContaining({ role: 'ligand', url: ligandUrl, format: 'sdf', sdfRecordIndex: 1 }),
+      ])
+    })
+
+    it('loads the merged SDF preview for PocketXMol peptide results matched by sequence', async () => {
+      mockTable({
+        columns: [
+          { key: 'sequence', title: 'sequence', numeric: false },
+          { key: 'score', title: 'score', numeric: true },
+        ],
+        rows: [
+          { __rowKey: '0', sequence: 'ACDEFGHIK', score: '0.9' },
+          { __rowKey: '1', sequence: 'KLMNPQRST', score: '0.8' },
+        ],
+      })
+      vi.mocked(getDesignGenerationResult).mockResolvedValue({
+        status: 'success',
+        project_id: 'p1',
+        tool_slug: 'pocketxmol-peptide-design',
+        outputs: pocketxmolOutputs,
+      } as never)
+      vi.mocked(fetchProtectedFileText).mockResolvedValue(
+        peptideRecord('ACDEFGHIK') + peptideRecord('KLMNPQRST')
+      )
+
+      const wrapper = await mountResults()
+
+      expect(wrapper.text()).toContain(t('design.results.peptideCount', { count: 2 }))
+      expect(wrapper.find('[data-testid="results-new-generation"]').exists()).toBe(false)
+
+      const viewer = wrapper.getComponent({ name: 'MoleculeViewer' })
+      expect(viewer.props('scene').entries).toEqual([
+        expect.objectContaining({ role: 'receptor', url: '/api/v1/files/receptor/download' }),
+        expect.objectContaining({ role: 'ligand', url: ligandUrl, format: 'sdf', sdfRecordIndex: 0 }),
+      ])
+
+      await wrapper.findAll('[data-testid="molecule-row"]')[1]!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.getComponent({ name: 'MoleculeViewer' }).props('scene').entries[1]).toEqual(
+        expect.objectContaining({ role: 'ligand', url: ligandUrl, sdfRecordIndex: 1 })
+      )
+    })
+  })
+
   describe('SMILES-only results', () => {
     it('defaults to the compact table with no sort dropdown and no radar charts in the list', async () => {
       const wrapper = await mountResults()

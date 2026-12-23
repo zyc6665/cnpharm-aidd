@@ -6,6 +6,7 @@ import { MOLECULE_GENERATION_TOOL_SLUG } from '@/types/design'
 
 const POCKET2MOL = 'pocket2mol-pocket-ligand-generation'
 const LDDM = 'lddm-pocket-ligand-generation'
+const POCKETXMOL = 'pocketxmol-pocket-ligand-generation'
 const mocks = vi.hoisted(() => ({
   query: {} as Record<string, string>,
   listTools: vi.fn(),
@@ -72,6 +73,7 @@ const PocketPicker = defineComponent({
 })
 const ParameterForm = defineComponent({
   props: ['modelValue', 'schema', 'overrides', 'primaryKeys', 'disabled'],
+  emits: ['update:modelValue'],
   template: '<div />'
 })
 const RadioGroup = defineComponent({
@@ -173,6 +175,13 @@ async function chooseFragment(file: File) {
   await chooseUpload('molecule-upload-fragment', file)
 }
 
+async function setParams(patch: Record<string, unknown>) {
+  const form = wrapper.getComponent(ParameterForm)
+  const current = form.props('modelValue') as Record<string, unknown>
+  form.vm.$emit('update:modelValue', { ...current, ...patch })
+  await flushPromises()
+}
+
 beforeEach(async () => {
   localStorage.clear()
   mocks.query = {}
@@ -185,6 +194,21 @@ beforeEach(async () => {
       n_steps: { type: 'integer', default: 100 },
       molecule_size: { type: 'string', default: '' },
       atoms_to_dock: { type: 'string', default: '' }
+    }),
+    model(POCKETXMOL, {
+      generation_mode: {
+        type: 'string',
+        enum: ['denovo', 'fragment', 'linking', 'optimize', 'dock'],
+        default: 'denovo'
+      },
+      n_samples: { type: 'integer', default: 5 },
+      batch_size: { type: 'integer', default: 4 },
+      num_steps: { type: 'integer', default: 100 },
+      init_step: { type: 'number', minimum: 0.05, maximum: 1.0, default: 1.0 },
+      model_variant: { type: 'string', enum: ['base', 'large'], default: 'base' },
+      sbdd_strategy: { type: 'string', enum: ['strategy_a', 'strategy_b'], default: 'strategy_a' },
+      pocket_radius: { type: 'number', default: 12 },
+      seed: { type: 'integer', default: 0 }
     })
   ] } })
   mocks.listProjects.mockResolvedValue({ data: { items: [{ id: 'project', name: 'Demo Project' }] } })
@@ -206,7 +230,9 @@ describe('MoleculeGeneration', () => {
     expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({ num_samples: 20 })
     await selectModel(LDDM)
     expect(get('molecule-generation-modes').get('fieldset').attributes('data-value')).toBe('denovo')
-    expect(wrapper.getComponent(ParameterForm).props('primaryKeys')).toEqual(['temperature', 'num_samples', 'n_samples'])
+    expect(wrapper.getComponent(ParameterForm).props('primaryKeys')).toEqual([
+      'temperature', 'num_samples', 'n_samples', 'batch_size', 'num_steps', 'n_steps', 'model_variant'
+    ])
     expect(wrapper.getComponent(ParameterForm).props('overrides')).toMatchObject({
       generation_mode: { hidden: true }, atoms_to_dock: { hidden: true }, molecule_size: { hidden: true }
     })
@@ -658,6 +684,111 @@ describe('MoleculeGeneration', () => {
       params: expect.objectContaining({ generation_mode: 'linking' }),
       standardInputUploads: { protein_pdb: 'protein', fragment_sdf: 'ligand' }
     }))
+  })
+
+  it('supports PocketXMol denovo / fragment / linking / optimize modes and submits optimize with ligand input', async () => {
+    mocks.resolve.mockImplementation(async slug => ({
+      tool: {
+        id: slug,
+        contract: {
+          artifacts: {
+            inputs: [
+              { name: 'protein_pdb' },
+              { name: 'pocket' },
+              { name: 'fragment_sdf' },
+              { name: 'ref_ligand' }
+            ]
+          }
+        }
+      },
+      version: { id: `${slug}-v1` }
+    }))
+
+    await selectModel(POCKETXMOL)
+    expect(get('molecule-generation-modes').get('fieldset').attributes('data-value')).toBe('denovo')
+    for (const mode of ['denovo', 'fragment', 'linking', 'optimize']) {
+      expect(wrapper.find(byId(`molecule-mode-${mode}`)).exists()).toBe(true)
+    }
+    // PocketXMol schema 含 dock，但前端模式卡片只展示支持的四种模式
+    expect(hidden('molecule-mode-dock')).toBe(true)
+    expect(hidden('molecule-size-presets')).toBe(true)
+    expect(wrapper.getComponent(ParameterForm).props('primaryKeys')).toEqual(
+      expect.arrayContaining(['n_samples', 'batch_size', 'num_steps', 'model_variant'])
+    )
+    expect(wrapper.getComponent(ParameterForm).props('overrides')).toMatchObject({
+      generation_mode: { hidden: true },
+      atoms_to_dock: { hidden: true },
+      molecule_size: { hidden: true }
+    })
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      n_samples: 5,
+      batch_size: 4,
+      num_steps: 100,
+      init_step: 1.0,
+      model_variant: 'base',
+      sbdd_strategy: 'strategy_a',
+      pocket_radius: 12,
+      seed: 0
+    })
+
+    await get('molecule-mode-optimize').trigger('click')
+    expect(hidden('molecule-fragment-section')).toBe(false)
+    expect(get('molecule-fragment-section').text()).toContain('design.molecule.fragmentHintOptimize')
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 50,
+      init_step: 0.5
+    })
+
+    const ligand = structureFile('ligand.sdf', `${molBlock}\r\n$$$$\r\n`)
+    await chooseFragment(ligand)
+    // optimize 模式不应触发 linking 的「恰好两个连通片段」限制
+    expect(hidden('molecule-linker-component-count')).toBe(true)
+    expect(hidden('molecule-fragment-required')).toBe(true)
+    expect(blocked()).toBe(false)
+
+    await submit().trigger('click')
+    await flushPromises()
+    expect(mocks.upload).toHaveBeenCalledExactlyOnceWith(ligand)
+    expect(mocks.submit).toHaveBeenCalledWith(expect.objectContaining({
+      toolId: POCKETXMOL,
+      params: expect.objectContaining({
+        generation_mode: 'optimize',
+        n_samples: 5,
+        batch_size: 4,
+        num_steps: 50,
+        init_step: 0.5,
+        model_variant: 'base',
+        sbdd_strategy: 'strategy_a',
+        pocket_radius: 12,
+        seed: 0,
+        center_x: 1,
+        center_y: 2,
+        center_z: 3
+      }),
+      standardInputUploads: { protein_pdb: 'protein', fragment_sdf: 'ligand' }
+    }))
+
+    await get('molecule-mode-denovo').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 100,
+      init_step: 1.0
+    })
+  })
+
+  it('preserves manually modified num_steps and init_step across PocketXMol mode switches', async () => {
+    await selectModel(POCKETXMOL)
+    await get('molecule-mode-optimize').trigger('click')
+    await flushPromises()
+    await setParams({ num_steps: 60 })
+
+    await get('molecule-mode-denovo').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({
+      num_steps: 60,
+      init_step: 1.0
+    })
   })
 
   it('preselects the model named by the tool query parameter', async () => {

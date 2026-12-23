@@ -72,7 +72,7 @@ interface ModelMetaHint {
 
 /** Known tools with localized duration and scenario hints, keyed by slug prefix. */
 const modelMetaPrefixes = [
-  'pocket2mol', 'diffdock', 'boltz2', 'lddm', 'autodock-vina', 'molp-pc',
+  'pocket2mol', 'diffdock', 'boltz2', 'lddm', 'pocketxmol', 'autodock-vina', 'molp-pc',
   'msign', 'gromacs', 'therapainter',
 ] as const
 

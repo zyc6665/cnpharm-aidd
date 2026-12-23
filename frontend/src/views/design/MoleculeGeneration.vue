@@ -148,7 +148,7 @@
 
       <section v-if="needsLigandFile" class="design-section fragment-section" data-testid="molecule-fragment-section">
         <h3 class="design-section__title">{{ t('design.molecule.fragmentTitle') }}</h3>
-        <p class="fragment-hint">{{ t(generationMode === 'linking' ? 'design.molecule.fragmentHintLinking' : 'design.molecule.fragmentHint') }}</p>
+        <p class="fragment-hint">{{ t(generationMode === 'linking' ? 'design.molecule.fragmentHintLinking' : generationMode === 'optimize' ? 'design.molecule.fragmentHintOptimize' : 'design.molecule.fragmentHint') }}</p>
         <p class="fragment-hint" data-testid="molecule-fragment-coordinate-hint">
           {{ t('design.molecule.fragmentCoordinateHint') }}
         </p>
@@ -404,6 +404,7 @@
     normalizeParameters,
     validateParameters,
     describeParameterError,
+    type ParameterValue,
     type ParameterValues
   } from '@/domain/tools/parameterSchema'
   import type {
@@ -613,7 +614,8 @@
   const modeTitles = {
     denovo: 'generationModeDenovo',
     fragment: 'generationModeFragment',
-    linking: 'generationModeLinking'
+    linking: 'generationModeLinking',
+    optimize: 'generationModeOptimize'
   } as const
   type GenerationMode = keyof typeof modeTitles
   const schema = computed(() => selectedOption.value?.parameterSchema ?? null)
@@ -702,13 +704,64 @@
     fragmentError.value = ''
   }
 
+  /** 小分子模式对齐上游 configs/sample/examples/*.yml 的官方默认参数。 */
+  const MOLECULE_MODE_DEFAULT_KEYS = ['num_steps', 'init_step'] as const
+  const DEFAULT_MOLECULE_MODE_DEFAULTS: Record<string, number> = {
+    num_steps: 100,
+    init_step: 1.0
+  }
+  const MOLECULE_MODE_DEFAULTS: Record<string, Record<string, number>> = {
+    optimize: {
+      num_steps: 50,
+      init_step: 0.5
+    }
+  }
+
+  function moleculeModeDefaultsFor(mode: string): Record<string, number> {
+    return MOLECULE_MODE_DEFAULTS[mode] ?? DEFAULT_MOLECULE_MODE_DEFAULTS
+  }
+
+  function schemaModeFieldDefaults(): Record<string, number> {
+    const defaults: Record<string, number> = {}
+    for (const field of MOLECULE_MODE_DEFAULT_KEYS) {
+      const raw = schema.value?.properties?.[field]?.default
+      const numeric = Number(raw)
+      defaults[field] = Number.isFinite(numeric)
+        ? numeric
+        : (DEFAULT_MOLECULE_MODE_DEFAULTS[field] ?? 0)
+    }
+    return defaults
+  }
+
+  function isUnchangedFromDefault(value: ParameterValue, expected: number): boolean {
+    if (value === undefined || value === null || value === '') return true
+    const numeric = Number(value)
+    return Number.isFinite(numeric) && numeric === expected
+  }
+
+  function applyMoleculeModeDefaults(mode: string, previousDefaults: Record<string, number>): void {
+    const properties = schema.value?.properties ?? {}
+    const nextDefaults = moleculeModeDefaultsFor(mode)
+    for (const field of MOLECULE_MODE_DEFAULT_KEYS) {
+      if (!properties[field]) continue
+      const previousDefault =
+        previousDefaults[field] ?? DEFAULT_MOLECULE_MODE_DEFAULTS[field] ?? 0
+      if (isUnchangedFromDefault(form.params[field], previousDefault)) {
+        form.params[field] = nextDefaults[field]
+      }
+    }
+  }
+
   function resetGeneration(): void {
     generationMode.value = generationModes.value.find(mode => mode === schema.value?.properties?.generation_mode?.default)
       ?? generationModes.value[0] ?? 'denovo'
     clearFragment()
   }
 
-  watch(generationMode, mode => {
+  watch(generationMode, (mode, previousMode) => {
+    if (supportsGenerationMode.value && mode !== previousMode) {
+      applyMoleculeModeDefaults(mode, moleculeModeDefaultsFor(previousMode || ''))
+    }
     if (mode === 'denovo') {
       clearFragment()
       return
@@ -793,7 +846,15 @@
   const submittedTaskId = ref<string | null>(null)
 
   /** 高频核心参数直接展示，采样超参统一收进「高级参数」。 */
-  const PRIMARY_PARAM_KEYS = ['temperature', 'num_samples', 'n_samples']
+  const PRIMARY_PARAM_KEYS = [
+    'temperature',
+    'num_samples',
+    'n_samples',
+    'batch_size',
+    'num_steps',
+    'n_steps',
+    'model_variant'
+  ]
 
   const userId = computed(() => userStore.userInfo?.id)
   const presetStorageKey = computed(() => `design:u:${userId.value}:parameter-presets:${selectedSlug.value}`)
@@ -903,6 +964,9 @@
     if (hasPocketHandoffQuery.value) sourceMode.value = 'project'
     form.params = { ...defaults, ...restored, ...queryParamHints() }
     resetGeneration()
+    if (supportsGenerationMode.value) {
+      applyMoleculeModeDefaults(generationMode.value, schemaModeFieldDefaults())
+    }
   }
 
   function resetParams(): void {
@@ -915,6 +979,9 @@
     }
     form.params = buildDefaultValues(schema.value, { omit: modeParamKeys.value })
     resetGeneration()
+    if (supportsGenerationMode.value) {
+      applyMoleculeModeDefaults(generationMode.value, schemaModeFieldDefaults())
+    }
     restoredFromMemory.value = false
     restoredDiffKeys.value = []
     message.success(t('design.molecule.paramsReset'))
@@ -983,15 +1050,18 @@
       : pocketPanelState.value.boxSize
   )
 
-  const supportsRefLigandSlot = computed(() => {
+  function supportsInputSlot(name: string): boolean {
     const slots = resolvedTool.value?.tool.contract?.artifacts?.inputs
-    return Array.isArray(slots) && slots.some(slot => slot?.name === 'ref_ligand')
-  })
+    if (Array.isArray(slots) && slots.some(slot => slot?.name === name)) return true
+    return Boolean(
+      selectedOption.value?.inputSlots.includes(name) ||
+        selectedOption.value?.inputSlotDetails.some(slot => slot.name === name)
+    )
+  }
 
-  const supportsPocketSlot = computed(() => {
-    const slots = resolvedTool.value?.tool.contract?.artifacts?.inputs
-    return Array.isArray(slots) && slots.some(slot => slot?.name === 'pocket')
-  })
+  const supportsRefLigandSlot = computed(() => supportsInputSlot('ref_ligand'))
+
+  const supportsPocketSlot = computed(() => supportsInputSlot('pocket'))
 
   const hasCenter = computed(() => {
     const center = activeCenter.value

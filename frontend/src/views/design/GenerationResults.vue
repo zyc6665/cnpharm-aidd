@@ -794,6 +794,7 @@
   import { uploadFile } from '@/api/files'
   import type { CandidateCreateInput } from '@/types/compounds'
   import type { DesignGenerationResult, DesignTableColumn, DesignTableRow } from '@/types/design'
+  import { POCKETXMOL_PEPTIDE_DESIGN_TOOL_SLUG } from '@/types/design'
   import type { Task, TaskStatus } from '@/types/models'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
 
@@ -957,7 +958,8 @@
   const toolSlug = computed(() => detail.value?.tool_slug ?? taskDetail.value?.tool_slug)
   const canStartGeneration = computed(() =>
     isTerminal.value && detail.value?.project_id && !isPeptideResult.value &&
-      toolSlug.value !== 'therapainter-peptide-prediction'
+      toolSlug.value !== 'therapainter-peptide-prediction' &&
+      toolSlug.value !== POCKETXMOL_PEPTIDE_DESIGN_TOOL_SLUG
   )
 
   function startGeneration(): void {
@@ -1221,9 +1223,12 @@
     () => sortedRows.value.find(row => row.__rowKey === activeRowKey.value) ?? null
   )
 
-  const lddmLigand = computed<VisualizationSceneEntry | undefined>(() => {
-    if (toolSlug.value !== 'lddm-pocket-ligand-generation') return
-    const ligand = detail.value?.outputs.find(output =>
+  /**
+   * 任意产出 `ligand_structure@1`（合并 SDF）的生成工具都走真实三维预览，
+   * 不再限定单一工具 slug；缺少该产物时由旧任务的 `legacyLigand` 回退兜底。
+   */
+  const artifactLigand = computed<VisualizationSceneEntry | undefined>(() => {
+    const ligand = detail.value?.outputs?.find(output =>
       [output.semantic_type, output.standard_type, output.artifact_type].some(type =>
         type === 'ligand_structure@1' || type === 'ligand_structure'
       )
@@ -1242,56 +1247,77 @@
   })
   const legacyLigand = computed(() => buildVisualizationResultItems(taskDetail.value)
     .find(item => item.entry?.format === 'sdf' && item.entry.role === 'ligand')?.entry)
-  const has3d = computed(() => Boolean(lddmLigand.value || legacyLigand.value))
+  const has3d = computed(() => Boolean(artifactLigand.value || legacyLigand.value))
 
-  // LDDM keeps the original, one-based mol_index in the CSV. Its combined SDF omits
-  // invalid poses, so CSV order (with possible gaps in mol_index) is the shared order.
-  const hasOrderedLddmRows = computed(() => rows.value.length > 0 && rows.value.every((row, index) => {
+  // LDDM / PocketXMol keep the original, one-based mol_index in the CSV. The combined SDF
+  // omits invalid poses, so CSV order (with possible gaps in mol_index) is the shared order.
+  const hasOrderedResultRows = computed(() => rows.value.length > 0 && rows.value.every((row, index) => {
     const modelIndex = Number(row.mol_index ?? '')
     const previousIndex = Number(rows.value[index - 1]?.mol_index ?? 0)
     return Number.isSafeInteger(modelIndex) && modelIndex > previousIndex
   }))
 
-  let lddmSdf: { url: string; records: Promise<string[]> } | undefined
-  async function loadLddmRecords(entry: VisualizationSceneEntry): Promise<string[]> {
-    if (lddmSdf?.url !== entry.url) {
-      lddmSdf = { url: entry.url, records: fetchProtectedFileText(entry.url).then(splitSdfRecords) }
+  let resultSdf: { url: string; records: Promise<string[]> } | undefined
+  async function loadResultSdfRecords(entry: VisualizationSceneEntry): Promise<string[]> {
+    if (resultSdf?.url !== entry.url) {
+      resultSdf = { url: entry.url, records: fetchProtectedFileText(entry.url).then(splitSdfRecords) }
     }
-    const request = lddmSdf
+    const request = resultSdf
     try {
       return await request.records
     } catch {
-      if (lddmSdf === request) lddmSdf = undefined
+      if (resultSdf === request) resultSdf = undefined
       return []
     }
   }
 
-  function hasMatchingLddmOrder(records: readonly string[]): boolean {
-    return hasOrderedLddmRows.value && records.length === rows.value.length
+  function hasMatchingResultOrder(records: readonly string[]): boolean {
+    return hasOrderedResultRows.value && records.length === rows.value.length
   }
 
-  function findLddmRecordIndex(row: DesignTableRow, records: readonly string[]): number {
-    if (hasMatchingLddmOrder(records)) return rows.value.indexOf(row)
+  function readSdfRecordSequence(record: string): string {
+    const match = record.match(/^>\s*<[^>\n]*(?:sequence|peptide)[^>\n]*>\s*\r?\n([^\r\n]+)/im)
+    return (match?.[1] ?? '').replace(/\s+/g, '').trim()
+  }
+
+  function findResultRecordIndex(row: DesignTableRow, records: readonly string[]): number {
+    if (hasMatchingResultOrder(records)) return rows.value.indexOf(row)
     const smiles = rowSmiles(row)
-    if (!smiles || rows.value.some(other => other !== row && rowSmiles(other) === smiles)) return -1
-    const matches = records.map(readSdfRecordSmiles)
-    const index = matches.indexOf(smiles)
-    return index === matches.lastIndexOf(smiles) ? index : -1
+    if (smiles) {
+      const matches = records.map(readSdfRecordSmiles)
+      if (matches.some(Boolean)) {
+        if (rows.value.some(other => other !== row && rowSmiles(other) === smiles)) return -1
+        const index = matches.indexOf(smiles)
+        return index === matches.lastIndexOf(smiles) ? index : -1
+      }
+    }
+    const sequence = rowSequence(row).replace(/\s+/g, '')
+    if (sequence) {
+      const matches = records.map(readSdfRecordSequence)
+      if (matches.some(Boolean)) {
+        if (rows.value.some(other => other !== row && rowSequence(other).replace(/\s+/g, '') === sequence)) return -1
+        const index = matches.indexOf(sequence)
+        if (index >= 0 && index === matches.lastIndexOf(sequence)) return index
+        return -1
+      }
+    }
+    // 合并 SDF 未写 SMILES/序列属性标签但记录数与结果表行数一致时（如 PocketXMol），按行序 1:1 对应。
+    return records.length === rows.value.length ? rows.value.indexOf(row) : -1
   }
 
   const viewerMatch = ref<VisualizationSceneEntry | null>(null)
   const loadingStructure = ref(false)
   let viewerRequest = 0
-  watch([activeRow, taskDetail, lddmLigand, rows, simplifiedMode], async ([active, task, ligand]) => {
+  watch([activeRow, taskDetail, artifactLigand, rows, simplifiedMode], async ([active, task, ligand]) => {
     const request = ++viewerRequest
     viewerMatch.value = null
     loadingStructure.value = Boolean(active && has3d.value && !simplifiedMode.value)
     if (!active || !loadingStructure.value) return
     try {
       if (ligand) {
-        const records = await loadLddmRecords(ligand)
+        const records = await loadResultSdfRecords(ligand)
         if (request !== viewerRequest) return
-        const index = findLddmRecordIndex(active, records)
+        const index = findResultRecordIndex(active, records)
         if (index >= 0) {
           viewerMatch.value = { ...ligand, sdfRecordIndex: index }
           return
@@ -2014,9 +2040,9 @@
       message.warning(t('design.results.exportEmpty'))
       return
     }
-    const ligand = lddmLigand.value
-    const records = ligand ? await loadLddmRecords(ligand) : []
-    const text = hasMatchingLddmOrder(records)
+    const ligand = artifactLigand.value
+    const records = ligand ? await loadResultSdfRecords(ligand) : []
+    const text = hasMatchingResultOrder(records)
       ? targetRows.map(row => records[rows.value.indexOf(row)]).join('')
       : buildSdfExportText(
         records.length ? records : splitSdfRecords(await findSdfText()),
