@@ -710,6 +710,105 @@ AIDD_TOOL_CAPABILITIES: dict[str, ToolCapability] = {
         ),
         virtual=False,
     ),
+    "pocketxmol-pocket-ligand-generation": ToolCapability(
+        tool_slug="pocketxmol-pocket-ligand-generation",
+        capability="pocketxmol-pocket-ligand-generation",
+        stage="pocketxmol-pocket-ligand-generation",
+        inputs=(
+            CapabilityInput(
+                "protein_structure@1",
+                "protein_pdb",
+                accepted_extensions=(".pdb",),
+            ),
+            CapabilityInput(
+                "binding_pocket@1",
+                "pocket",
+                required=False,
+                accepted_extensions=(".pdb", ".sdf"),
+            ),
+            # 片段/输入配体支持 SDF/MOL/MOL2/PDB，适配器统一转 SDF。
+            CapabilityInput(
+                "ligand_structure@1",
+                "fragment_sdf",
+                required=False,
+                accepted_extensions=(".sdf", ".mol", ".mol2", ".pdb"),
+            ),
+            CapabilityInput(
+                "ligand_structure@1",
+                "ref_ligand",
+                required=False,
+                accepted_extensions=(".sdf", ".mol", ".mol2", ".pdb"),
+            ),
+        ),
+        outputs=(
+            CapabilityOutput(
+                "molecule_table@1",
+                "artifact",
+                OutputMatch(content_type="molecule_table@1"),
+                path="molecules",
+            ),
+            CapabilityOutput(
+                "ligand_structure@1",
+                "artifact",
+                OutputMatch(content_type="ligand_structure@1"),
+                path="ligands",
+            ),
+            CapabilityOutput(
+                "run_report@1",
+                "artifact",
+                OutputMatch(content_type="run_report@1"),
+                path="report",
+                required=False,
+            ),
+        ),
+        virtual=False,
+    ),
+    "pocketxmol-peptide-design": ToolCapability(
+        tool_slug="pocketxmol-peptide-design",
+        capability="pocketxmol-peptide-design",
+        stage="pocketxmol-peptide-design",
+        inputs=(
+            CapabilityInput(
+                "protein_structure@1",
+                "protein_pdb",
+                accepted_extensions=(".pdb",),
+            ),
+            CapabilityInput(
+                "binding_pocket@1",
+                "pocket",
+                required=False,
+                accepted_extensions=(".pdb", ".sdf"),
+            ),
+            CapabilityInput(
+                "ligand_structure@1",
+                "ref_ligand",
+                required=False,
+                accepted_extensions=(".sdf", ".pdb"),
+            ),
+        ),
+        outputs=(
+            CapabilityOutput(
+                "molecule_table@1",
+                "artifact",
+                OutputMatch(content_type="molecule_table@1"),
+                path="peptides",
+            ),
+            CapabilityOutput(
+                "ligand_structure@1",
+                "artifact",
+                OutputMatch(content_type="ligand_structure@1"),
+                path="ligands",
+            ),
+            CapabilityOutput(
+                "run_report@1",
+                "artifact",
+                OutputMatch(content_type="run_report@1"),
+                path="report",
+                required=False,
+            ),
+        ),
+        virtual=False,
+    ),
     "therapainter-peptide-prediction": ToolCapability(
         tool_slug="therapainter-peptide-prediction",
         capability="therapainter-peptide-prediction",
@@ -768,6 +867,8 @@ MODEL_FAMILY_BY_SLUG: dict[str, str] = {
     "lvpocket-pocket-prediction": "pocket_prediction",
     "pocket2mol-pocket-ligand-generation": "molecule_generation",
     "lddm-pocket-ligand-generation": "molecule_generation",
+    "pocketxmol-pocket-ligand-generation": "molecule_generation",
+    "pocketxmol-peptide-design": "peptide_design",
     "therapainter-peptide-prediction": "peptide_design",
     "molp-pc-property-prediction": "admet_prediction",
     "builtin-admet-prediction": "admet_prediction",

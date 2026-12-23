@@ -105,6 +105,8 @@ def test_capability_lookup_by_output() -> None:
         "gnina-docking",
         "pocket2mol-pocket-ligand-generation",
         "lddm-pocket-ligand-generation",
+        "pocketxmol-pocket-ligand-generation",
+        "pocketxmol-peptide-design",
     ]
 
     molecule_table_slugs = [

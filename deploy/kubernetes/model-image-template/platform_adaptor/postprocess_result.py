@@ -484,8 +484,152 @@ def lddm(output_dir: Path, task_id: str, legacy: dict[str, Any]) -> dict[str, An
     )
 
 
+def _pocketxmol_smallmol(
+    output_dir: Path, task_id: str, legacy: dict[str, Any]
+) -> dict[str, Any]:
+    """PocketXMol small-molecule generation -> molecule_table@1 + ligand_structure@1.
+
+    与 LDDM / Pocket2Mol 共用「原始 SMILES 表 -> RDKit 9 项理化描述符 + Murcko
+    骨架富化」口径；输出槽位名对齐 PocketXMol 小分子 ToolPackage（molecules）。
+    """
+    outputs = legacy.get("outputs") or {}
+    source = str(outputs.get("smiles_file") or "artifacts/SMILES.csv")
+    source_path = output_dir / source
+    if not source_path.is_file():
+        raise SystemExit(f"declared output file is missing: {source}")
+
+    rows, fieldnames, smiles_key = _read_molecule_table(source_path)
+    if not rows:
+        raise SystemExit(f"PocketXMol molecule table is empty: {source}")
+    enriched, output_fieldnames, summary = _enrich_molecule_rows(
+        rows, fieldnames, smiles_key
+    )
+    if summary["valid_molecule_count"] == 0:
+        raise SystemExit(f"PocketXMol molecule table has no valid SMILES: {source}")
+
+    table = "artifacts/generated_molecules.csv"
+    with (output_dir / table).open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=output_fieldnames, lineterminator="\n"
+        )
+        writer.writeheader()
+        writer.writerows(enriched)
+
+    sdf = str(outputs.get("combined_sdf") or "artifacts/generated_molecules.sdf")
+    metadata = molecule_table_metadata(output_dir, task_id, "smiles")
+    report_summary = dict(outputs)
+    report_summary.update(summary)
+    report = run_report(
+        output_dir,
+        task_id,
+        "pocketxmol-pocket-ligand-generation",
+        report_summary,
+    )
+    return {
+        "result_version": RESULT_VERSION,
+        "artifacts": {
+            "molecules": {
+                "type": "molecule_table@1",
+                "files": {
+                    "table_file": file_ref(output_dir, table),
+                    "metadata_json": file_ref(output_dir, metadata),
+                },
+                "metadata": {"molecule_id_field": "smiles", "source_task_id": task_id},
+            },
+            "ligands": {
+                "type": "ligand_structure@1",
+                "files": {"structure_file": file_ref(output_dir, sdf)},
+            },
+            "report": {
+                "type": "run_report@1",
+                "files": {"report_json": file_ref(output_dir, report)},
+                "metadata": {"source_task_id": task_id},
+            },
+        },
+        "metrics": legacy.get("metrics") or {},
+    }
+
+
+def _pocketxmol_peptide(
+    output_dir: Path, task_id: str, legacy: dict[str, Any]
+) -> dict[str, Any]:
+    """PocketXMol peptide design -> molecule_table@1(peptides) + ligand_structure@1.
+
+    多肽表保留适配器产出的原生列（aaseq/smiles/tag/pdb_filename/cfd_*/tuned_cfd），
+    不做小分子 RDKit 描述符富化。PDB 清单与 robust 修正产物路径写在 report 中。
+    """
+    outputs = legacy.get("outputs") or {}
+    table = str(outputs.get("peptides_file") or "artifacts/generated_peptides.csv")
+    sdf = str(outputs.get("combined_sdf") or "artifacts/generated_peptides.sdf")
+    if not (output_dir / table).is_file():
+        raise SystemExit(f"declared output file is missing: {table}")
+    if not (output_dir / sdf).is_file():
+        raise SystemExit(f"declared output file is missing: {sdf}")
+
+    metadata = molecule_table_metadata(output_dir, task_id, "smiles")
+    report_summary = dict(outputs)
+    report_summary.update(
+        {
+            "peptide_count": outputs.get("peptide_count"),
+            "pdb_files": outputs.get("pdb_files") or [],
+            "pdb_robust_files": outputs.get("pdb_robust_files") or [],
+            "peptides_pdb_archive": outputs.get("peptides_pdb_archive"),
+            "tuned_ranked": outputs.get("tuned_ranked"),
+        }
+    )
+    report = run_report(
+        output_dir,
+        task_id,
+        "pocketxmol-peptide-design",
+        report_summary,
+    )
+    return {
+        "result_version": RESULT_VERSION,
+        "artifacts": {
+            "peptides": {
+                "type": "molecule_table@1",
+                "files": {
+                    "table_file": file_ref(output_dir, table),
+                    "metadata_json": file_ref(output_dir, metadata),
+                },
+                "metadata": {"molecule_id_field": "smiles", "source_task_id": task_id},
+            },
+            "ligands": {
+                "type": "ligand_structure@1",
+                "files": {"structure_file": file_ref(output_dir, sdf)},
+            },
+            "report": {
+                "type": "run_report@1",
+                "files": {"report_json": file_ref(output_dir, report)},
+                "metadata": {"source_task_id": task_id},
+            },
+        },
+        "metrics": legacy.get("metrics") or {},
+    }
+
+
+def pocketxmol(
+    output_dir: Path, task_id: str, legacy: dict[str, Any]
+) -> dict[str, Any]:
+    """PocketXMol 双 ToolPackage：按 legacy result 的 task_family 分流。"""
+    outputs = legacy.get("outputs") or {}
+    family = str(
+        legacy.get("task_family") or outputs.get("task_family") or ""
+    ).strip().lower()
+    normalized = family.replace("-", "").replace("_", "")
+    if normalized == "peptide":
+        return _pocketxmol_peptide(output_dir, task_id, legacy)
+    if normalized in {"smallmol", "smallmolecule"}:
+        return _pocketxmol_smallmol(output_dir, task_id, legacy)
+    raise SystemExit(
+        "PocketXMol legacy result has unknown task_family: "
+        f"{family!r} (expected peptide or smallmol)"
+    )
+
+
 BUILDERS = {
     "lddm": lddm,
+    "pocketxmol": pocketxmol,
     "molp-pc": molp_pc,
     "msign": msign,
     "pocket2mol": pocket2mol,

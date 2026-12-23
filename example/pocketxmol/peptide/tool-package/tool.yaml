@@ -1,0 +1,250 @@
+api_version: aidd.platform/tool-package
+kind: ToolPackage
+metadata:
+  slug: pocketxmol-peptide-design
+  name: PocketXMol 多肽口袋设计
+  version: 1.0.0
+  description: 基于 PocketXMol（Cell 2026）的口袋条件从头多肽设计模型，在靶点结合口袋中联合生成线性多肽序列与三维构象。
+artifacts:
+  inputs:
+  - name: protein_pdb
+    title: 蛋白结构
+    type: protein_structure@1
+    required: true
+    role_preferences:
+    - prepared_pdb
+    - structure_file
+  - name: pocket
+    title: 结合口袋
+    type: binding_pocket@1
+    required: false
+  - name: ref_ligand
+    title: 参考配体（可选，用于口袋提取）
+    type: ligand_structure@1
+    required: false
+    role_preferences:
+    - structure_file
+    - structure_3d_sdf
+  outputs:
+  - name: peptides
+    type: molecule_table@1
+    cardinality: one
+    required: true
+  - name: ligands
+    type: ligand_structure@1
+    cardinality: one
+    required: true
+  - name: report
+    type: run_report@1
+    cardinality: one
+    required: false
+parameters_schema:
+  type: object
+  properties:
+    peptide_mode:
+      type: string
+      enum:
+      - pep_denovo
+      default: pep_denovo
+      title: 多肽设计模式
+      description: pep_denovo：口袋条件线性多肽从头设计（input_ligand=peplen_<peptide_length>，mode=full）。
+    model_variant:
+      type: string
+      enum:
+      - pxm_use
+      - pxm
+      default: pxm_use
+      title: 模型权重变体
+      description: pxm_use（默认，推理推荐）或 pxm（通用训练权重），对应 data/trained_models/<variant>/checkpoints/pocketxmol.ckpt。
+    device:
+      type: string
+      enum:
+      - auto
+      - gpu
+      - cpu
+      default: auto
+      title: 计算设备
+      description: auto：有 GPU 时用 cuda:0，否则退回 CPU；gpu 强制 cuda:0；cpu 走 CPU。
+    n_samples:
+      type: integer
+      minimum: 1
+      maximum: 500
+      default: 10
+      title: 生成数量
+      description: 本次生成总数（映射 sample.num_mols）。
+    batch_size:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      title: 并行批大小
+      description: 单批并行采样数（映射 sample.batch_size / --batch_size），运行时自动取 min(batch_size,
+        n_samples)。
+    peptide_length:
+      type: integer
+      minimum: 3
+      maximum: 30
+      default: 10
+      title: 多肽长度（残基数）
+      description: 映射 data.input_ligand=peplen_<N>（同时供 sdf2pdb_robust --len_pep 使用）。
+    num_steps:
+      type: integer
+      minimum: 10
+      maximum: 500
+      default: 100
+      title: 采样步数
+      description: 映射 noise.num_steps（10~500）。
+    init_step:
+      type: number
+      minimum: 0.05
+      maximum: 1.0
+      default: 1.0
+      title: 初始噪声强度
+      description: 映射 noise.init_step（0.05~1.0，默认 1.0 从纯噪声起步）。
+    seed:
+      type: integer
+      minimum: 0
+      default: 2024
+      title: 随机种子
+      description: 映射 sample.seed 与 CLI --seed。
+    pocket_radius:
+      type: number
+      minimum: 5.0
+      maximum: 30.0
+      default: 20.0
+      title: 口袋提取半径（Å）
+      description: 映射 data.pocket_args.radius（5~30）。
+    pocket_criterion:
+      type: string
+      enum:
+      - center_of_mass
+      - min
+      default: center_of_mass
+      title: 口袋距离判据
+      description: 映射 data.pocket_args.criterion：center_of_mass 或 min。
+    center_x:
+      type: number
+      title: 口袋中心 X
+      description: 可选；与 center_y/center_z 同时给出时映射 data.pocket_args.pocket_coord 与
+        transforms.featurizer_pocket.center。
+    center_y:
+      type: number
+      title: 口袋中心 Y
+      description: 与 center_x/center_z 同时给出。
+    center_z:
+      type: number
+      title: 口袋中心 Z
+      description: 与 center_x/center_y 同时给出。
+    sc_size_mean:
+      type: number
+      minimum: 1.0
+      maximum: 20.0
+      default: 8.0
+      title: 侧链原子数均值系数
+      description: 映射 transforms.variable_sc_size.num_atoms_distri.mean（每残基侧链原子数期望）。
+    sc_size_std_coef:
+      type: number
+      minimum: 0.0
+      maximum: 2.0
+      default: 0.3817
+      title: 侧链原子数标准差系数
+      description: 映射 transforms.variable_sc_size.num_atoms_distri.std.coef。
+    sc_size_std_bias:
+      type: number
+      minimum: 0.0
+      maximum: 10.0
+      default: 1.8727
+      title: 侧链原子数标准差偏置
+      description: 映射 transforms.variable_sc_size.num_atoms_distri.std.bias。
+    enable_naa_robust_pdb:
+      type: boolean
+      default: true
+      title: 自动修正非标准氨基酸 PDB
+      description: 产物存在 nonstd（非标准氨基酸）时自动调用 scripts/sdf2pdb_robust.py（data/ccd 参考库）生成
+        PDB_robust 修正 PDB。
+    save_traj_prob:
+      type: number
+      minimum: 0.0
+      maximum: 1.0
+      default: 0.0
+      title: 轨迹保存比例
+      description: 映射 sample.save_traj_prob（0 不保存，1 保存全部轨迹到 artifacts/trajectories）。
+    run_tuned_ranker:
+      type: boolean
+      default: false
+      title: 运行 tuned ranker 重打分
+      description: 采样完成后运行 scripts/believe_use_pdb.py（configs/sample/confidence/tuned_cfd.yml），将
+        tuned_cfd 列合并进 peptides 表与 report。
+  additionalProperties: false
+adapter:
+  input:
+  - input: protein_pdb
+    method: mount_protein_structure_pdb
+  - input: pocket
+    method: mount_binding_pocket_primary_pdb_and_metadata
+  - input: ref_ligand
+    method: mount_reference_ligand_sdf
+  output:
+  - output: peptides
+    method: collect_generated_molecule_table
+    validator_profile: molecule_table_v1_core
+  - output: ligands
+    method: collect_combined_ligand_sdf
+    validator_profile: ligand_structure_v1_core
+  - output: report
+    method: collect_adapter_report_json
+    validator_profile: run_report_v1_core
+exposure:
+  agent: true
+  workflow: true
+  direct_run: true
+runtime:
+  python: '3.11'
+  cuda: '12.4'
+  executor_support:
+  - k8s_job
+  selection_policy: prefer container image by immutable digest; pocketxmol code, weights
+    (pxm/pxm_use/tuned_ranker) and data/ccd bundled in image
+  artifacts:
+    primary:
+      kind: container
+      image: registry.example/aidd/compute-pocketxmol:1.0.0
+      image_digest: sha256:7e348f0c13a4abfd98839481467a4242a4d1e91a1e7b67915317c74c738ba730
+      includes:
+      - python
+      - cuda_runtime
+      - dependencies
+      - runtime_wrapper
+      - weights
+    fallback:
+      kind: conda_pack
+      uri: artifacts://model-envs/pocketxmol-peptide-design/1.0.0/conda-env.tar.gz
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      includes:
+      - python
+      - dependencies
+  cache_policy:
+    key_fields:
+    - metadata.slug
+    - metadata.version
+    - runtime.artifacts.selected.digest_or_sha256
+    mutable_host_paths_forbidden: true
+variants:
+- name: nvidia-cuda
+  accelerator: nvidia_cuda
+  executor_types:
+  - container
+  image: registry.example/aidd/compute-pocketxmol@sha256:7e348f0c13a4abfd98839481467a4242a4d1e91a1e7b67915317c74c738ba730
+  entrypoint:
+  - /usr/bin/tini
+  - --
+  - /opt/aidd/platform_adaptor/entrypoint.sh
+  resources:
+    cpu: 4
+    memory_mb: 16384
+    gpu_memory_mb: 16384
+    devices:
+    - nvidia.com/gpu
+    driver: '>=535'
+  validation_status: unvalidated
+  hardware_validated: false
