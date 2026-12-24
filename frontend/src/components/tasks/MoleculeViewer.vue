@@ -306,13 +306,11 @@ import { BoxShape3D } from 'molstar/lib/mol-plugin-state/transforms/shape'
 import { ShapeRepresentation3D } from 'molstar/lib/mol-plugin-state/transforms/representation'
 import { OrderedSet } from 'molstar/lib/mol-data/int'
 import { StructureElement, StructureProperties, Unit } from 'molstar/lib/mol-model/structure'
-import { Asset } from 'molstar/lib/mol-util/assets'
 import { Vec3 } from 'molstar/lib/mol-math/linear-algebra'
 import { Sphere3D } from 'molstar/lib/mol-math/geometry'
 import { Color } from 'molstar/lib/mol-util/color'
 import {
   createMolstarViewer,
-  createRevocableResourceRegistry,
   disposeMolstarViewer,
   downloadMolstarScreenshot,
   setMolstarBackgroundColor,
@@ -322,8 +320,8 @@ import SequenceSelectorBar from './SequenceSelectorBar.vue'
 import {
   clampFrameIndex,
   computeFrameIntervalMs,
-  createNormalizedSdfObjectUrl,
   extractPolymerSequenceFromStructure,
+  fetchNormalizedSdfText,
   formatTrajectoryFrameLabel,
   groupSelectedResiduesByChain,
   residueSelectionKey,
@@ -344,7 +342,7 @@ import {
   type VisualizationScene,
 } from '@/domain/tasks'
 import type { PocketVoxelGrid } from '@/domain/tasks/pocket-voxel'
-import { createProtectedObjectUrl } from '@/utils/protected-file-access'
+import { fetchProtectedFileText } from '@/utils/protected-file-access'
 
 const defaultMode: MolstarViewerMode = 'molecule'
 
@@ -496,7 +494,6 @@ function enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
   return result
 }
 let resizeObserver: ResizeObserver | null = null
-const entryResourcesRegistry = createRevocableResourceRegistry()
 let removeLayoutSyncListener: (() => void) | null = null
 let removeClickListener: (() => void) | null = null
 let loadedEntries: LoadedEntryRecord[] = []
@@ -702,22 +699,42 @@ function collectLiveRepresentationRefs(
   return refs
 }
 
+async function fetchEntryRawText(
+  entry: VisualizationScene['entries'][number],
+): Promise<string> {
+  if (entry.format === 'sdf') {
+    return await fetchNormalizedSdfText(
+      entry.url,
+      entry.sdfRecordIndex !== undefined && !entry.sdfRecordScoped ? { recordIndex: entry.sdfRecordIndex } : {},
+    )
+  }
+  if (entry.url.startsWith('blob:') || entry.url.startsWith('data:')) {
+    const response = await fetch(entry.url)
+    if (!response.ok) {
+      throw new Error(`读取结构文件失败（${entry.label}）：HTTP ${response.status}`)
+    }
+    return await response.text()
+  }
+  return await fetchProtectedFileText(entry.url)
+}
+
 async function loadEntryStructure(
   currentViewer: MolstarViewer,
   entry: VisualizationScene['entries'][number],
-  url: string,
+  rawText: string,
 ): Promise<LoadedEntryRecord | null> {
-  const data = await currentViewer.plugin.builders.data.download(
+  if (rawText.trim().length === 0) {
+    return null
+  }
+  const data = await currentViewer.plugin.builders.data.rawData(
     {
-      url: Asset.Url(url),
-      isBinary: false,
+      data: rawText,
       label: entry.label,
     },
     { state: { isGhost: true } },
   )
-  const rawText = (data as any)?.obj?.data
-  if (typeof rawText === 'string' && rawText.trim().length === 0) {
-    return null
+  if (!data || ((data as any)?.status && (data as any).status !== 'ok')) {
+    throw new Error(`结构数据写入 Mol* 失败：${entry.label}`)
   }
   const trajectory = await currentViewer.plugin.builders.structure.parseTrajectory(data, entry.format)
   if (!trajectory || ((trajectory as any)?.obj && !(trajectory as any)?.obj?.data)) {
@@ -1624,7 +1641,6 @@ async function renderScene() {
   // 场景代次递增：上一场景排队中的异步帧更新在 resume 后会被丢弃，不污染新场景。
   sceneEpoch += 1
   stopPlayback()
-  entryResourcesRegistry.clear()
   loadedEntries = []
   selectionHighlightRefs = []
   voxelRefs = []
@@ -1658,15 +1674,9 @@ async function renderScene() {
       setMolstarBackgroundColor(currentViewer, activeBackground.value)
       for (const entry of props.scene.entries) {
         try {
-          const resource = entry.format === 'sdf'
-            ? await createNormalizedSdfObjectUrl(entry.url, entry.sdfRecordIndex !== undefined && !entry.sdfRecordScoped ? { recordIndex: entry.sdfRecordIndex } : {})
-            : await createProtectedObjectUrl(entry.url)
-          if (seq !== renderSeq || disposed) {
-            resource.revoke()
-            return
-          }
-          entryResourcesRegistry.add(resource.revoke)
-          const loaded = await loadEntryStructure(currentViewer, entry, resource.url)
+          const rawText = await fetchEntryRawText(entry)
+          if (seq !== renderSeq || disposed) return
+          const loaded = await loadEntryStructure(currentViewer, entry, rawText)
           if (seq !== renderSeq || disposed) return
           if (loaded) {
             loadedEntries.push(loaded)
@@ -1743,7 +1753,6 @@ onUnmounted(() => {
   stopPlayback()
   activeTrajectoryModels = []
   pendingFrameRequest = null
-  entryResourcesRegistry.clear()
   resizeObserver?.disconnect()
   removeLayoutSyncListener?.()
   removeLayoutSyncListener = null

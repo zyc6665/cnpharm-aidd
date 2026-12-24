@@ -86,6 +86,10 @@ const mockState = {
   presetQueue: [] as MockPreset[],
   /** 缺省帧数（未配置队列时使用）。 */
   trajectoryFrameCount: 1,
+  rawData: vi.fn(async (params: { data: string; label?: string }, _opts?: unknown) => ({ ref: 'data-ref', obj: { data: params.data } })),
+  download: vi.fn(async () => ({ ref: 'data-ref' })),
+  fetchProtectedFileText: vi.fn(async (_url: string) => 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n'),
+  fetchNormalizedSdfText: vi.fn(async (_url: string, _opts?: unknown) => 'mock-sdf\n$$$$\n'),
   /** 当前状态树层级；样式切换用例会按需替换 representation 节点。 */
   hierarchyStructures: defaultHierarchy(),
   extractedChains: [
@@ -128,10 +132,7 @@ vi.mock('molstar/lib/mol-plugin/commands', async importOriginal => {
 })
 
 vi.mock('@/utils/protected-file-access', () => ({
-  createProtectedObjectUrl: vi.fn(async (url: string) => ({
-    url: `blob:${url}`,
-    revoke: vi.fn(),
-  })),
+  fetchProtectedFileText: (url: string) => mockState.fetchProtectedFileText(url),
 }))
 
 vi.mock('./molstar-viewer-kernel', () => ({
@@ -174,7 +175,8 @@ vi.mock('./molstar-viewer-kernel', () => ({
       },
       builders: {
         data: {
-          download: vi.fn(async () => ({ ref: 'data-ref' })),
+          rawData: (params: { data: string; label?: string }, opts?: unknown) => mockState.rawData(params, opts),
+          download: () => mockState.download(),
         },
         structure: {
           parseTrajectory: vi.fn(async () => ({
@@ -230,10 +232,7 @@ vi.mock('@/domain/tasks', async importOriginal => {
   const actual = await importOriginal<typeof import('@/domain/tasks')>()
   return {
     ...actual,
-    createNormalizedSdfObjectUrl: vi.fn(async (url: string) => ({
-      url: `blob:normalized:${url}`,
-      revoke: vi.fn(),
-    })),
+    fetchNormalizedSdfText: (url: string, opts?: unknown) => mockState.fetchNormalizedSdfText(url, opts),
     extractPolymerSequenceFromStructure: () => mockState.extractedChains,
   }
 })
@@ -1104,5 +1103,47 @@ describe('MoleculeViewer', () => {
 
     expect(mockState.disposeViewer).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('frame-change')).toBeUndefined()
+  })
+
+  it('loads structure text directly into Mol* rawData without calling download', async () => {
+    mockState.rawData.mockClear()
+    mockState.download.mockClear()
+    mockState.fetchProtectedFileText.mockResolvedValueOnce('ATOM      1  CA  GLY A   1       1.000   2.000   3.000  1.00  0.00           C\n')
+    mount(MoleculeViewer, {
+      props: {
+        scene: buildProteinScene(),
+        mode: 'protein',
+        variant: 'full',
+      },
+      global: { stubs: { ASpin: true, AAlert: true } },
+    })
+    await flushPromises()
+
+    expect(mockState.rawData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        label: 'target.pdb',
+        data: expect.stringContaining('ATOM      1  CA  GLY A   1'),
+      }),
+      expect.anything(),
+    )
+    expect(mockState.download).not.toHaveBeenCalled()
+  })
+
+  it('surfaces real fetch error instead of Invalid data cell', async () => {
+    mockState.fetchProtectedFileText.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'))
+    const wrapper = mount(MoleculeViewer, {
+      props: {
+        scene: buildProteinScene(),
+        mode: 'protein',
+        variant: 'full',
+      },
+      global: { stubs: { ASpin: true, AAlert: true } },
+    })
+    await flushPromises()
+
+    const alert = wrapper.find('.viewer-overlay--error a-alert-stub')
+    expect(alert.exists()).toBe(true)
+    expect(alert.attributes('description')).toContain('HTTP 403 Forbidden')
+    expect(alert.attributes('description')).not.toContain('Invalid data cell')
   })
 })

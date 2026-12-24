@@ -101,22 +101,27 @@ async function fetchSdfText(
   return await fetchProtectedFileText(fileUrl)
 }
 
+export async function fetchNormalizedSdfText(
+  fileUrl: string,
+  options: CreateSdfObjectUrlOptions = {}
+): Promise<string> {
+  const text = await fetchSdfText(fileUrl, options)
+  const records = splitSdfRecords(text)
+  if (options.recordIndex === undefined) {
+    return records.map(normalizeSdfRecord).join('')
+  }
+  const { recordIndex } = options
+  if (!Number.isInteger(recordIndex) || recordIndex < 0 || recordIndex >= records.length) {
+    throw new Error(`SDF record index ${recordIndex} is unavailable (found ${records.length} record(s))`)
+  }
+  return normalizeSdfRecord(records[recordIndex]!)
+}
+
 export async function createNormalizedSdfObjectUrl(
   fileUrl: string,
   options: CreateSdfObjectUrlOptions = {}
 ): Promise<SdfObjectUrlResource> {
-  const text = await fetchSdfText(fileUrl, options)
-  const records = splitSdfRecords(text)
-  let normalizedText: string
-  if (options.recordIndex === undefined) {
-    normalizedText = records.map(normalizeSdfRecord).join('')
-  } else {
-    const { recordIndex } = options
-    if (!Number.isInteger(recordIndex) || recordIndex < 0 || recordIndex >= records.length) {
-      throw new Error(`SDF record index ${recordIndex} is unavailable (found ${records.length} record(s))`)
-    }
-    normalizedText = normalizeSdfRecord(records[recordIndex]!)
-  }
+  const normalizedText = await fetchNormalizedSdfText(fileUrl, options)
   const objectUrlApi = options.objectUrl || defaultObjectUrlApi
   const objectUrl = objectUrlApi.createObjectURL(
     new Blob([normalizedText], { type: 'chemical/x-mdl-sdfile' })
