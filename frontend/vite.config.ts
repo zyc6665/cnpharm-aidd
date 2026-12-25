@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type ConfigEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 
@@ -19,8 +19,14 @@ function normalizeAppBase(raw?: string): string {
   return withoutEdgeSlashes ? `/${withoutEdgeSlashes}/` : '/'
 }
 
-// https://vite.dev/config/
-export default defineConfig({
+function devProxyTarget({ command, mode, isPreview }: ConfigEnv): string {
+  const local = 'http://localhost:8000'
+  if (command !== 'serve' || isPreview) return local
+  const env = loadEnv(mode, __dirname, 'VITE_DEV_PROXY_TARGET')
+  return env.VITE_DEV_PROXY_TARGET?.trim().replace(/\/+$/, '') || local
+}
+
+export default defineConfig((env) => ({
   base: normalizeAppBase(process.env.VITE_APP_BASE),
   plugins: [vue()],
   resolve: {
@@ -50,7 +56,7 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: devProxyTarget(env),
         changeOrigin: true
       }
     }
@@ -79,4 +85,4 @@ export default defineConfig({
       }
     }
   }
-})
+}))
