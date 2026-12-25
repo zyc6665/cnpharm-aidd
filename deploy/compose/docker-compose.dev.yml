@@ -94,13 +94,22 @@ services:
       retries: 5
       start_period: 30s
 
-  celery-worker:
+  celery-worker: &dev_worker
     build:
       context: ../../backend
       target: development
     restart: unless-stopped
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-2} --queues=default,tool_tasks,high_priority,cpu_queue,maintenance,monitoring
-    environment: *aidd_dev_environment
+    command: celery -A app.worker.celery_app worker --loglevel=info --pool=threads --concurrency=${CELERY_WORKER_CONCURRENCY:-2} --queues=default,tool_tasks,high_priority,cpu_queue,gpu_queue,maintenance,monitoring
+    environment: &dev_celery_environment
+      <<: *aidd_dev_environment
+      DB_POOL_MODE: "null"
+    # 覆盖后端镜像的 HTTP 探针，只接受本容器 worker 的应答。
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME --timeout=5"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -109,18 +118,21 @@ services:
       - ../../backend:/app
 
   celery-worker-heavy:
-    build:
-      context: ../../backend
-      target: development
-    restart: unless-stopped
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=${CELERY_HEAVY_WORKER_CONCURRENCY:-1} --queues=heavy_compute
-    environment: *aidd_dev_environment
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      minio: { condition: service_healthy }
-    volumes:
-      - ../../backend:/app
+    <<: *dev_worker
+    command: celery -A app.worker.celery_app worker --loglevel=info --pool=threads --concurrency=${CELERY_HEAVY_WORKER_CONCURRENCY:-1} --queues=heavy_compute
+
+  celery-beat:
+    <<: *dev_worker
+    command: celery -A app.worker.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule --pidfile=/tmp/celerybeat.pid
+    environment:
+      <<: *dev_celery_environment
+      WORKER_CAPABILITY_HEARTBEAT_QUEUES: default,heavy_compute
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /tmp/celerybeat.pid && kill -0 $$(cat /tmp/celerybeat.pid)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   flower:
     image: mher/flower:2.0

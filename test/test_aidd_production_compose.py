@@ -77,6 +77,29 @@ def test_aidd_development_compose_provides_local_stateful_services() -> None:
     assert backend_environment["TASK_EXECUTION_BACKEND"] == "celery"
 
 
+def test_development_celery_covers_all_queues_and_runs_one_beat() -> None:
+    services = _load_compose("deploy/compose/docker-compose.dev.yml")["services"]
+    worker = services["celery-worker"]
+    heavy = services["celery-worker-heavy"]
+    beat = services["celery-beat"]
+    assert set(worker["command"].split("--queues=")[1].split(",")) == {
+        "default", "tool_tasks", "high_priority", "cpu_queue", "gpu_queue",
+        "maintenance", "monitoring",
+    }
+    assert heavy["command"].endswith("--queues=heavy_compute")
+    assert "app.worker.celery_app beat " in beat["command"]
+    for service in (worker, heavy):
+        assert "--pool=threads" in service["command"]
+        assert "inspect ping" in service["healthcheck"]["test"][-1]
+        assert " -B" not in service["command"]
+    for service in (worker, heavy, beat):
+        env = service["environment"]
+        assert env["DB_POOL_MODE"] == "null"
+        assert env["CELERY_BROKER_URL"] == services["backend"]["environment"]["CELERY_BROKER_URL"]
+    assert "--schedule=/tmp/" in beat["command"]
+    assert "kill -0" in beat["healthcheck"]["test"][-1]
+
+
 def test_offline_deployment_guide_covers_domestic_gpu_and_dcu_boundaries() -> None:
     """离线部署文档必须说明信创、NVIDIA 和海光 DCU 的上线边界。"""
     guide = (ROOT_DIR / "docs/archive-upstream/guides/aidd-offline-deployment.md").read_text(
