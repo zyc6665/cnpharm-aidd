@@ -1,4 +1,6 @@
-import { test } from 'vitest'
+// @vitest-environment node
+import { test, vi } from 'vitest'
+import viteConfig from '../vite.config'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -53,12 +55,33 @@ test('任务列表页不应建立自研 WebSocket 连接', () => {
   assert.equal(source.includes('onMessage(handleWSMessage)'), false)
 })
 
+function apiProxy(isPreview = false) {
+  const { server } = viteConfig({ command: 'serve', mode: 'development', isPreview })
+  const proxy = server?.proxy?.['/api']
+  assert.ok(proxy && typeof proxy === 'object')
+  return proxy
+}
+
 test('Vite 的 /api 代理不再需要 WebSocket upgrade', () => {
   const source = readSource('vite.config.ts')
 
   assert.equal(source.includes('ws: true'), false)
   assert.equal(source.includes("'/ws'"), false)
-  assert.match(source, /'\/api':\s*\{\s*target:\s*'http:\/\/localhost:8000'/)
+  const proxy = apiProxy()
+  assert.equal(proxy.ws, undefined)
+  assert.equal(proxy.changeOrigin, true)
+})
+
+test('仅开发服务器允许覆盖 /api 目标，空值仍使用本机后端', () => {
+  try {
+    vi.stubEnv('VITE_DEV_PROXY_TARGET', '   ')
+    assert.equal(apiProxy().target, 'http://localhost:8000')
+    vi.stubEnv('VITE_DEV_PROXY_TARGET', ' http://127.0.0.1:8585/ ')
+    assert.equal(apiProxy().target, 'http://127.0.0.1:8585')
+    assert.equal(apiProxy(true).target, 'http://localhost:8000')
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 test('中英文 locale 应补齐 tools.runs 文案', () => {
