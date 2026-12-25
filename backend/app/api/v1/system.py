@@ -29,7 +29,8 @@ from app.models.tool_packages import ToolPackage, ToolPackageVersion
 from app.tasks.executors.factory import supported_executor_types
 
 router = APIRouter()
-PROJECT_ROOT = Path(__file__).resolve().parents[4]
+# 本机 backend/ 和镜像 /app/ 都同时包含 app/、alembic/ 和 alembic.ini。
+ALEMBIC_INI = Path(__file__).resolve().parents[3] / "alembic.ini"
 logger = logging.getLogger(__name__)
 
 # 探针去抖状态：服务名 → 连续失败次数。
@@ -409,7 +410,7 @@ async def _check_database(db: AsyncSession) -> ServiceStatus:
 async def _check_database_schema(db: AsyncSession) -> ServiceStatus:
     """检查数据库 Alembic 版本是否与代码迁移头一致。"""
     try:
-        config = Config(str(PROJECT_ROOT / "alembic.ini"))
+        config = Config(str(ALEMBIC_INI))
         script = ScriptDirectory.from_config(config)
         expected_heads = set(script.get_heads())
         if not expected_heads:

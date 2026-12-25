@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from unittest.mock import patch
+
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from alembic_helpers import single_head
 from app.api.v1 import system as system_module
 from app.database.base import Base
 from app.database.session import get_db
@@ -32,6 +37,22 @@ async def session_factory():
         yield factory
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_schema_probe_uses_config_shipped_with_backend(session_factory, monkeypatch, tmp_path):
+    """容器只打包 backend，探针不能依赖仓库根目录或启动目录。"""
+    monkeypatch.chdir(tmp_path)
+    async with session_factory() as db:
+        await db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(64))"))
+        await db.execute(
+            text("INSERT INTO alembic_version VALUES (:head)"), {"head": single_head()}
+        )
+        with patch.object(system_module, "Config", wraps=system_module.Config) as config:
+            result = await system_module._check_database_schema(db)
+
+    config.assert_called_once_with(str(Path(__file__).resolve().parents[1] / "backend/alembic.ini"))
+    assert result.status == "healthy", result.message
 
 
 @pytest_asyncio.fixture
