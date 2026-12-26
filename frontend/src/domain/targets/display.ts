@@ -79,19 +79,38 @@ export function formatToolRef(ref: ToolRef | null | undefined): string {
   return version || PLACEHOLDER
 }
 
-/** 结构版本展示：优先模型版本，其次工具版本，最后退到 sha256 前 8 位。 */
+/**
+ * 结构版本展示：按“有效版本字段”而不是“名称是否存在”选择。
+ *
+ * 1. 模型版本非空 → 模型名 + 模型版本；
+ * 2. 否则工具版本非空 → 工具名 + 工具版本（同一模型名、不同工具版本时可区分）；
+ * 3. 都没有版本时回退到明确标记的摘要 `sha256:<前8位>`，或明确“未知版本”。
+ */
 export function formatStructureVersion(
-  structure: Pick<ProteinStructureDetail, 'model' | 'tool' | 'sha256'>
+  structure: Pick<ProteinStructureDetail, 'model' | 'tool' | 'sha256'>,
+  translate?: (key: string) => string
 ): string {
-  const model = structure.model?.name ? formatToolRef(structure.model) : ''
-  if (model && model !== PLACEHOLDER) {
-    return model
+  const modelVersion = structure.model?.version?.trim() ?? ''
+  if (modelVersion) {
+    return formatToolRef(structure.model)
   }
-  const tool = formatToolRef(structure.tool)
-  if (tool !== PLACEHOLDER) {
-    return tool
+  const toolVersion = structure.tool?.version?.trim() ?? ''
+  if (toolVersion) {
+    return formatToolRef(structure.tool)
   }
-  return formatOptionalText(structure.sha256 ? structure.sha256.slice(0, 8) : null)
+  const modelName = structure.model?.name?.trim() ?? ''
+  const toolName = structure.tool?.name?.trim() ?? ''
+  const fallbackName = modelName || toolName
+  const digest = structure.sha256?.trim() ?? ''
+  const unknownLabel = translate ? translate('targets.prepare.versionUnknown') : '未知版本'
+  if (digest) {
+    const digestLabel = `sha256:${digest.slice(0, 8)}`
+    return fallbackName ? `${fallbackName} · ${digestLabel}` : digestLabel
+  }
+  if (fallbackName) {
+    return `${fallbackName} · ${unknownLabel}`
+  }
+  return unknownLabel
 }
 
 /** 按偏好角色挑一个可下载的结构文件；找不到返回 null。 */

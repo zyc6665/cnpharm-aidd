@@ -30,78 +30,123 @@
         data-testid="prepare-partial-warning"
         :message="partialWarningText"
       />
+      <a-alert
+        v-if="loadMoreError"
+        class="prepare-alert"
+        type="error"
+        show-icon
+        data-testid="prepare-load-more-error"
+        :message="`${t('targets.prepare.loadMoreFailed')} ${loadMoreError}`.trim()"
+      />
 
-      <div v-if="inventory.entries.length === 0" class="prepare-empty" data-testid="prepare-empty">
-        <p class="prepare-empty__title">{{ t('targets.prepare.empty') }}</p>
-        <p class="field-hint">{{ t('targets.prepare.emptyHint') }}</p>
-        <div v-if="inventory.importableProteins.length > 0" class="prepare-empty__links">
-          <router-link
-            v-for="protein in inventory.importableProteins"
-            :key="protein.proteinId"
-            :to="buildTargetImportPath(protein.targetId, protein.proteinId, projectId)"
-            data-testid="prepare-empty-import-link"
-            @click="emit('update:open', false)"
+      <template v-if="inventory.entries.length === 0">
+        <div v-if="inventory.complete" class="prepare-empty" data-testid="prepare-empty">
+          <p class="prepare-empty__title">{{ t('targets.prepare.empty') }}</p>
+          <p class="field-hint">{{ t('targets.prepare.emptyHint') }}</p>
+          <div v-if="inventory.importableProteins.length > 0" class="prepare-empty__links">
+            <router-link
+              v-for="protein in inventory.importableProteins"
+              :key="protein.proteinId"
+              :to="buildTargetImportPath(protein.targetId, protein.proteinId, projectId)"
+              data-testid="prepare-empty-import-link"
+              @click="handleNavigate"
+            >
+              <a-button size="small">
+                {{ t('targets.prepare.goImport') }} · {{ protein.targetName }} / {{ protein.proteinName }}
+              </a-button>
+            </router-link>
+          </div>
+          <div v-if="inventory.targetsWithoutProteins.length > 0" class="prepare-empty__links">
+            <router-link
+              v-for="target in inventory.targetsWithoutProteins"
+              :key="target.targetId"
+              :to="buildTargetAddProteinPath(target.targetId, projectId)"
+              data-testid="prepare-empty-add-protein-link"
+              @click="handleNavigate"
+            >
+              <a-button size="small">
+                {{ t('targets.prepare.goAddProtein') }} · {{ target.targetName }}
+              </a-button>
+            </router-link>
+          </div>
+          <a-button
+            v-if="trueEmptyProject"
+            type="primary"
+            data-testid="prepare-empty-create-target"
+            @click="handleCreateTarget"
           >
-            <a-button size="small">
-              {{ t('targets.prepare.goImport') }} · {{ protein.targetName }} / {{ protein.proteinName }}
-            </a-button>
-          </router-link>
+            {{ t('targets.prepare.goCreateTarget') }}
+          </a-button>
         </div>
-        <a-button
-          v-else
-          type="primary"
-          data-testid="prepare-empty-create-target"
-          @click="handleCreateTarget"
-        >
-          {{ t('targets.prepare.goCreateTarget') }}
-        </a-button>
-      </div>
+
+        <div v-else class="prepare-empty" data-testid="prepare-incomplete">
+          <p class="prepare-empty__title">{{ t('targets.prepare.incompleteTitle') }}</p>
+          <p class="field-hint" data-testid="prepare-incomplete-hint">
+            {{ incompleteReasonText }}
+          </p>
+          <div class="prepare-incomplete__actions">
+            <a-button
+              v-if="inventory.hasMoreTargets"
+              size="small"
+              :loading="loadingMore"
+              data-testid="prepare-load-more"
+              @click="handleLoadMore"
+            >
+              {{ t('targets.prepare.loadMore') }}
+            </a-button>
+            <a-button
+              v-if="hasFailures"
+              size="small"
+              :loading="loading"
+              data-testid="prepare-retry-load"
+              @click="loadInventory"
+            >
+              {{ t('targets.prepare.retry') }}
+            </a-button>
+          </div>
+          <StructurePrepareImportLinks
+            :project-id="projectId"
+            :importable-proteins="inventory.importableProteins"
+            :targets-without-proteins="inventory.targetsWithoutProteins"
+            @navigate="handleNavigate"
+          />
+        </div>
+      </template>
 
       <template v-else>
-        <p class="prepare-select-label">{{ t('targets.prepare.selectStructure') }}</p>
-        <ul class="prepare-options" data-testid="prepare-structure-list">
-          <li
-            v-for="entry in inventory.entries"
-            :key="entry.structure.id"
-            class="prepare-option"
-            :class="{ 'is-selected': selectedStructureId === entry.structure.id }"
-            data-testid="prepare-structure-option"
-            :data-structure-id="entry.structure.id"
+        <StructurePrepareOptionList
+          :inventory="inventory"
+          :states="states"
+          :loading-ids="loadingIds"
+          :project-id="projectId"
+          :selected-structure-id="selectedStructureId"
+          @select="selectStructure"
+          @recheck="handleRecheck"
+        />
+
+        <div
+          v-if="inventory.hasMoreTargets || coverageText"
+          class="prepare-coverage"
+          data-testid="prepare-coverage"
+        >
+          <span data-testid="prepare-coverage-text">{{ coverageText }}</span>
+          <a-button
+            v-if="inventory.hasMoreTargets"
+            size="small"
+            :loading="loadingMore"
+            data-testid="prepare-load-more"
+            @click="handleLoadMore"
           >
-            <label class="prepare-option__main">
-              <input
-                type="radio"
-                name="prepare-structure"
-                :checked="selectedStructureId === entry.structure.id"
-                @change="selectStructure(entry.structure.id)"
-              />
-              <span class="prepare-option__name" data-testid="prepare-option-name">
-                {{ entry.targetName }} / {{ entry.proteinName }} · {{ entry.structure.id.slice(0, 8) }}
-              </span>
-            </label>
-            <div class="prepare-option__meta">
-              <span data-testid="prepare-option-source">
-                {{ t('targets.prepare.source') }}：{{ formatSourceType(entry.structure.source_type) }}
-              </span>
-              <span data-testid="prepare-option-version">
-                {{ t('targets.prepare.version') }}：{{ formatStructureVersion(entry.structure) }}
-              </span>
-              <span>
-                {{ t('targets.prepare.createdAt') }}：{{ formatTargetDateTime(entry.structure.created_at) }}
-              </span>
-              <span class="prepare-option__id">
-                {{ t('targets.prepare.structureId') }}：<code>{{ entry.structure.id }}</code>
-              </span>
-            </div>
-            <StructurePreparationStatus
-              :state="states[entry.structure.id]"
-              :loading="Boolean(loadingIds[entry.structure.id])"
-              :project-id="projectId"
-              :structure-id="entry.structure.id"
-              @recheck="handleRecheck(entry.structure)"
-            />
-          </li>
-        </ul>
+            {{ t('targets.prepare.loadMore') }}
+          </a-button>
+        </div>
+
+        <StructurePrepareImportLinks
+          :project-id="projectId"
+          :importable-proteins="inventory.importableProteins"
+          :targets-without-proteins="inventory.targetsWithoutProteins"
+          @navigate="handleNavigate"
+        />
 
         <p
           v-if="selectedStructureId && selectedBlocker === 'missing_structure_file'"
@@ -135,27 +180,25 @@
   import { computed, inject, ref, toRef, watch } from 'vue'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
-  import StructurePreparationStatus from '@/components/targets/StructurePreparationStatus.vue'
+  import StructurePrepareImportLinks from '@/components/targets/StructurePrepareImportLinks.vue'
+  import StructurePrepareOptionList from '@/components/targets/StructurePrepareOptionList.vue'
   import { getStructure } from '@/api/targets'
+  import { useProjectStructureInventory } from '@/composables/useProjectStructureInventory'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
     structurePreparationInjectionKey,
     useStructurePreparation
   } from '@/composables/useStructurePreparation'
-  import { loadProjectStructureInventory } from '@/composables/useProjectStructures'
   import {
-    formatSourceType,
-    formatStructureVersion,
-    formatTargetDateTime,
-    resolveTargetErrorMessage
-  } from '@/domain/targets/display'
+    buildTargetAddProteinPath,
+    buildTargetImportPath
+  } from '@/domain/targets/project-attribution'
   import {
     canSubmitPreparation,
     getPreparationBlocker,
     type StructurePreparationState
   } from '@/domain/targets/preparation'
-  import { buildTargetImportPath } from '@/domain/targets/project-attribution'
-  import type { ProjectStructureInventory } from '@/composables/useProjectStructures'
+  import { resolveTargetErrorMessage } from '@/domain/targets/display'
   import type { ProteinStructureDetail } from '@/types/targets'
 
   const props = defineProps<{ open: boolean; projectId: string }>()
@@ -165,7 +208,6 @@
   }>()
 
   const { t } = useI18n()
-  const requests = useRequestSequence()
   const projectIdRef = toRef(props, 'projectId')
   const injectedPreparation = inject(structurePreparationInjectionKey, null)
   // 由列表页提供时共享同一份状态与提交令牌；独立挂载（测试/其它入口）时自建控制器。
@@ -173,28 +215,27 @@
     ? null
     : useStructurePreparation(projectIdRef)
   const activePreparation = injectedPreparation ?? ownedPreparation!
-  const {
-    states,
-    loadingIds,
-    submittingIds,
-    resolve,
-    resolveMany,
-    submit
-  } = activePreparation
+  const { states, loadingIds, submittingIds, resolve, resolveMany, submit } = activePreparation
 
-  const inventory = ref<ProjectStructureInventory | null>(null)
-  const loading = ref(false)
-  const loadError = ref(false)
-  const loadErrorDetail = ref('')
   const selectedStructureId = ref('')
   const selectError = ref('')
   const submitError = ref('')
   const recheckRequests = useRequestSequence()
+  const {
+    inventory,
+    loading,
+    loadingMore,
+    loadError,
+    loadErrorDetail,
+    loadMoreError,
+    loadFirst,
+    loadMore
+  } = useProjectStructureInventory(projectIdRef, structures => {
+    void resolveMany(structures)
+  })
 
   const selectedEntry = computed(() =>
-    inventory.value?.entries.find(
-      entry => entry.structure.id === selectedStructureId.value
-    ) ?? null
+    inventory.value?.entries.find(entry => entry.structure.id === selectedStructureId.value) ?? null
   )
   const selectedState = computed<StructurePreparationState | undefined>(() =>
     selectedEntry.value ? states.value[selectedEntry.value.structure.id] : undefined
@@ -203,15 +244,40 @@
     const entry = selectedEntry.value
     return entry ? getPreparationBlocker(entry.structure) : null
   })
-  const submitting = computed(() =>
-    Object.values(submittingIds.value).some(Boolean)
-  )
-
+  const submitting = computed(() => Object.values(submittingIds.value).some(Boolean))
   const selectedLoading = computed(() =>
-    selectedEntry.value
-      ? Boolean(loadingIds.value[selectedEntry.value.structure.id])
-      : false
+    selectedEntry.value ? Boolean(loadingIds.value[selectedEntry.value.structure.id]) : false
   )
+  const hasFailures = computed(
+    () =>
+      Boolean(inventory.value) &&
+      ((inventory.value?.failedTargets.length ?? 0) > 0 ||
+        (inventory.value?.failedProteins.length ?? 0) > 0)
+  )
+  const trueEmptyProject = computed(
+    () =>
+      Boolean(inventory.value) &&
+      inventory.value!.complete &&
+      inventory.value!.importableProteins.length === 0 &&
+      inventory.value!.targetsWithoutProteins.length === 0
+  )
+  const coverageText = computed(() => {
+    const current = inventory.value
+    if (!current || current.totalTargets <= current.targetCount) {
+      return ''
+    }
+    return t('targets.prepare.coverage', {
+      loaded: current.targetCount,
+      total: current.totalTargets
+    })
+  })
+  const incompleteReasonText = computed(() => {
+    const parts = [t('targets.prepare.incompleteHint')]
+    if (coverageText.value) {
+      parts.push(coverageText.value)
+    }
+    return parts.join(' ')
+  })
 
   const okText = computed(() => {
     if (submitting.value) {
@@ -236,8 +302,7 @@
     if (selectedLoading.value) {
       return { disabled: true }
     }
-    const canSubmit = canSubmitPreparation(selectedState.value, selectedEntry.value.structure)
-    return { disabled: !canSubmit }
+    return { disabled: !canSubmitPreparation(selectedState.value, selectedEntry.value.structure) }
   })
 
   const partialWarningText = computed(() => {
@@ -247,18 +312,23 @@
     }
     const parts: string[] = []
     if (current.failedTargets.length > 0) {
-      parts.push(
-        t('targets.prepare.partialFailedTargets', {
-          names: current.failedTargets.map(target => target.name).join('、')
-        })
-      )
+      const names = current.failedTargets
+        .map(target => (target.reason ? `${target.name}（${target.reason}）` : target.name))
+        .join('、')
+      parts.push(t('targets.prepare.partialFailedTargets', { names }))
     }
-    if (current.failedProteinIds.length > 0) {
+    if (current.failedProteins.length > 0) {
       parts.push(
-        t('targets.prepare.partialFailedProteins', {
-          count: current.failedProteinIds.length
-        })
+        t('targets.prepare.partialFailedProteins', { count: current.failedProteins.length })
       )
+      const names = current.failedProteins
+        .map(protein =>
+          protein.reason
+            ? `${protein.targetName}/${protein.proteinName}（${protein.reason}）`
+            : `${protein.targetName}/${protein.proteinName}`
+        )
+        .join('、')
+      parts.push(t('targets.prepare.partialFailedProteinsDetail', { names }))
     }
     if (parts.length === 0) {
       return ''
@@ -267,36 +337,23 @@
   })
 
   async function loadInventory(): Promise<void> {
-    if (!props.projectId) {
-      return
-    }
-    const requestSeq = requests.next()
-    loading.value = true
-    loadError.value = false
-    loadErrorDetail.value = ''
     selectError.value = ''
     submitError.value = ''
-    try {
-      const result = await loadProjectStructureInventory(props.projectId)
-      if (!requests.isCurrent(requestSeq)) {
-        return
-      }
-      inventory.value = result
-      selectedStructureId.value =
-        result.entries.length === 1 ? result.entries[0]!.structure.id : ''
-      // 不重置共享控制器：清空会丢掉列表侧在途提交的状态与令牌，反而放过重复提交。
-      void resolveMany(result.entries.map(entry => entry.structure))
-    } catch (cause) {
-      if (!requests.isCurrent(requestSeq)) {
-        return
-      }
-      inventory.value = null
-      loadError.value = true
-      loadErrorDetail.value = resolveTargetErrorMessage(cause, t('targets.prepare.loadFailed'))
-    } finally {
-      if (requests.isCurrent(requestSeq)) {
-        loading.value = false
-      }
+    const result = await loadFirst()
+    if (!result) {
+      return
+    }
+    selectedStructureId.value =
+      result.entries.length === 1 ? result.entries[0]!.structure.id : ''
+  }
+
+  async function handleLoadMore(): Promise<void> {
+    const merged = await loadMore()
+    if (!merged) {
+      return
+    }
+    if (!selectedStructureId.value && merged.entries.length === 1) {
+      selectedStructureId.value = merged.entries[0]!.structure.id
     }
   }
 
@@ -343,6 +400,10 @@
         message.error(resolveTargetErrorMessage(cause, t('targets.loadFailed')))
       }
     }
+  }
+
+  function handleNavigate(): void {
+    emit('update:open', false)
   }
 
   function handleCancel(): void {
@@ -408,10 +469,11 @@
       )
       return
     }
-    if (result.reason === 'busy' || result.reason === 'stale') {
-      return
-    }
-    if (result.reason === 'submit_uncertain') {
+    if (
+      result.reason === 'busy' ||
+      result.reason === 'stale' ||
+      result.reason === 'submit_uncertain'
+    ) {
       return
     }
     const latestState = states.value[entry.structure.id]
@@ -467,59 +529,22 @@
     }
   }
 
-  .prepare-select-label {
-    margin: @spacing-md 0 @spacing-xs;
-    color: @text-primary;
-    font-size: @font-size-sm;
-    font-weight: @font-weight-medium;
-  }
-
-  .prepare-options {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: 50vh;
-    overflow-y: auto;
-  }
-
-  .prepare-option {
-    padding: @spacing-sm;
-    margin-bottom: @spacing-xs;
-    border: 1px solid @border-color;
-    border-radius: @border-radius-base;
-    transition: border-color @transition-fast;
-
-    &.is-selected {
-      border-color: @primary-color;
-      background: @accent-color-light;
-    }
-  }
-
-  .prepare-option__main {
-    display: flex;
-    align-items: center;
-    gap: @spacing-xs;
-    cursor: pointer;
-  }
-
-  .prepare-option__name {
-    color: @text-primary;
-    font-size: @font-size-sm;
-    font-weight: @font-weight-medium;
-  }
-
-  .prepare-option__meta {
+  .prepare-incomplete__actions {
     display: flex;
     flex-wrap: wrap;
-    gap: @spacing-xs @spacing-md;
-    margin: @spacing-xs 0;
+    gap: @spacing-xs;
+    margin-top: @spacing-sm;
+  }
+
+  .prepare-coverage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-xs;
+    margin-top: @spacing-xs;
     color: @text-tertiary;
     font-size: @font-size-xs;
-
-    code {
-      font-family: @font-family-mono;
-      word-break: break-all;
-    }
   }
 
   .prepare-blocker {

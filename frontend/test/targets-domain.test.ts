@@ -7,6 +7,7 @@ import {
   formatPlddtMean,
   plddtBand,
   formatSourceType,
+  formatStructureVersion,
   formatTargetType,
   formatPocketCenter,
   formatTargetDateTime,
@@ -292,4 +293,60 @@ test('pLDDT 数字本身仍保留两位小数，档位只是补充文字', () =>
   assert.equal(formatPlddtMean(87.3456), '87.35')
   assert.equal(formatPlddtMean(87.3449), '87.34')
   assert.equal(formatPlddtMean(null), '-')
+})
+
+
+test('formatStructureVersion 按有效版本字段选择，缺版本时回退摘要或未知', () => {
+  const base = { sha256: 'abcdef1234567890' }
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'Boltz-2', version: '2.0' },
+      tool: { name: 'prep', version: 'v9' }
+    }),
+    'Boltz-2 2.0'
+  )
+  // 模型名相同但版本为空时，按工具版本区分
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: 'prep-tool', version: 'v1' }
+    }),
+    'prep-tool v1'
+  )
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: 'prep-tool', version: 'v2' }
+    }),
+    'prep-tool v2'
+  )
+  // 只有模型版本、没有名称也保留版本
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: null, version: '3.1' },
+      tool: { name: null, version: null }
+    }),
+    '3.1'
+  )
+  // 无版本时回退明确标记的摘要
+  assert.equal(
+    formatStructureVersion({
+      sha256: 'abcdef1234567890',
+      model: { name: 'SharedModel', version: null },
+      tool: { name: null, version: null }
+    }),
+    'SharedModel · sha256:abcdef12'
+  )
+  assert.equal(
+    formatStructureVersion({
+      sha256: null,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: null, version: null }
+    }, key => (key === 'targets.prepare.versionUnknown' ? 'Unknown version' : key)),
+    'SharedModel · Unknown version'
+  )
 })

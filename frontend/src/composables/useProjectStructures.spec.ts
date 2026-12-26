@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   loadProjectStructureInventory,
-  loadTargetStructureTree
+  loadTargetStructureTree,
+  mergeProjectStructureInventories
 } from './useProjectStructures'
 
 const api = vi.hoisted(() => ({
@@ -144,8 +145,140 @@ describe('靶点/项目结构清单加载 (U15/U16)', () => {
       .mockResolvedValueOnce({ data: { id: 't-2', project_id: 'p-1', name: 'ALK', proteins: [] } })
 
     const inventory = await loadProjectStructureInventory('p-1')
-    expect(inventory.failedTargets).toEqual([{ id: 't-1', name: 'EGFR' }])
+    expect(inventory.failedTargets).toEqual([{ id: 't-1', name: 'EGFR', reason: '403' }])
     expect(inventory.entries).toEqual([])
     expect(inventory.importableProteins).toEqual([])
+  })
+
+  it('第 2,001 个靶点可通过分页参数加载，不被静默截断', async () => {
+    const structure2001 = structure('s-2001', { protein_id: 'pr-2001' })
+    api.listTargets.mockResolvedValue({
+      data: {
+        items: [{ id: 't-2001', project_id: 'p-1', name: 'Target-2001' }],
+        total: 2001
+      }
+    })
+    api.getTarget.mockResolvedValue({
+      data: {
+        id: 't-2001',
+        project_id: 'p-1',
+        name: 'Target-2001',
+        proteins: [{ id: 'pr-2001', target_id: 't-2001', name: 'P-2001' }]
+      }
+    })
+    api.listStructures.mockResolvedValue({ data: { items: [structure2001] } })
+
+    const page21 = await loadProjectStructureInventory('p-1', { page: 21, pageSize: 100 })
+    expect(api.listTargets).toHaveBeenCalledWith('p-1', { page: 21, page_size: 100 })
+    expect(page21.entries.map(entry => entry.structure.id)).toEqual(['s-2001'])
+    expect(page21.totalTargets).toBe(2001)
+    expect(page21.listComplete).toBe(true)
+    // 只加载了第 21 页的 1 个靶点，仍不能宣称已覆盖全部 2001 个靶点
+    expect(page21.complete).toBe(false)
+    expect(page21.targetCount).toBe(1)
+  })
+
+  it('分页未加载完时保留总数与下一页，合并后去重并恢复完整覆盖', async () => {
+    const t1 = { id: 't-1', project_id: 'p-1', name: 'T1' }
+    const t2 = { id: 't-2', project_id: 'p-1', name: 'T2' }
+    const t3 = { id: 't-3', project_id: 'p-1', name: 'T3' }
+    api.listTargets
+      .mockResolvedValueOnce({ data: { items: [t1, t2], total: 3 } })
+      .mockResolvedValueOnce({ data: { items: [t3], total: 3 } })
+    api.getTarget.mockImplementation(async (targetId: string) => ({
+      data: {
+        id: targetId,
+        project_id: 'p-1',
+        name: targetId === 't-3' ? 'T3' : targetId === 't-2' ? 'T2' : 'T1',
+        proteins: [{ id: `${targetId}-p`, target_id: targetId, name: `${targetId}-protein` }]
+      }
+    }))
+    api.listStructures.mockImplementation(async (proteinId: string) => ({
+      data: { items: proteinId === 't-3-p' ? [structure('s-3')] : [] }
+    }))
+
+    const first = await loadProjectStructureInventory('p-1', { page: 1, pageSize: 2 })
+    expect(first.hasMoreTargets).toBe(true)
+    expect(first.nextPage).toBe(2)
+    expect(first.listComplete).toBe(false)
+    expect(first.complete).toBe(false)
+    expect(first.entries).toEqual([])
+
+    const second = await loadProjectStructureInventory('p-1', { page: 2, pageSize: 2 })
+    const merged = mergeProjectStructureInventories(first, second)
+    expect(merged.entries.map(entry => entry.structure.id)).toEqual(['s-3'])
+    expect(merged.targetCount).toBe(3)
+    expect(merged.hasMoreTargets).toBe(false)
+    expect(merged.listComplete).toBe(true)
+    expect(merged.complete).toBe(true)
+  })
+
+  it('全部靶点详情失败或部分蛋白结构失败时不宣称空项目并保留原因', async () => {
+    api.listTargets.mockResolvedValue({
+      data: { items: [{ id: 't-1', project_id: 'p-1', name: 'EGFR' }], total: 1 }
+    })
+    api.getTarget.mockRejectedValueOnce({ response: { data: { message: '无权限读取靶点' } } })
+    const allFailed = await loadProjectStructureInventory('p-1')
+    expect(allFailed.failedTargets).toEqual([
+      { id: 't-1', name: 'EGFR', reason: '无权限读取靶点' }
+    ])
+    expect(allFailed.entries).toEqual([])
+    expect(allFailed.complete).toBe(false)
+
+    api.getTarget.mockResolvedValueOnce({
+      data: {
+        id: 't-1',
+        project_id: 'p-1',
+        name: 'EGFR',
+        proteins: [{ id: 'pr-1', target_id: 't-1', name: 'KD' }]
+      }
+    })
+    api.listStructures.mockRejectedValueOnce({ response: { data: { message: '结构接口 503' } } })
+    const proteinFailed = await loadProjectStructureInventory('p-1')
+    expect(proteinFailed.entries).toEqual([])
+    expect(proteinFailed.complete).toBe(false)
+    expect(proteinFailed.failedProteins).toEqual([
+      {
+        targetId: 't-1',
+        targetName: 'EGFR',
+        proteinId: 'pr-1',
+        proteinName: 'KD',
+        reason: '结构接口 503'
+      }
+    ])
+    expect(proteinFailed.importableProteins[0]).toMatchObject({ structureCount: null })
+  })
+
+  it('已有靶点但无蛋白时记录可直达的添加蛋白目标', async () => {
+    api.listTargets.mockResolvedValue({
+      data: {
+        items: [
+          { id: 't-1', project_id: 'p-1', name: 'EGFR' },
+          { id: 't-2', project_id: 'p-1', name: 'ALK' }
+        ],
+        total: 2
+      }
+    })
+    api.getTarget.mockImplementation(async (targetId: string) => ({
+      data: {
+        id: targetId,
+        project_id: 'p-1',
+        name: targetId === 't-1' ? 'EGFR' : 'ALK',
+        proteins: [
+          { id: `${targetId}-p`, target_id: targetId, name: 'P' }
+        ]
+      }
+    }))
+    api.listStructures.mockResolvedValue({ data: { items: [] } })
+    const inventory = await loadProjectStructureInventory('p-1')
+    expect(inventory.targetsWithoutProteins).toEqual([])
+
+    api.getTarget.mockResolvedValueOnce({
+      data: { id: 't-1', project_id: 'p-1', name: 'EGFR-no-protein', proteins: [] }
+    })
+    const withNoProtein = await loadProjectStructureInventory('p-1', { page: 1, pageSize: 1 })
+    expect(withNoProtein.targetsWithoutProteins).toEqual([
+      { targetId: 't-1', targetName: 'EGFR-no-protein' }
+    ])
   })
 })

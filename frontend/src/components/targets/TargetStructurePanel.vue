@@ -93,7 +93,7 @@
               </router-link>
               <span class="tree-structure__meta">
                 {{ t('targets.prepare.source') }}：{{ formatSourceType(structure.source_type) }}
-                · {{ t('targets.prepare.version') }}：{{ formatStructureVersion(structure) }}
+                · {{ t('targets.prepare.version') }}：{{ formatStructureVersion(structure, key => t(key)) }}
                 · {{ formatTargetDateTime(structure.created_at) }}
               </span>
               <span class="tree-structure__id">

@@ -1094,8 +1094,15 @@ export default {
       queryTaskCenter: '到任务中心查询',
       recheck: '重新核实',
       partialLoadWarning: '部分靶点或蛋白的结构未能加载，列表可能不完整。',
+      coverage: '已加载 {loaded} / {total} 个靶点',
+      loadMore: '加载更多靶点',
+      loadMoreFailed: '加载更多失败',
+      incompleteTitle: '尚未确认项目中是否还有结构',
+      incompleteHint: '还有靶点未加载或部分结构加载失败，请先加载更多或重试后再判断，不能当作项目没有结构。',
+      importOtherTitle: '去导入结构 / 补充蛋白',
       partialFailedTargets: '未加载靶点：{names}',
       partialFailedProteins: '未加载结构蛋白数：{count}',
+      partialFailedProteinsDetail: '未加载蛋白：{names}',
       status: {
         ready: '已就绪',
         preparing: '准备中',
@@ -1122,6 +1129,7 @@ export default {
       failedReason: '失败原因：{reason}',
       failedNoReason: '任务失败，未返回具体原因',
       taskProgress: '进度 {progress}%',
+      versionUnknown: '未知版本',
     },
     tree: {
       title: '蛋白与结构',

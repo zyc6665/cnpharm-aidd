@@ -398,6 +398,125 @@ describe('StructurePrepareDialog (U15/U16)', () => {
     )
   })
 
+  it('已有结构时仍保留去导入/补充蛋白入口', async () => {
+    setupOneStructure()
+    const wrapper = renderDialog()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="prepare-import-section"]').exists()).toBe(true)
+    const link = wrapper.get('[data-testid="prepare-import-link"]')
+    expect(link.attributes('data-to')).toBe('/targets/t-1?import=pr-1&project_id=project-1')
+  })
+
+  it('全部靶点详情失败时不宣称空项目，展示失败原因并可重试', async () => {
+    api.listTargets.mockResolvedValue({
+      data: { items: [{ id: 't-1', project_id: 'project-1', name: 'EGFR' }], total: 1 }
+    })
+    api.getTarget.mockRejectedValue({ response: { data: { message: '无权限读取靶点' } } })
+    const wrapper = renderDialog()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="prepare-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="prepare-incomplete"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="prepare-partial-warning"]').text()).toContain('无权限读取靶点')
+    expect(wrapper.find('[data-testid="prepare-retry-load"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="prepare-modal"]').attributes('data-ok-disabled')).toBe('true')
+  })
+
+  it('分页未加载完时展示覆盖范围并可加载更多，不误报空项目', async () => {
+    api.listTargets.mockImplementation(async (_projectId: string, params: { page?: number }) => {
+      if (params.page === 1) {
+        return {
+          data: {
+            items: [{ id: 't-1', project_id: 'project-1', name: 'EGFR' }],
+            total: 101
+          }
+        }
+      }
+      return {
+        data: {
+          items: [{ id: 't-2', project_id: 'project-1', name: 'ALK' }],
+          total: 101
+        }
+      }
+    })
+    api.getTarget.mockImplementation(async (targetId: string) => {
+      if (targetId === 't-1') {
+        return { data: { id: 't-1', project_id: 'project-1', name: 'EGFR', proteins: [] } }
+      }
+      return {
+        data: {
+          id: 't-2',
+          project_id: 'project-1',
+          name: 'ALK',
+          proteins: [{ id: 'pr-2', target_id: 't-2', name: 'ALK-KD' }]
+        }
+      }
+    })
+    api.listStructures.mockResolvedValue({ data: { items: [structure('s-2')] } })
+    const wrapper = renderDialog()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="prepare-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="prepare-incomplete"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="prepare-incomplete-hint"]').text()).toContain(
+      'targets.prepare.coverage 1 101'
+    )
+    expect(wrapper.find('[data-testid="prepare-load-more"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="prepare-load-more"]').trigger('click')
+    await flushPromises()
+
+    expect(api.listTargets).toHaveBeenLastCalledWith('project-1', { page: 2, page_size: 100 })
+    expect(wrapper.findAll('[data-testid="prepare-structure-option"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="prepare-coverage-text"]').text()).toContain(
+      'targets.prepare.coverage 2 101'
+    )
+  })
+
+  it('已有靶点但无蛋白时直达添加蛋白流程，而非空项目创建靶点', async () => {
+    api.listTargets.mockResolvedValue({
+      data: { items: [{ id: 't-1', project_id: 'project-1', name: 'EGFR' }], total: 1 }
+    })
+    api.getTarget.mockResolvedValue({
+      data: { id: 't-1', project_id: 'project-1', name: 'EGFR', proteins: [] }
+    })
+    const wrapper = renderDialog()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="prepare-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="prepare-empty-create-target"]').exists()).toBe(false)
+    const addLink = wrapper.get('[data-testid="prepare-empty-add-protein-link"]')
+    expect(addLink.attributes('data-to')).toBe('/targets/t-1?addProtein=1&project_id=project-1')
+  })
+
+  it('同名模型但工具版本不同时版本列可区分', async () => {
+    setupOneStructure()
+    api.listStructures.mockResolvedValue({
+      data: {
+        items: [
+          structure('s-1', {
+            model: { name: 'SharedModel', version: null },
+            tool: { name: 'prep-tool', version: 'v1' }
+          }),
+          structure('s-2', {
+            model: { name: 'SharedModel', version: null },
+            tool: { name: 'prep-tool', version: 'v2' }
+          })
+        ]
+      }
+    })
+    const wrapper = renderDialog()
+    await flushPromises()
+
+    const versionTexts = wrapper
+      .findAll('[data-testid="prepare-option-version"]')
+      .map(node => node.text())
+    expect(versionTexts).toHaveLength(2)
+    expect(versionTexts[0]).toContain('prep-tool v1')
+    expect(versionTexts[1]).toContain('prep-tool v2')
+  })
+
   it('准备提交失败给出可读错误且保留可选状态', async () => {
     setupOneStructure()
     api.prepareStructure.mockRejectedValueOnce({

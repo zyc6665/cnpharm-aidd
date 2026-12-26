@@ -1097,8 +1097,15 @@ export default {
       queryTaskCenter: 'Query in task center',
       recheck: 'Recheck',
       partialLoadWarning: 'Some targets or proteins failed to load; the list may be incomplete.',
+      coverage: 'Loaded {loaded} of {total} targets',
+      loadMore: 'Load more targets',
+      loadMoreFailed: 'Failed to load more targets',
+      incompleteTitle: 'Not all targets have been checked for structures yet',
+      incompleteHint: 'Some targets are not loaded yet or failed to load; load more or retry before concluding there are no structures.',
+      importOtherTitle: 'Import structures / add proteins',
       partialFailedTargets: 'Failed targets: {names}',
       partialFailedProteins: 'Proteins with failed structure load: {count}',
+      partialFailedProteinsDetail: 'Failed proteins: {names}',
       status: {
         ready: 'Ready',
         preparing: 'Preparing',
@@ -1125,6 +1132,7 @@ export default {
       failedReason: 'Failure reason: {reason}',
       failedNoReason: 'Task failed without a specific reason',
       taskProgress: 'Progress {progress}%',
+      versionUnknown: 'Unknown version',
     },
     tree: {
       title: 'Proteins & structures',
