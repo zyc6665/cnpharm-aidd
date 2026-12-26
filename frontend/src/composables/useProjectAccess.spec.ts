@@ -1,0 +1,121 @@
+import { ref } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ResearchProject } from '@/types/projects'
+import { useProjectAccess } from './useProjectAccess'
+
+function project(id: string, role: ResearchProject['role'], status: ResearchProject['status'] = 'active'): ResearchProject {
+  return {
+    id,
+    organization_id: 'org',
+    created_by: 'u1',
+    name: id,
+    status,
+    model_policy: {},
+    data_policy: {},
+    role,
+    membership: role === 'admin' ? null : { id: `m-${id}`, role },
+    created_at: '',
+    updated_at: ''
+  }
+}
+
+const disposers: Array<() => void> = []
+afterEach(() => {
+  while (disposers.length) disposers.pop()!()
+})
+
+describe('useProjectAccess', () => {
+  it('confirms role from the loaded project list and exposes blocked reasons', async () => {
+    const loader = vi.fn().mockResolvedValue([
+      project('p-owner', 'owner'),
+      project('p-viewer', 'viewer')
+    ])
+    const projectId = ref('p-owner')
+    const access = useProjectAccess({ projectId, loader })
+    await flushPromises()
+
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(access.status.value).toBe('allowed')
+    expect(access.allowed.value).toBe(true)
+    expect(access.blockedReasonKey.value).toBe('')
+
+    projectId.value = 'p-viewer'
+    await flushPromises()
+    expect(access.status.value).toBe('forbidden')
+    expect(access.allowed.value).toBe(false)
+    expect(access.blockedReasonKey.value).toBe('tools.access.runForbidden')
+    expect(access.retryable.value).toBe(true)
+
+    projectId.value = 'p-missing'
+    await flushPromises()
+    // 新项目不在已知列表里 → 重新拉取项目列表确认权限；仍找不到则按未知处理。
+    expect(loader).toHaveBeenCalledTimes(2)
+    expect(access.status.value).toBe('unknown')
+    expect(access.allowed.value).toBe(false)
+  })
+
+  it('blocks unknown access when loading fails and recovers on retry', async () => {
+    const loader = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce([project('p1', 'editor')])
+    const access = useProjectAccess({ projectId: 'p1', loader })
+    await flushPromises()
+
+    expect(access.loadFailed.value).toBe(true)
+    expect(access.status.value).toBe('unknown')
+    expect(access.allowed.value).toBe(false)
+    expect(access.retryable.value).toBe(true)
+
+    await access.retry()
+    await flushPromises()
+    expect(access.loadFailed.value).toBe(false)
+    expect(access.status.value).toBe('allowed')
+    expect(access.allowed.value).toBe(true)
+  })
+
+  it('requires write role when action is write', async () => {
+    const loader = vi.fn().mockResolvedValue([project('p1', 'runner'), project('p2', 'editor')])
+    const projectId = ref('p1')
+    const access = useProjectAccess({ projectId, action: 'write', loader })
+    await flushPromises()
+
+    expect(access.status.value).toBe('forbidden')
+    expect(access.blockedReasonKey.value).toBe('tools.access.writeForbidden')
+
+    projectId.value = 'p2'
+    await flushPromises()
+    expect(access.status.value).toBe('allowed')
+  })
+
+  it('allows missing project when not required (standalone tool entry)', async () => {
+    const loader = vi.fn().mockResolvedValue([])
+    const access = useProjectAccess({ projectId: '', required: false, loader })
+    await flushPromises()
+
+    expect(access.status.value).toBe('not_required')
+    expect(access.allowed.value).toBe(true)
+  })
+
+  it('ignores stale list responses when a newer load has started', async () => {
+    let resolveFirst: (items: ResearchProject[]) => void = () => undefined
+    let resolveSecond: (items: ResearchProject[]) => void = () => undefined
+    const loader = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<ResearchProject[]>(resolve => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise<ResearchProject[]>(resolve => { resolveSecond = resolve }))
+
+    const access = useProjectAccess({ projectId: 'p1', loader })
+    const retryPromise = access.retry()
+    await Promise.resolve()
+    resolveSecond([project('p1', 'owner')])
+    await retryPromise
+    await flushPromises()
+    expect(access.status.value).toBe('allowed')
+
+    resolveFirst([project('p1', 'viewer')])
+    await flushPromises()
+    expect(access.status.value).toBe('allowed')
+  })
+})

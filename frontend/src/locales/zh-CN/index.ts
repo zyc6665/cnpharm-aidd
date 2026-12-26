@@ -1323,6 +1323,22 @@ export default {
 
   // 工具
   tools: {
+    inputSource: {
+      upload: '本地上传',
+      project: '项目数据',
+      history: '历史结果',
+      manual: '手动输入'
+    },
+    access: {
+      checking: '正在确认项目权限…',
+      projectRequired: '请先选择项目',
+      projectUnknown: '无法确认当前项目权限，请重试',
+      runForbidden: '当前项目角色无权提交任务（需要运行及以上权限）',
+      writeForbidden: '当前项目角色无权提交（需要编辑及以上权限）',
+      toolUnknown: '无法确认工具是否可用，请重试',
+      toolUnavailable: '当前工具不可用或无权访问',
+      retry: '重试'
+    },
     modelFamilies: {
       structure_prediction: '结构预测',
       pocket_prediction: '口袋预测',
