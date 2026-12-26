@@ -281,7 +281,12 @@ describe('ScreenConfig input sources', () => {
     route.query = {}
     listPocketsMock.mockReset()
     listPocketsMock.mockResolvedValue({ data: { items: [] } })
-    if (mockModelState.optionsRef) mockModelState.optionsRef.value = []
+    if (mockModelState.optionsRef) {
+      mockModelState.optionsRef.value = [
+        { slug: 'autodock-vina-docking' },
+        { slug: 'lddm-pocket-ligand-generation' }
+      ]
+    }
     if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'autodock-vina-docking'
     if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = null
     replaceMock.mockReset()
@@ -299,7 +304,7 @@ describe('ScreenConfig input sources', () => {
     getTargetMock.mockReset()
     listStructuresMock.mockReset()
     submitToolTaskMock.mockReset()
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: '演示项目' }, { id: 'proj-a', name: '项目 A' }, { id: 'proj-b', name: '项目 B' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }, { id: 'proj-a', name: '项目 A', role: 'owner', status: 'active' }, { id: 'proj-b', name: '项目 B', role: 'owner', status: 'active' }] } })
     listCandidateSetsMock.mockResolvedValue({
       data: { items: [{ id: 'set-1', name: '候选集 A', item_count: 21 }] }
     })
@@ -884,7 +889,7 @@ describe('ScreenConfig input sources', () => {
   })
 
   it('persists Vina screening parameters in user-scoped localStorage and restores on remount', async () => {
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'Project 1' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'Project 1', role: 'owner', status: 'active' }] } })
     submitToolTaskMock.mockResolvedValue({ id: 'task-vina-mem' })
 
     const makeTextFile = (name: string, text: string) => {
@@ -953,7 +958,7 @@ describe('ScreenConfig input sources', () => {
       structure_id: 's1',
       pocket_id: 'pk2'
     }
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P1' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P1', role: 'owner', status: 'active' }] } })
     listTargetsMock.mockResolvedValue({ data: { items: [{ id: 't1', name: 'T1' }] } })
     getTargetMock.mockResolvedValue({ data: { id: 't1', proteins: [{ id: 'pr1', name: 'PR1' }] } })
     listStructuresMock.mockResolvedValue({ data: { items: [{ id: 's1', source_type: 'predicted', structure_file_id: 'sf1' }] } })
@@ -999,7 +1004,7 @@ describe('ScreenConfig input sources', () => {
       route.query = query
     })
     listProjectsMock.mockResolvedValue({
-      data: { items: [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }] }
+      data: { items: [{ id: 'p1', name: 'P1', role: 'owner', status: 'active' }, { id: 'p2', name: 'P2', role: 'owner', status: 'active' }] }
     })
     listTargetsMock.mockImplementation(async (pid: string) => ({
       data: { items: pid === 'p1' ? [{ id: 't1', name: 'T1' }] : [{ id: 't2', name: 'T2' }] }
@@ -1864,7 +1869,7 @@ describe('ScreenConfig input sources', () => {
       .find(group => group.attributes('data-testid') === 'screen-single-ligand-source')!
     // 单分子 Vina 的项目配体入口必须保留（Vina 只是不接受项目口袋/模板产物）。
     expect(singleSourceGroup.findAll('.radio-button').map(button => button.text())).toContain(
-      'screening.config.sourceProject'
+      'tools.inputSource.history'
     )
     singleSourceGroup.vm.$emit('update:value', 'project')
     await flushPromises()
@@ -2103,6 +2108,83 @@ describe('ScreenConfig input sources', () => {
     }
     expect(payload.inputBindings.protein_pdb).toBe('ver-rec-1')
     expect(payload.standardInputUploads).not.toHaveProperty('protein_pdb')
+  })
+
+  it('aborts leftover screening upload after switching project mid-upload and does not submit old files', async () => {
+    route.query = { project_id: 'p1' }
+    const makeTextFile = (name: string, text: string) => {
+      const file = new File([text], name)
+      Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+      return file
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    await (receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>)(
+      makeTextFile('receptor.pdb', 'ATOM      1  CA  GLY A   1      1.000  2.000  3.000  1.00  0.00           C\nEND\n')
+    )
+    const vm = wrapper.vm as unknown as {
+      ligandSource: string
+      inlineText: string
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+      submitting: boolean
+    }
+    vm.ligandSource = 'inline'
+    vm.inlineText = 'CCO\tethanol'
+    vm.vinaPocketCoordinates.x = 10
+    vm.vinaPocketCoordinates.y = 20
+    vm.vinaPocketCoordinates.z = 30
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    uploadFileMock.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-config-project-select"]').setValue('proj-b')
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(vm.submitting).toBe(false)
+  })
+
+  it('ignores a stale screening submit receipt after switching project and back (A -> B -> A)', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-ligands',
+      filename: 'generated_molecules.csv',
+      receptor_file_id: 'file-receptor',
+      receptor_filename: 'receptor.pdb',
+      center_x: '1.5',
+      center_y: '2.5',
+      center_z: '3.5'
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+
+    let resolveSubmit: (value: { id: string }) => void = () => undefined
+    submitToolTaskMock.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(submitToolTaskMock.mock.calls[0]![0]).toMatchObject({ projectId: 'p1' })
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    route.query = { project_id: 'p1' }
+    await flushPromises()
+    resolveSubmit({ id: 'task-stale' })
+    await flushPromises()
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
   })
 })
 
