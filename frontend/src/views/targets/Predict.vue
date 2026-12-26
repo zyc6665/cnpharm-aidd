@@ -107,7 +107,6 @@
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
-  import { getProtein, getTarget } from '@/api/targets'
   import { useStructurePrediction } from '@/composables/useStructurePrediction'
   import { useModelOptions } from '@/composables/useModelOptions'
   import { useRequestSequence } from '@/composables/useRequestSequence'
@@ -117,6 +116,7 @@
     buildTargetDetailPath
   } from '@/domain/targets/project-attribution'
   import { resolveTargetErrorMessage } from '@/domain/targets/display'
+  import { resolveProteinOwnership } from '@/domain/targets/ownership'
   import { STRUCTURE_PREDICT_TOOL_SLUG } from '@/types/design'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import type { ProteinDetail } from '@/types/targets'
@@ -191,23 +191,26 @@
     targetId.value = ''
     resetProject()
     try {
-      const proteinResponse = await getProtein(requestedProteinId)
+      const resolved = await resolveProteinOwnership(requestedProteinId, {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.loadFailed')
+      })
       if (!requests.isCurrent(requestSeq)) {
         return
       }
-      const loadedProtein = proteinResponse.data
-      if (!loadedProtein.target_id) {
-        throw new Error(t('targets.project.ownerChainIncomplete'))
-      }
-      const targetResponse = await getTarget(loadedProtein.target_id)
-      if (!requests.isCurrent(requestSeq)) {
+      if (!resolved.ok) {
+        loadError.value = true
+        loadErrorDetail.value = resolved.reason
+        protein.value = null
+        targetId.value = ''
+        markUnknown(resolved.reason)
         return
       }
-      protein.value = loadedProtein
-      targetId.value = targetResponse.data.id || loadedProtein.target_id
+      protein.value = resolved.protein
+      targetId.value = resolved.targetId
       // 归属以资源实际挂载的靶点 → 项目为准，查询串只做核对。
-      const resolvedProjectId = applyProject(targetResponse.data.project_id)
-      if (!resolvedProjectId) {
+      const verified = applyProject(resolved.projectId)
+      if (!verified) {
         markUnknown(t('targets.project.ownerChainIncomplete'))
       }
     } catch (cause) {

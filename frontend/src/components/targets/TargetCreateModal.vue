@@ -40,7 +40,7 @@
         <a-input
           v-model:value="targetName"
           :placeholder="t('targets.list.namePlaceholder')"
-          :disabled="Boolean(createdTarget)"
+          :disabled="Boolean(createdTarget) || submitting"
           data-testid="target-name-input"
           allow-clear
         />
@@ -49,7 +49,8 @@
       <p class="fixed-type" data-testid="target-type-fixed">{{ t('targets.list.targetTypeFixed') }}</p>
 
       <div class="optional-toggle-row">
-        <a-button type="link" size="small" data-testid="toggle-optional-fields" @click="optionalOpen = !optionalOpen">
+        <a-button type="link" size="small" data-testid="toggle-optional-fields" :disabled="submitting"
+          @click="optionalOpen = !optionalOpen">
           {{ optionalOpen ? t('targets.list.hideOptionalFields') : t('targets.list.showOptionalFields') }}
         </a-button>
       </div>
@@ -59,7 +60,7 @@
           <a-input
             v-model:value="uniprotId"
             placeholder="P00533"
-            :disabled="Boolean(createdTarget)"
+            :disabled="Boolean(createdTarget) || submitting"
             data-testid="target-uniprot-input"
             allow-clear
           />
@@ -68,7 +69,7 @@
           <a-input
             v-model:value="geneName"
             placeholder="EGFR"
-            :disabled="Boolean(createdTarget)"
+            :disabled="Boolean(createdTarget) || submitting"
             data-testid="target-gene-input"
             allow-clear
           />
@@ -78,7 +79,7 @@
             v-model:value="description"
             :placeholder="t('targets.list.descriptionPlaceholder')"
             :rows="3"
-            :disabled="Boolean(createdTarget)"
+            :disabled="Boolean(createdTarget) || submitting"
             data-testid="target-description-input"
           />
         </a-form-item>
@@ -87,7 +88,7 @@
       <a-form-item>
         <a-checkbox
           :checked="includeProtein"
-          :disabled="Boolean(createdTarget)"
+          :disabled="Boolean(createdTarget) || submitting"
           data-testid="include-first-protein"
           @update:checked="handleIncludeProteinChange"
         >
@@ -103,7 +104,7 @@
           :file-list="sequenceFiles"
           :name-error="proteinNameError"
           :sequence-error="sequenceError"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(createdTarget)"
           @update:file-list="handleSequenceFiles"
         />
       </section>
@@ -114,18 +115,16 @@
 <script setup lang="ts">
   import { computed, reactive, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import type { UploadFile } from 'ant-design-vue'
   import ProteinFormFields from '@/components/targets/ProteinFormFields.vue'
-  import { createProtein, createTarget } from '@/api/targets'
-  import { uploadFile } from '@/api/files'
+  import { createTarget } from '@/api/targets'
+  import { useProteinFormDraft } from '@/composables/useProteinFormDraft'
   import { resolveTargetErrorMessage } from '@/domain/targets/display'
   import {
-    buildProteinCreatePayload,
     buildTargetCreatePayload,
     hasTargetCreateErrors,
     validateTargetCreateForm
   } from '@/domain/targets/target-form'
-  import type { ProteinDetail, TargetSummary } from '@/types/targets'
+  import type { ProteinDetail, TargetCreateInput, TargetSummary } from '@/types/targets'
 
   const props = withDefaults(
     defineProps<{
@@ -144,25 +143,28 @@
   }>()
 
   const { t } = useI18n()
-
   const targetName = ref('')
   const uniprotId = ref('')
   const geneName = ref('')
   const description = ref('')
   const optionalOpen = ref(false)
   const includeProtein = ref(false)
-  const proteinName = ref('')
-  const sequenceText = ref('')
-  const sequenceFiles = ref<UploadFile[]>([])
-  const uploadedFileId = ref('')
   const createdTarget = ref<TargetSummary | null>(null)
   const submitting = ref(false)
   const submitError = ref('')
-  const fieldErrors = reactive<{
-    targetName: '' | 'required'
-    proteinName: '' | 'required'
-    sequence: '' | 'required' | 'exclusive'
-  }>({ targetName: '', proteinName: '', sequence: '' })
+  const fieldErrors = reactive<{ targetName: '' | 'required' }>({ targetName: '' })
+  const {
+    name: proteinName,
+    sequenceText,
+    uploadList: sequenceFiles,
+    nameError: proteinNameError,
+    sequenceError,
+    reset: resetProteinDraft,
+    handleFileList: handleSequenceFiles,
+    validate: validateProteinDraft,
+    captureSnapshot: captureProteinSnapshot,
+    createProteinForTarget: createDraftProtein
+  } = useProteinFormDraft()
 
   const modalTitle = computed(() =>
     includeProtein.value
@@ -187,33 +189,10 @@
     return t('targets.list.createTargetOnly')
   })
 
-  const hasSequenceFile = computed(() => sequenceFiles.value.length > 0)
-
-  const sequenceConflict = computed(
-    () =>
-      includeProtein.value &&
-      sequenceText.value.trim().length > 0 &&
-      hasSequenceFile.value
-  )
-
   const targetNameError = computed(() =>
     fieldErrors.targetName === 'required' ? t('targets.list.nameRequired') : ''
   )
-  const proteinNameError = computed(() =>
-    fieldErrors.proteinName === 'required' ? t('targets.detail.nameRequired') : ''
-  )
-  const sequenceError = computed(() => {
-    if (!includeProtein.value) {
-      return ''
-    }
-    if (fieldErrors.sequence === 'exclusive' || sequenceConflict.value) {
-      return t('targets.detail.sequenceExclusive')
-    }
-    if (fieldErrors.sequence === 'required') {
-      return t('targets.detail.sequenceRequired')
-    }
-    return ''
-  })
+  const hasSequenceFile = computed(() => sequenceFiles.value.length > 0)
 
   watch(
     () => props.open,
@@ -227,16 +206,11 @@
       description.value = ''
       optionalOpen.value = false
       includeProtein.value = props.prefillProtein
-      proteinName.value = ''
-      sequenceText.value = ''
-      sequenceFiles.value = []
-      uploadedFileId.value = ''
       createdTarget.value = null
       submitting.value = false
       submitError.value = ''
       fieldErrors.targetName = ''
-      fieldErrors.proteinName = ''
-      fieldErrors.sequence = ''
+      resetProteinDraft()
     },
     { immediate: true }
   )
@@ -247,39 +221,17 @@
     }
   })
 
-  watch(proteinName, value => {
-    if (value.trim() && fieldErrors.proteinName) {
-      fieldErrors.proteinName = ''
-    }
-  })
-
-  watch([sequenceText, sequenceConflict], () => {
-    if (fieldErrors.sequence === 'exclusive' && !sequenceConflict.value) {
-      fieldErrors.sequence = ''
-    }
-    if (
-      fieldErrors.sequence === 'required' &&
-      (sequenceText.value.trim().length > 0 || hasSequenceFile.value)
-    ) {
-      fieldErrors.sequence = ''
+  watch(includeProtein, value => {
+    if (!value) {
+      resetProteinDraft()
     }
   })
 
   function handleIncludeProteinChange(value: boolean): void {
-    if (createdTarget.value) {
+    if (createdTarget.value || submitting.value) {
       return
     }
     includeProtein.value = Boolean(value)
-    if (!includeProtein.value) {
-      fieldErrors.proteinName = ''
-      fieldErrors.sequence = ''
-    }
-  }
-
-  function handleSequenceFiles(files: UploadFile[]): void {
-    sequenceFiles.value = files
-    // 换了文件就必须重新上传；旧的 file_id 不能复用。
-    uploadedFileId.value = ''
   }
 
   function handleCancel(): void {
@@ -287,32 +239,6 @@
       return
     }
     emit('update:open', false)
-  }
-
-  async function createProteinForTarget(targetId: string): Promise<ProteinDetail> {
-    let fileId = uploadedFileId.value || undefined
-    if (!sequenceText.value.trim() && !fileId) {
-      const originFile = sequenceFiles.value[0]?.originFileObj
-      if (!originFile) {
-        throw new Error(t('targets.detail.sequenceRequired'))
-      }
-      try {
-        const uploaded = await uploadFile(originFile as File)
-        fileId = uploaded.data.id
-        // 上传成功后缓存 file_id：后续 createProtein 失败重试不再重复上传。
-        uploadedFileId.value = fileId
-      } catch (cause) {
-        throw new Error(resolveTargetErrorMessage(cause, t('targets.detail.uploadFailed')))
-      }
-    }
-
-    const payload = buildProteinCreatePayload({
-      name: proteinName.value,
-      sequenceText: sequenceText.value,
-      fileId
-    })
-    const response = await createProtein(targetId, payload)
-    return response.data
   }
 
   function finish(target: TargetSummary, protein?: ProteinDetail): void {
@@ -333,10 +259,27 @@
       hasSequenceFile: hasSequenceFile.value
     })
     fieldErrors.targetName = validation.targetName ?? ''
-    fieldErrors.proteinName = validation.proteinName ?? ''
-    fieldErrors.sequence = validation.sequence ?? ''
+    if (includeProtein.value) {
+      validateProteinDraft()
+    }
     if (hasTargetCreateErrors(validation)) {
       return
+    }
+
+    // 提交开始即冻结本次“只建靶点 / 联合录入”意图与输入，在途期间字段和开关均锁定。
+    const snapshot: {
+      includeProtein: boolean
+      targetPayload: TargetCreateInput
+      proteinSnapshot: ReturnType<typeof captureProteinSnapshot> | null
+    } = {
+      includeProtein: includeProtein.value,
+      targetPayload: buildTargetCreatePayload({
+        name: targetName.value,
+        uniprotId: uniprotId.value,
+        geneName: geneName.value,
+        description: description.value
+      }),
+      proteinSnapshot: includeProtein.value ? captureProteinSnapshot() : null
     }
 
     submitting.value = true
@@ -345,29 +288,29 @@
     try {
       let target = createdTarget.value
       if (!target) {
-        const targetResponse = await createTarget(
-          props.projectId,
-          buildTargetCreatePayload({
-            name: targetName.value,
-            uniprotId: uniprotId.value,
-            geneName: geneName.value,
-            description: description.value
-          })
-        )
+        const targetResponse = await createTarget(props.projectId, snapshot.targetPayload)
         target = targetResponse.data
         createdTarget.value = target
         // 靶点一旦创建就必须让父级知道：即使蛋白后续失败/取消，列表也要能刷新到这条靶点。
         emit('target-created', target)
       }
 
-      if (!includeProtein.value) {
+      if (!snapshot.includeProtein || !snapshot.proteinSnapshot) {
         finish(target)
         return
       }
 
       stage = 'protein'
-      const protein = await createProteinForTarget(target.id)
-      finish(target, protein)
+      const proteinResult = await createDraftProtein(target.id, {
+        snapshot: snapshot.proteinSnapshot,
+        uploadFallback: t('targets.detail.uploadFailed'),
+        createFallback: t('targets.list.proteinSaveFailed')
+      })
+      if (!proteinResult.ok) {
+        submitError.value = proteinResult.message
+        return
+      }
+      finish(target, proteinResult.protein)
     } catch (cause) {
       submitError.value =
         stage === 'target'

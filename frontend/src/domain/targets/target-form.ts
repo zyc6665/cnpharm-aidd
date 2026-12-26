@@ -1,7 +1,18 @@
 import type { ProteinCreateInput, TargetCreateInput } from '@/types/targets'
 
 export type RequiredFieldError = 'required'
-export type SequenceFieldError = 'required' | 'exclusive'
+export type SequenceFieldError = 'required' | 'exclusive' | 'too_long'
+
+/** 与《10》SEC-11 对齐的序列长度上限（按去空白后的规范化序列计算）。 */
+export const MAX_PROTEIN_SEQUENCE_LENGTH = 100_000
+
+export function normalizeProteinSequence(value: string): string {
+  return value.replace(/\s+/g, '').toUpperCase()
+}
+
+export function proteinSequenceLength(value: string): number {
+  return normalizeProteinSequence(value).length
+}
 
 export interface ProteinFormErrors {
   name?: RequiredFieldError
@@ -33,12 +44,15 @@ export function validateProteinForm(input: ProteinFormValidationInput): ProteinF
   if (!input.name.trim()) {
     errors.name = 'required'
   }
-  const hasText = input.sequenceText.trim().length > 0
+  const normalizedLength = proteinSequenceLength(input.sequenceText)
+  const hasText = normalizedLength > 0
   if (hasText && input.hasSequenceFile) {
     // 两种输入方式同时提供时不替用户做主：必须显式清空文本或移除文件。
     errors.sequence = 'exclusive'
   } else if (!hasText && !input.hasSequenceFile) {
     errors.sequence = 'required'
+  } else if (normalizedLength > MAX_PROTEIN_SEQUENCE_LENGTH) {
+    errors.sequence = 'too_long'
   }
   return errors
 }

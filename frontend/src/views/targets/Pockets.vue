@@ -144,8 +144,9 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
-  import { getProtein, getStructure, getTarget } from '@/api/targets'
+  import { getStructure } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { resolveStructureOwnership } from '@/domain/targets/ownership'
   import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
   import { useStructurePockets } from '@/composables/useStructurePockets'
   import { buildStructureDetailPath } from '@/domain/targets/project-attribution'
@@ -246,35 +247,27 @@
     contextLoading.value = true
     resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
     resetProject()
-    const incompleteReason = t('targets.project.ownerChainIncomplete')
     try {
       const { data: structure } = await getStructure(requestedStructureId)
       if (!requests.isCurrent(requestSeq)) return
-      const proteinId = structure.protein_id ?? ''
-      if (!proteinId) {
-        markUnknown(incompleteReason)
+      const ownership = await resolveStructureOwnership(structure.protein_id ?? '', {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.project.contextError')
+      })
+      if (!requests.isCurrent(requestSeq)) return
+      if (!ownership.ok) {
+        markUnknown(ownership.reason)
         return
       }
-      const { data: protein } = await getProtein(proteinId)
-      if (!requests.isCurrent(requestSeq)) return
-      const targetId = protein.target_id ?? ''
-      if (!targetId) {
-        markUnknown(incompleteReason)
-        return
-      }
-      const { data: target } = await getTarget(targetId)
-      if (!requests.isCurrent(requestSeq)) return
-      const resolvedProjectId = target.project_id ?? ''
       resolvedContext.value = {
-        projectId: resolvedProjectId,
-        targetId,
-        proteinId
+        projectId: ownership.projectId,
+        targetId: ownership.targetId,
+        proteinId: ownership.proteinId
       }
       // 资源归属优先于查询串：直接链接带错项目时纠正并提示。
-      applyProject(resolvedProjectId)
-      if (!resolvedProjectId) {
-        markUnknown(incompleteReason)
+      if (!applyProject(ownership.projectId)) {
         resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+        markUnknown(t('targets.project.ownerChainIncomplete'))
       }
     } catch (cause) {
       // 上下文反查失败不阻塞口袋表格与残基查看，但归属不能确认时需要清理不可信参数。

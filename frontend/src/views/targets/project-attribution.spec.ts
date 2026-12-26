@@ -585,9 +585,10 @@ describe('U10 跨页面项目归属', () => {
       mismatch: 'false',
       ownershipUnknown: 'true'
     })
+    expect(bannerReason(wrapper)).toBe('targets.project.ownerChainIncomplete')
     expect(wrapper.find('[data-testid="predict-project-link"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
-      '/targets/t-1'
+      '/workspace'
     )
   })
 

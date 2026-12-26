@@ -117,7 +117,7 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
-  import { getPocket, getProtein, getStructure, getTarget, listPocketResidues } from '@/api/targets'
+  import { getPocket, getStructure, listPocketResidues } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
   import { buildStructurePocketsPath } from '@/domain/targets/project-attribution'
@@ -126,6 +126,7 @@
     formatResidueContribution,
     resolveTargetErrorMessage
   } from '@/domain/targets'
+  import { resolveStructureOwnership } from '@/domain/targets/ownership'
   import type { PocketResidue, PocketResidueTier } from '@/types/targets'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
@@ -195,40 +196,30 @@
   }
 
   async function resolveProjectContext(structureIdValue: string, requestSeq: number): Promise<void> {
-    const incompleteReason = t('targets.project.ownerChainIncomplete')
     try {
       const structureResponse = await getStructure(structureIdValue)
       if (!requests.isCurrent(requestSeq)) {
         return
       }
-      const proteinId = structureResponse.data.protein_id
-      if (!proteinId) {
-        contextError.value = true
-        contextErrorDetail.value = incompleteReason
-        markUnknown(incompleteReason)
-        return
-      }
-      const proteinResponse = await getProtein(proteinId)
+      const ownership = await resolveStructureOwnership(structureResponse.data.protein_id ?? '', {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.project.contextError')
+      })
       if (!requests.isCurrent(requestSeq)) {
         return
       }
-      const targetId = proteinResponse.data.target_id
-      if (!targetId) {
+      if (!ownership.ok) {
         contextError.value = true
-        contextErrorDetail.value = incompleteReason
-        markUnknown(incompleteReason)
-        return
-      }
-      const targetResponse = await getTarget(targetId)
-      if (!requests.isCurrent(requestSeq)) {
+        contextErrorDetail.value = ownership.reason
+        markUnknown(ownership.reason)
         return
       }
       // 口袋 → 结构 → 蛋白 → 靶点 → 项目：直接链接带的项目只能是猜测，这里才是真值。
-      const resolvedProjectId = applyProject(targetResponse.data.project_id)
+      const resolvedProjectId = applyProject(ownership.projectId)
       if (!resolvedProjectId) {
         contextError.value = true
-        contextErrorDetail.value = incompleteReason
-        markUnknown(incompleteReason)
+        contextErrorDetail.value = t('targets.project.ownerChainIncomplete')
+        markUnknown(contextErrorDetail.value)
         return
       }
       contextError.value = false

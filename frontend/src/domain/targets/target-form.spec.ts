@@ -103,3 +103,31 @@ describe('录入载荷构造', () => {
     ).toEqual({ name: 'P1', file_id: 'file-1', source: 'IMPORT' })
   })
 })
+
+describe('序列长度上限边界 (SEC-11)', () => {
+  it('去空白后 100000 个字符允许提交', () => {
+    expect(
+      validateProteinForm({
+        name: 'P1',
+        sequenceText: 'A'.repeat(50000) + ' \n ' + 'c'.repeat(50000),
+        hasSequenceFile: false
+      })
+    ).toEqual({})
+  })
+
+  it('去空白后 100001 个字符返回 too_long', () => {
+    expect(
+      validateProteinForm({
+        name: 'P1',
+        sequenceText: 'A'.repeat(100001),
+        hasSequenceFile: false
+      })
+    ).toEqual({ sequence: 'too_long' })
+  })
+
+  it('仅空白输入仍按空输入提示 required', () => {
+    expect(
+      validateProteinForm({ name: 'P1', sequenceText: ' \n\t ', hasSequenceFile: false })
+    ).toEqual({ sequence: 'required' })
+  })
+})

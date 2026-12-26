@@ -313,4 +313,79 @@ describe('Detail 新增蛋白表单 (U11)', () => {
     await flushPromises()
     expect(apiMocks.createProtein).toHaveBeenCalledTimes(1)
   })
+
+  it('序列超过 100000 字符时就地提示且不创建蛋白', async () => {
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="add-protein-button"]').trigger('click')
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue('A'.repeat(100001))
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="protein-sequence-item"]').text()).toContain(
+      'targets.detail.sequenceTooLong 100000'
+    )
+    expect(apiMocks.createProtein).not.toHaveBeenCalled()
+  })
+
+  it('单个蛋白结构加载失败不清空其他蛋白结构，并可单独重试', async () => {
+    apiMocks.getTarget.mockResolvedValue({
+      data: {
+        id: 't-1',
+        project_id: 'project-1',
+        name: 'EGFR',
+        target_type: 'PROTEIN',
+        created_at: '2026-01-01T00:00:00',
+        proteins: [
+          { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD', seq_length: 300, current_version: 1 },
+          { id: 'pr-2', target_id: 't-1', name: 'EGFR-Full', seq_length: 1200, current_version: 1 }
+        ]
+      }
+    })
+    apiMocks.listStructures.mockImplementation(async (proteinId: string) => {
+      if (proteinId === 'pr-1') {
+        throw { response: { data: { message: '结构服务异常' } } }
+      }
+      return {
+        data: {
+          items: [
+            {
+              id: 's-2',
+              protein_id: 'pr-2',
+              source_type: 'IMPORTED',
+              created_at: '2026-01-01T00:00:00',
+              plddt_mean: null
+            }
+          ]
+        }
+      }
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="protein-structures-error"]').text()).toContain('结构服务异常')
+    expect(wrapper.findAll('[data-testid="protein-structures-empty"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="structure-link"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="structure-link"]').text()).toContain('targets.structure.sourceImported')
+
+    apiMocks.listStructures.mockImplementation(async () => ({
+      data: {
+        items: [
+          {
+            id: 's-1',
+            protein_id: 'pr-1',
+            source_type: 'PREDICTED',
+            created_at: '2026-01-01T00:00:00',
+            plddt_mean: 88.5
+          }
+        ]
+      }
+    }))
+    await wrapper.get('[data-testid="protein-structures-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="protein-structures-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="structure-link"]')).toHaveLength(2)
+  })
 })

@@ -210,6 +210,34 @@ describe('StructureImportModal (U14)', () => {
     expect(wrapper.emitted('completed')).toEqual([['structure-1']])
   })
 
+  it('改选同名同大小同修改时间的另一文件后重新上传并导入新内容', async () => {
+    fileApi.uploadFile
+      .mockResolvedValueOnce({ data: { id: 'file-a' } })
+      .mockResolvedValueOnce({ data: { id: 'file-b' } })
+    targetApi.importStructure
+      .mockRejectedValueOnce({ response: { data: { message: '导入失败' } } })
+      .mockResolvedValueOnce({ data: importedStructure })
+    targetApi.prepareStructure.mockResolvedValue({
+      data: { task_id: 'task-prepare-3', status: 'queued' }
+    })
+
+    const wrapper = renderModal()
+    await wrapper.get('[data-testid="fake-structure-upload-select"]').trigger('click')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+    expect(fileApi.uploadFile).toHaveBeenCalledTimes(1)
+    expect(targetApi.importStructure).toHaveBeenLastCalledWith('pr-1', { file_id: 'file-a' })
+
+    // 第二次点击选择新文件（stub 生成同元数据的新对象）
+    await wrapper.get('[data-testid="fake-structure-upload-select"]').trigger('click')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(fileApi.uploadFile).toHaveBeenCalledTimes(2)
+    expect(targetApi.importStructure).toHaveBeenLastCalledWith('pr-1', { file_id: 'file-b' })
+    expect(targetApi.prepareStructure).toHaveBeenCalledWith('structure-1', {})
+  })
+
   it('不勾选准备时导入成功即完成，不调用准备', async () => {
     const wrapper = renderModal()
     await wrapper.get('[data-testid="structure-import-prepare"] input').setValue(false)

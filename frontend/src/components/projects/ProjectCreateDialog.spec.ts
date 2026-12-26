@@ -131,4 +131,14 @@ describe('ProjectCreateDialog (U12)', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
     expect(wrapper.emitted('create-and-add-target')).toEqual([[project]])
   })
+
+  it('创建失败优先展示后端业务原因', async () => {
+    createProjectMock.mockRejectedValueOnce({ response: { data: { message: '项目名称已存在' } } })
+    const wrapper = renderDialog()
+    await wrapper.get('[data-testid="project-name-input"]').setValue('Existing')
+    await wrapper.get('[data-testid="project-create-and-add-target"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('项目名称已存在')
+    expect(wrapper.emitted('create-and-add-target')).toBeUndefined()
+  })
 })

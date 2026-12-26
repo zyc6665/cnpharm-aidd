@@ -53,6 +53,7 @@ const stubs = {
     template: '<button type="button" :disabled="disabled || loading" @click="$emit(\'click\', $event)"><slot /></button>'
   },
   ACheckbox: {
+    name: 'ACheckbox',
     props: ['checked', 'disabled'],
     emits: ['update:checked'],
     template: `<label><input type="checkbox" :checked="checked" :disabled="disabled" @change="$emit('update:checked', $event.target.checked)" /><slot /></label>`
@@ -280,5 +281,89 @@ describe('TargetCreateModal (U11)', () => {
     })
     await flushPromises()
     expect(apiMocks.createTarget).toHaveBeenCalledTimes(1)
+  })
+
+  it('序列超过 100000 字符时就地提示并在创建靶点前阻断', async () => {
+    const wrapper = renderModal()
+    await fillTarget(wrapper)
+    await enableProtein(wrapper)
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue('A'.repeat(100001))
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="protein-sequence-item"]').text()).toContain(
+      'targets.detail.sequenceTooLong 100000'
+    )
+    expect(apiMocks.createTarget).not.toHaveBeenCalled()
+    expect(apiMocks.createProtein).not.toHaveBeenCalled()
+  })
+
+  it('创建请求在途时锁定目标字段与首条蛋白意图，联合提交按确认快照执行', async () => {
+    let resolveTarget!: (value: unknown) => void
+    apiMocks.createTarget.mockImplementationOnce(
+      () => new Promise(resolve => { resolveTarget = resolve })
+    )
+    const wrapper = renderModal()
+    await fillTarget(wrapper, 'EGFR')
+    await enableProtein(wrapper)
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue('ACDEFG')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    const nameInput = wrapper.get('[data-testid="target-name-input"]').element as HTMLInputElement
+    const intentInput = wrapper
+      .get('[data-testid="include-first-protein"] input')
+      .element as HTMLInputElement
+    expect(nameInput.disabled).toBe(true)
+    expect(intentInput.disabled).toBe(true)
+
+    // 模拟在途期间尝试取消勾选/改标题：均应被锁住，且最终按提交时快照执行。
+    wrapper.findComponent({ name: 'ACheckbox' }).vm.$emit('update:checked', false)
+    nameInput.value = 'CHANGED'
+    nameInput.dispatchEvent(new Event('input'))
+    resolveTarget({
+      data: { id: 't-new', project_id: 'project-1', name: 'EGFR', target_type: 'PROTEIN' }
+    })
+    await flushPromises()
+
+    expect(apiMocks.createTarget).toHaveBeenCalledWith('project-1', {
+      name: 'EGFR',
+      target_type: 'PROTEIN',
+      uniprot_id: null,
+      gene_name: null,
+      description: null
+    })
+    expect(apiMocks.createProtein).toHaveBeenCalledTimes(1)
+    expect(apiMocks.createProtein).toHaveBeenCalledWith('t-new', {
+      name: 'EGFR-KD',
+      sequence: 'ACDEFG',
+      source: 'MANUAL'
+    })
+    expect(wrapper.emitted('created')?.[0]?.[1]).toMatchObject({ id: 'pr-new' })
+  })
+
+  it('仅建靶点在途时尝试勾选首条蛋白不会在提交后补建蛋白', async () => {
+    let resolveTarget!: (value: unknown) => void
+    apiMocks.createTarget.mockImplementationOnce(
+      () => new Promise(resolve => { resolveTarget = resolve })
+    )
+    const wrapper = renderModal()
+    await fillTarget(wrapper, 'EGFR')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(
+      (wrapper.get('[data-testid="include-first-protein"] input').element as HTMLInputElement).disabled
+    ).toBe(true)
+    wrapper.findComponent({ name: 'ACheckbox' }).vm.$emit('update:checked', true)
+    resolveTarget({
+      data: { id: 't-new', project_id: 'project-1', name: 'EGFR', target_type: 'PROTEIN' }
+    })
+    await flushPromises()
+
+    expect(apiMocks.createProtein).not.toHaveBeenCalled()
+    expect(wrapper.emitted('created')?.[0]?.[1]).toBeUndefined()
   })
 })

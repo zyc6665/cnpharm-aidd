@@ -192,15 +192,23 @@
     return t('targets.detail.importStepIdle')
   }
 
-  function fileKeyOf(file: UploadFile | undefined): string {
+  // 每次新选中的文件对象给唯一令牌：同名/同大小/同修改时间的另一个文件也必须视为新选择，
+  // 不能复用上一份上传结果（避免把旧文件内容当作新文件导入）。
+  let fileSelectionSequence = 0
+  const fileSelectionTokens = new WeakMap<UploadFile, string>()
+
+  function fileSelectionToken(file: UploadFile | undefined): string {
     if (!file) {
       return ''
     }
-    const origin = file.originFileObj as { name?: string; size?: number; lastModified?: number } | undefined
-    const name = String(file.name ?? origin?.name ?? '')
-    const size = origin?.size ?? ''
-    const lastModified = origin?.lastModified ?? ''
-    return `${name}|${size}|${lastModified}`
+    const existing = fileSelectionTokens.get(file)
+    if (existing) {
+      return existing
+    }
+    fileSelectionSequence += 1
+    const token = `selection-${fileSelectionSequence}`
+    fileSelectionTokens.set(file, token)
+    return token
   }
 
   function handleFileList(files: UploadFile[]): void {
@@ -213,7 +221,7 @@
       flow.value = clearImportFile(flow.value, '')
       return
     }
-    flow.value = selectImportFile(flow.value, fileKeyOf(nextFiles[0]))
+    flow.value = selectImportFile(flow.value, fileSelectionToken(nextFiles[0]))
   }
 
   function handlePrepareChecked(value: boolean): void {
