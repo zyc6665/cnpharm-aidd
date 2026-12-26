@@ -40,36 +40,13 @@
         data-testid="pockets-multiple-selected"
       />
 
-      <div v-if="selectedPocket" class="pocket-summary-bar" data-testid="pockets-selected-summary">
-        <p class="pocket-summary">
-          {{ t('targets.pockets.selectedBadge') }}：{{ t('targets.pockets.rank') }}
-          #{{ selectedPocket.rank ?? '-' }} ·
-          {{ t('targets.pockets.score') }} {{ formatPocketScore(selectedPocket.score) }} ·
-          {{ t('targets.pockets.center') }} {{ formatPocketCenter(selectedPocket.center) }} ·
-          {{ t('targets.pockets.volume') }} {{ formatPocketVolume(selectedPocket.volume) }}
-        </p>
-        <div class="pocket-summary-actions">
-          <a-button
-            size="small"
-            type="primary"
-            :loading="contextLoading"
-            :disabled="contextLoading || !contextReady"
-            data-testid="pockets-handoff-generation"
-            @click="goToGeneration(selectedPocket)"
-          >
-            {{ t('targets.pockets.useForGeneration') }}
-          </a-button>
-          <a-button
-            size="small"
-            :loading="contextLoading"
-            :disabled="contextLoading || !contextReady"
-            data-testid="pockets-handoff-screening"
-            @click="goToScreening(selectedPocket)"
-          >
-            {{ t('targets.pockets.useForScreening') }}
-          </a-button>
-        </div>
-      </div>
+      <PocketHandoffBar
+        :pocket="selectedPocket"
+        :loading="contextLoading"
+        :ready="contextReady"
+        @generation="selectedPocket && goToGeneration(selectedPocket)"
+        @screening="selectedPocket && goToScreening(selectedPocket)"
+      />
 
       <AppEmptyState
         v-if="pockets.length === 0"
@@ -143,6 +120,7 @@
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import PocketHandoffBar from '@/components/targets/PocketHandoffBar.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
   import { getStructure } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
@@ -352,20 +330,6 @@
     justify-content: space-between;
     gap: @spacing-sm @spacing-md;
     margin: 0 0 @spacing-sm;
-  }
-
-  .pocket-summary {
-    margin: 0;
-    color: @text-secondary;
-    font-family: @font-family-mono;
-    font-size: @font-size-sm;
-  }
-
-  .pocket-summary-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: @spacing-xs;
   }
 
   .pocket-empty {

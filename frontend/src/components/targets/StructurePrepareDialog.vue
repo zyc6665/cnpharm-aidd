@@ -39,79 +39,20 @@
         :message="`${t('targets.prepare.loadMoreFailed')} ${loadMoreError}`.trim()"
       />
 
-      <template v-if="inventory.entries.length === 0">
-        <div v-if="inventory.complete" class="prepare-empty" data-testid="prepare-empty">
-          <p class="prepare-empty__title">{{ t('targets.prepare.empty') }}</p>
-          <p class="field-hint">{{ t('targets.prepare.emptyHint') }}</p>
-          <div v-if="inventory.importableProteins.length > 0" class="prepare-empty__links">
-            <router-link
-              v-for="protein in inventory.importableProteins"
-              :key="protein.proteinId"
-              :to="buildTargetImportPath(protein.targetId, protein.proteinId, projectId)"
-              data-testid="prepare-empty-import-link"
-              @click="handleNavigate"
-            >
-              <a-button size="small">
-                {{ t('targets.prepare.goImport') }} · {{ protein.targetName }} / {{ protein.proteinName }}
-              </a-button>
-            </router-link>
-          </div>
-          <div v-if="inventory.targetsWithoutProteins.length > 0" class="prepare-empty__links">
-            <router-link
-              v-for="target in inventory.targetsWithoutProteins"
-              :key="target.targetId"
-              :to="buildTargetAddProteinPath(target.targetId, projectId)"
-              data-testid="prepare-empty-add-protein-link"
-              @click="handleNavigate"
-            >
-              <a-button size="small">
-                {{ t('targets.prepare.goAddProtein') }} · {{ target.targetName }}
-              </a-button>
-            </router-link>
-          </div>
-          <a-button
-            v-if="trueEmptyProject"
-            type="primary"
-            data-testid="prepare-empty-create-target"
-            @click="handleCreateTarget"
-          >
-            {{ t('targets.prepare.goCreateTarget') }}
-          </a-button>
-        </div>
-
-        <div v-else class="prepare-empty" data-testid="prepare-incomplete">
-          <p class="prepare-empty__title">{{ t('targets.prepare.incompleteTitle') }}</p>
-          <p class="field-hint" data-testid="prepare-incomplete-hint">
-            {{ incompleteReasonText }}
-          </p>
-          <div class="prepare-incomplete__actions">
-            <a-button
-              v-if="inventory.hasMoreTargets"
-              size="small"
-              :loading="loadingMore"
-              data-testid="prepare-load-more"
-              @click="handleLoadMore"
-            >
-              {{ t('targets.prepare.loadMore') }}
-            </a-button>
-            <a-button
-              v-if="hasFailures"
-              size="small"
-              :loading="loading"
-              data-testid="prepare-retry-load"
-              @click="loadInventory"
-            >
-              {{ t('targets.prepare.retry') }}
-            </a-button>
-          </div>
-          <StructurePrepareImportLinks
-            :project-id="projectId"
-            :importable-proteins="inventory.importableProteins"
-            :targets-without-proteins="inventory.targetsWithoutProteins"
-            @navigate="handleNavigate"
-          />
-        </div>
-      </template>
+      <StructurePrepareEmptyState
+        v-if="inventory.entries.length === 0"
+        :inventory="inventory"
+        :project-id="projectId"
+        :true-empty-project="trueEmptyProject"
+        :has-failures="hasFailures"
+        :incomplete-reason-text="incompleteReasonText"
+        :loading="loading"
+        :loading-more="loadingMore"
+        @load-more="handleLoadMore"
+        @retry="loadInventory"
+        @create-target="handleCreateTarget"
+        @navigate="handleNavigate"
+      />
 
       <template v-else>
         <StructurePrepareOptionList
@@ -177,27 +118,20 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, inject, ref, toRef, watch } from 'vue'
+  import { inject, ref, toRef, watch } from 'vue'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
+  import StructurePrepareEmptyState from '@/components/targets/StructurePrepareEmptyState.vue'
   import StructurePrepareImportLinks from '@/components/targets/StructurePrepareImportLinks.vue'
   import StructurePrepareOptionList from '@/components/targets/StructurePrepareOptionList.vue'
   import { getStructure } from '@/api/targets'
   import { useProjectStructureInventory } from '@/composables/useProjectStructureInventory'
   import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useStructurePrepareDialogActions } from '@/composables/useStructurePrepareDialogActions'
   import {
     structurePreparationInjectionKey,
     useStructurePreparation
   } from '@/composables/useStructurePreparation'
-  import {
-    buildTargetAddProteinPath,
-    buildTargetImportPath
-  } from '@/domain/targets/project-attribution'
-  import {
-    canSubmitPreparation,
-    getPreparationBlocker,
-    type StructurePreparationState
-  } from '@/domain/targets/preparation'
   import { resolveTargetErrorMessage } from '@/domain/targets/display'
   import type { ProteinStructureDetail } from '@/types/targets'
 
@@ -215,7 +149,7 @@
     ? null
     : useStructurePreparation(projectIdRef)
   const activePreparation = injectedPreparation ?? ownedPreparation!
-  const { states, loadingIds, submittingIds, resolve, resolveMany, submit } = activePreparation
+  const { states, loadingIds, resolve, resolveMany } = activePreparation
 
   const selectedStructureId = ref('')
   const selectError = ref('')
@@ -234,106 +168,25 @@
     void resolveMany(structures)
   })
 
-  const selectedEntry = computed(() =>
-    inventory.value?.entries.find(entry => entry.structure.id === selectedStructureId.value) ?? null
-  )
-  const selectedState = computed<StructurePreparationState | undefined>(() =>
-    selectedEntry.value ? states.value[selectedEntry.value.structure.id] : undefined
-  )
-  const selectedBlocker = computed(() => {
-    const entry = selectedEntry.value
-    return entry ? getPreparationBlocker(entry.structure) : null
-  })
-  const submitting = computed(() => Object.values(submittingIds.value).some(Boolean))
-  const selectedLoading = computed(() =>
-    selectedEntry.value ? Boolean(loadingIds.value[selectedEntry.value.structure.id]) : false
-  )
-  const hasFailures = computed(
-    () =>
-      Boolean(inventory.value) &&
-      ((inventory.value?.failedTargets.length ?? 0) > 0 ||
-        (inventory.value?.failedProteins.length ?? 0) > 0)
-  )
-  const trueEmptyProject = computed(
-    () =>
-      Boolean(inventory.value) &&
-      inventory.value!.complete &&
-      inventory.value!.importableProteins.length === 0 &&
-      inventory.value!.targetsWithoutProteins.length === 0
-  )
-  const coverageText = computed(() => {
-    const current = inventory.value
-    if (!current || current.totalTargets <= current.targetCount) {
-      return ''
-    }
-    return t('targets.prepare.coverage', {
-      loaded: current.targetCount,
-      total: current.totalTargets
-    })
-  })
-  const incompleteReasonText = computed(() => {
-    const parts = [t('targets.prepare.incompleteHint')]
-    if (coverageText.value) {
-      parts.push(coverageText.value)
-    }
-    return parts.join(' ')
-  })
-
-  const okText = computed(() => {
-    if (submitting.value) {
-      return t('targets.prepare.submitting')
-    }
-    if (selectedState.value?.status === 'failed') {
-      return t('targets.prepare.retrySubmit')
-    }
-    return t('targets.prepare.submit')
-  })
-
-  const okButtonProps = computed(() => {
-    if (submitting.value || loading.value || loadError.value) {
-      return { disabled: true }
-    }
-    if (inventory.value && inventory.value.entries.length === 0) {
-      return { disabled: true }
-    }
-    if (!selectedEntry.value) {
-      return { disabled: false }
-    }
-    if (selectedLoading.value) {
-      return { disabled: true }
-    }
-    return { disabled: !canSubmitPreparation(selectedState.value, selectedEntry.value.structure) }
-  })
-
-  const partialWarningText = computed(() => {
-    const current = inventory.value
-    if (!current) {
-      return ''
-    }
-    const parts: string[] = []
-    if (current.failedTargets.length > 0) {
-      const names = current.failedTargets
-        .map(target => (target.reason ? `${target.name}（${target.reason}）` : target.name))
-        .join('、')
-      parts.push(t('targets.prepare.partialFailedTargets', { names }))
-    }
-    if (current.failedProteins.length > 0) {
-      parts.push(
-        t('targets.prepare.partialFailedProteins', { count: current.failedProteins.length })
-      )
-      const names = current.failedProteins
-        .map(protein =>
-          protein.reason
-            ? `${protein.targetName}/${protein.proteinName}（${protein.reason}）`
-            : `${protein.targetName}/${protein.proteinName}`
-        )
-        .join('、')
-      parts.push(t('targets.prepare.partialFailedProteinsDetail', { names }))
-    }
-    if (parts.length === 0) {
-      return ''
-    }
-    return `${t('targets.prepare.partialLoadWarning')} ${parts.join('；')}`
+  const {
+    selectedBlocker,
+    submitting,
+    hasFailures,
+    trueEmptyProject,
+    coverageText,
+    incompleteReasonText,
+    partialWarningText,
+    okText,
+    okButtonProps,
+    handleSubmit
+  } = useStructurePrepareDialogActions({
+    controller: activePreparation,
+    inventory,
+    loading,
+    loadError,
+    selectedStructureId,
+    selectError,
+    submitError
   })
 
   async function loadInventory(): Promise<void> {
@@ -417,74 +270,6 @@
     emit('create-target')
     emit('update:open', false)
   }
-
-  function blockReasonText(state: StructurePreparationState | undefined): string {
-    if (!state) {
-      return t('targets.prepare.status.loading')
-    }
-    if (state.status === 'ready') {
-      return t('targets.prepare.hint.ready')
-    }
-    if (state.status === 'preparing') {
-      return t('targets.prepare.hint.preparing')
-    }
-    if (state.status === 'unknown') {
-      return t('targets.prepare.hint.unknown')
-    }
-    return ''
-  }
-
-  async function handleSubmit(): Promise<void> {
-    if (submitting.value) {
-      return
-    }
-    const entry = selectedEntry.value
-    if (!entry) {
-      selectError.value = t('targets.prepare.selectFirst')
-      return
-    }
-    if (selectedBlocker.value) {
-      selectError.value = t('targets.prepare.missingFileHint')
-      return
-    }
-    if (selectedLoading.value) {
-      selectError.value = t('targets.prepare.status.loading')
-      return
-    }
-    if (!canSubmitPreparation(selectedState.value, entry.structure)) {
-      selectError.value = blockReasonText(selectedState.value)
-      return
-    }
-    selectError.value = ''
-    submitError.value = ''
-    const result = await submit(entry.structure)
-    if (result.ok) {
-      message.success(t('targets.prepare.submitted'))
-      return
-    }
-    if (result.reason === 'submit_failed') {
-      submitError.value = resolveTargetErrorMessage(
-        result.error,
-        t('targets.structure.prepareFailed')
-      )
-      return
-    }
-    if (
-      result.reason === 'busy' ||
-      result.reason === 'stale' ||
-      result.reason === 'submit_uncertain'
-    ) {
-      return
-    }
-    const latestState = states.value[entry.structure.id]
-    if (result.reason === 'in_progress' || result.reason === 'unknown') {
-      selectError.value = blockReasonText(latestState)
-    } else if (result.reason === 'already_ready') {
-      selectError.value = t('targets.prepare.hint.ready')
-    } else if (result.reason === 'missing_structure_file') {
-      selectError.value = t('targets.prepare.missingFileHint')
-    }
-  }
 </script>
 
 <style scoped lang="less">
@@ -509,31 +294,6 @@
 
   .prepare-alert {
     margin: @spacing-sm 0;
-  }
-
-  .prepare-empty {
-    margin-top: @spacing-md;
-
-    &__title {
-      margin: 0 0 @spacing-xs;
-      color: @text-primary;
-      font-weight: @font-weight-medium;
-    }
-
-    &__links {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: @spacing-xs;
-      margin-top: @spacing-sm;
-    }
-  }
-
-  .prepare-incomplete__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: @spacing-xs;
-    margin-top: @spacing-sm;
   }
 
   .prepare-coverage {
