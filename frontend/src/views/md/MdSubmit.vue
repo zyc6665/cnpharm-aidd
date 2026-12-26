@@ -18,12 +18,14 @@
             <a-col :xs="24" :md="12">
               <a-form-item :label="t('md.submit.project')" required>
                 <a-select
-                  v-model:value="form.projectId"
-                  @change="handleProjectChange"
+                  :value="form.projectId"
+                  @update:value="handleProjectSelect"
+                  @change="handleProjectSelect"
                   :placeholder="t('md.submit.projectPlaceholder')"
                   show-search
                   option-filter-prop="label"
                   :options="projectOptions"
+                  :loading="projectAccessLoading"
                   data-testid="md-project-select"
                 />
               </a-form-item>
@@ -31,17 +33,15 @@
           </a-row>
 
           <a-form-item :label="t('md.submit.proteinSourceLabel')">
-            <a-radio-group v-model:value="proteinSource" button-style="solid" data-testid="md-protein-source">
-              <a-radio-button value="project" data-testid="md-protein-source-project">
-                {{ t('md.submit.proteinSourceProject') }}
-              </a-radio-button>
-              <a-radio-button value="upload" data-testid="md-protein-source-upload">
-                {{ t('md.submit.proteinSourceUpload') }}
-              </a-radio-button>
-            </a-radio-group>
-          </a-form-item>
-
-          <template v-if="proteinSource === 'project'">
+            <ToolInputSourceSelector
+              v-model="proteinSource"
+              :options="proteinSourceOptions"
+              test-id="md-protein-source"
+              root-test-id="md-protein-source-selector"
+              :disabled="submitting"
+              @change="handleProteinSourceChange"
+            >
+              <template #project>
             <a-row :gutter="16">
               <a-col :xs="24" :md="8">
                 <a-form-item :label="t('md.submit.target')">
@@ -96,9 +96,9 @@
               </span>
             </div>
             <p class="md-submit__hint">{{ t('md.submit.selectHint') }}</p>
-          </template>
-
-          <a-form-item v-else :label="t('md.submit.proteinUploadLabel')" required>
+            </template>
+              <template #upload>
+            <a-form-item :label="t('md.submit.proteinUploadLabel')" required>
             <div class="md-submit__ligand-row">
               <a-upload
                 :before-upload="handleProteinBeforeUpload"
@@ -140,19 +140,22 @@
               :message="t('md.submit.proteinUploadAlert')"
               data-testid="md-protein-upload-alert"
             />
+            </a-form-item>
+            </template>
+            </ToolInputSourceSelector>
           </a-form-item>
 
           <a-form-item :label="t('md.submit.ligandUploadLabel')">
-            <a-radio-group v-model:value="ligandSource" button-style="solid" data-testid="md-ligand-source">
-              <a-radio-button value="upload" data-testid="md-ligand-source-upload">
-                {{ t('md.submit.ligandSourceUpload') }}
-              </a-radio-button>
-              <a-radio-button value="artifact" data-testid="md-ligand-source-artifact">
-                {{ t('md.submit.ligandSourceArtifact') }}
-              </a-radio-button>
-            </a-radio-group>
-
-            <div v-if="ligandSource === 'upload'" class="md-submit__ligand-row">
+            <ToolInputSourceSelector
+              v-model="ligandSource"
+              :options="ligandSourceOptions"
+              test-id="md-ligand-source"
+              root-test-id="md-ligand-source-selector"
+              :disabled="submitting"
+              @change="handleLigandSourceChange"
+            >
+              <template #upload>
+            <div class="md-submit__ligand-row">
               <a-upload
                 :before-upload="handleLigandBeforeUpload"
                 :show-upload-list="false"
@@ -178,25 +181,26 @@
               </a-button>
             </div>
 
-            <template v-else>
-              <a-select
-                v-model:value="ligandArtifactId"
-                class="md-submit__artifact-select"
-                :options="ligandArtifactOptions"
-                :loading="artifactsLoading"
-                :placeholder="t('md.submit.ligandArtifactPlaceholder')"
-                :not-found-content="t('md.submit.noLigandArtifacts')"
-                :disabled="!form.projectId"
-                allow-clear
-                data-testid="md-ligand-artifact-select"
-                @dropdown-visible-change="handleLigandArtifactDropdownOpen"
-              />
-              <p class="md-submit__hint">{{ t('md.submit.ligandArtifactHint') }}</p>
-            </template>
-
-            <p v-if="ligandSource === 'upload'" class="md-submit__hint md-submit__ligand-hint">
+            <p class="md-submit__hint md-submit__ligand-hint">
               {{ t('md.submit.ligandUploadHint') }}
             </p>
+            </template>
+              <template #artifact>
+            <a-select
+              v-model:value="ligandArtifactId"
+              class="md-submit__artifact-select"
+              :options="ligandArtifactOptions"
+              :loading="artifactsLoading"
+              :placeholder="t('md.submit.ligandArtifactPlaceholder')"
+              :not-found-content="t('md.submit.noLigandArtifacts')"
+              :disabled="!form.projectId"
+              allow-clear
+              data-testid="md-ligand-artifact-select"
+              @dropdown-visible-change="handleLigandArtifactDropdownOpen"
+            />
+            <p class="md-submit__hint">{{ t('md.submit.ligandArtifactHint') }}</p>
+            </template>
+            </ToolInputSourceSelector>
           </a-form-item>
 
           <a-divider orientation="left">{{ t('md.submit.paramsTitle') }}</a-divider>
@@ -339,6 +343,19 @@
             </template>
           </a-alert>
 
+          <ToolAccessNotice
+            v-if="submitBlockedReasonKey"
+            :reason-key="submitBlockedReasonKey"
+            :retryable="submitAccessRetryable"
+            :retrying="projectAccessLoading || modelLoading"
+            test-id="md-access-notice"
+            retry-test-id="md-access-retry"
+            @retry="retryAccess"
+          />
+          <p v-if="submitMissingHint" class="md-submit__hint" data-testid="md-submit-missing-hint">
+            {{ submitMissingHint }}
+          </p>
+
           <div class="md-submit__actions">
             <a-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="handleSubmit" data-testid="md-submit-btn">
               {{ submitting ? t('md.submit.submitting') : t('md.submit.submit') }}
@@ -365,8 +382,12 @@
   import { findToolBySlug, MD_TOOL_SLUG, resolveToolVersionId, submitMdTask } from '@/api/md'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
+  import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
+  import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
   import { useParameterMemory } from '@/composables/useParameterMemory'
+  import { useProjectAccess } from '@/composables/useProjectAccess'
+  import { buildToolInputSourceOptions, toolSourceOption } from '@/domain/tools/input-sources'
   import {
     buildDefaultValues,
     normalizeParameters,
@@ -425,12 +446,10 @@
     return typeof value === 'string' && value.trim() ? value : undefined
   }
 
-  const projects = ref<ResearchProject[]>([])
   const targets = ref<TargetSummary[]>([])
   const proteins = ref<ProteinDetail[]>([])
   const structures = ref<ProteinStructureDetail[]>([])
 
-  const loadingProjects = ref(false)
   const loadingTargets = ref(false)
   const loadingProteins = ref(false)
   const loadingStructures = ref(false)
@@ -480,6 +499,22 @@
     protonateZnCys: false
   })
   const params = ref<ParameterValues>({})
+
+  const projectIdForAccess = computed(() => form.projectId ?? '')
+  const projectAccess = useProjectAccess({
+    projectId: projectIdForAccess,
+    action: 'run',
+    loader: async () => (await listProjects()).data.items ?? []
+  })
+  const projects = projectAccess.projects
+  const projectAccessLoading = projectAccess.loading
+  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const ligandSourceOptions = computed(() =>
+    buildToolInputSourceOptions([
+      toolSourceOption('upload', 'upload', { testId: 'md-ligand-source-upload' }),
+      toolSourceOption('history', 'artifact', { testId: 'md-ligand-source-artifact' })
+    ])
+  )
   const parameterSchema = computed(() => {
     const schema = selectedOption.value?.parameterSchema ?? null
     if (!schema) return null
@@ -821,9 +856,48 @@
     () => (Number(params.value.nsteps ?? 0) * Number(params.value.dt ?? 0)) / 1000
   )
 
+  const toolStatus = computed<'ready' | 'pending' | 'unavailable'>(() => {
+    if (selectedOption.value) return 'ready'
+    return modelLoading.value ? 'pending' : 'unavailable'
+  })
+  const submitBlockedReasonKey = computed(() => {
+    const accessStatus = projectAccess.status.value
+    if (accessStatus !== 'allowed') {
+      return projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+    }
+    if (toolStatus.value === 'unavailable') return 'tools.access.toolUnavailable'
+    if (toolStatus.value === 'pending') return 'tools.access.toolUnknown'
+    return ''
+  })
+  const submitAccessRetryable = computed(
+    () => !projectAccess.allowed.value || toolStatus.value !== 'ready'
+  )
+  async function retryAccess(): Promise<void> {
+    if (!projectAccess.allowed.value) await projectAccess.retry()
+    if (toolStatus.value !== 'ready') await loadModels()
+  }
+
+  const submitMissingHint = computed(() => {
+    if (submitBlockedReasonKey.value) return ''
+    if (!form.projectId) return t('md.submit.projectRequired')
+    if (!complexFileId.value) {
+      return t(
+        proteinSource.value === 'upload'
+          ? 'md.submit.proteinUploadRequired'
+          : 'md.submit.structureRequired'
+      )
+    }
+    if (validateParameters(parameterSchema.value, formParams.value).length > 0) {
+      return t('md.submit.paramsInvalid')
+    }
+    return ''
+  })
+
   const canSubmit = computed(
     () =>
       Boolean(form.projectId && complexFileId.value) &&
+      projectAccess.allowed.value &&
+      toolStatus.value === 'ready' &&
       validateParameters(parameterSchema.value, formParams.value).length === 0
   )
 
@@ -839,18 +913,35 @@
     return fallback
   }
 
-  async function loadProjects(): Promise<void> {
-    loadingProjects.value = true
-    let loaded = false
-    try {
-      projects.value = (await listProjects()).data.items
-      loaded = true
-    } catch (error) {
-      message.error(errorMessage(error, t('md.common.loadFailed')))
-    } finally {
-      loadingProjects.value = false
+  const loadingProjects = projectAccessLoading
+
+  function syncProjectQuery(id: string | undefined): void {
+    const query: Record<string, unknown> = { ...route.query }
+    for (const key of ['target_id', 'protein_id', 'structure_id', 'ligand_file_id', 'ligand_name']) {
+      delete query[key]
     }
-    if (loaded) await applyQueryPrefill()
+    if (id) query.project_id = id
+    else delete query.project_id
+    const replace = router.replace
+    if (typeof replace !== 'function') return
+    try {
+      void Promise.resolve(replace.call(router, { query } as never)).catch(() => undefined)
+    } catch {
+      // 网址同步失败时保持页内选择，仍可继续操作。
+    }
+  }
+
+  /** 清除旧项目的结构选择、本地上传与配体产物/文件。 */
+  function clearProjectScopedInputs(): void {
+    clearProjectDescendants()
+    clearProteinUpload()
+    resetLigandArtifacts()
+    clearLigand()
+  }
+
+  function handleProjectSelect(value: unknown): void {
+    if (typeof value === 'string') form.projectId = value || undefined
+    handleProjectChange()
   }
 
   async function loadTargets(projectId: string): Promise<void> {
@@ -897,14 +988,12 @@
 
   function handleProjectChange(): void {
     prefillSequence.invalidate()
-    clearProjectDescendants()
-    clearProteinUpload()
-    resetLigandArtifacts()
-    clearLigand()
+    clearProjectScopedInputs()
     if (form.projectId) {
       void loadTargets(form.projectId)
       if (ligandSource.value === 'artifact') void loadProjectArtifacts()
     }
+    syncProjectQuery(form.projectId)
   }
 
   function clearProjectDescendants(): void {
@@ -945,10 +1034,18 @@
   async function applyQueryPrefill(): Promise<void> {
     const seq = prefillSequence.next()
     const query = { project: queryValue('project_id'), target: queryValue('target_id'), protein: queryValue('protein_id'), structure: queryValue('structure_id') }
-    if (!query.project) return
+    if (!query.project) {
+      // 网址不再带项目（后退/侧栏清除）：同步清空页内项目与旧项目输入。
+      if (form.projectId) {
+        clearProjectScopedInputs()
+        form.projectId = undefined
+      }
+      return
+    }
     const current = () => prefillSequence.isCurrent(seq) && route.query.project_id === query.project
     const warn = () => message.warning(t('md.submit.prefillMismatch'))
     if (!projects.value.some(item => item.id === query.project)) { warn(); return }
+    if (form.projectId && form.projectId !== query.project) clearProjectScopedInputs()
     if (query.structure && !uploadedProteinFileId.value) proteinSource.value = 'project'
     applyingPrefillProject = true
     form.projectId = query.project
@@ -1015,6 +1112,17 @@
     }
   })
 
+  function handleProteinSourceChange(next: string, previous: string): void {
+    if (next === previous) return
+    if (next === 'upload') {
+      structuresSequence.invalidate()
+      form.structureId = undefined
+      loadingStructures.value = false
+    } else {
+      clearProteinUpload()
+    }
+  }
+
   watch(
     () => form.keepStructuralIons,
     enabled => {
@@ -1030,6 +1138,16 @@
       if (form.projectId) void loadProjectArtifacts()
     }
   })
+
+  function handleLigandSourceChange(next: string, previous: string): void {
+    if (next === previous) return
+    if (next === 'upload') {
+      resetLigandArtifacts()
+    } else {
+      clearLigand()
+      if (form.projectId) void loadProjectArtifacts()
+    }
+  }
 
   function clearLigand(): void {
     ligandFileId.value = null
@@ -1225,6 +1343,10 @@
 
   async function handleSubmit(): Promise<void> {
     if (submitting.value) return
+    if (submitBlockedReasonKey.value) {
+      message.warning(t(submitBlockedReasonKey.value))
+      return
+    }
     if (!form.projectId) {
       message.warning(t('md.submit.projectRequired'))
       return
@@ -1306,9 +1428,16 @@
     { immediate: true }
   )
 
+  watch(
+    () => projectAccess.loaded.value,
+    loaded => {
+      if (loaded) void applyQueryPrefill()
+    },
+    { immediate: true }
+  )
+
   onMounted(() => {
     void loadModels()
-    void loadProjects()
   })
 </script>
 

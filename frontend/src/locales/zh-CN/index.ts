@@ -3432,6 +3432,7 @@ export default {
       toolMissing: '未找到工具 {slug}，请确认该工具包已发布并启用',
       projectRequired: '请先选择项目',
       structureRequired: '请选择复合物结构',
+      paramsInvalid: '模拟参数不合法，请检查带错误提示的参数',
       emptyProject: '暂无可用项目'
     },
     result: {

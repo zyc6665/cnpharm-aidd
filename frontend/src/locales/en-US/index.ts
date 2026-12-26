@@ -3458,6 +3458,7 @@ export default {
       toolMissing: 'Tool {slug} not found; make sure the tool package is published and enabled',
       projectRequired: 'Please select a project first',
       structureRequired: 'Please select a complex structure',
+      paramsInvalid: 'Invalid simulation parameters — check the fields with errors',
       emptyProject: 'No projects available'
     },
     result: {

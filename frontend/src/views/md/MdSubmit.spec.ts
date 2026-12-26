@@ -7,7 +7,7 @@ import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
 import type { ToolSchema } from '@/types/models'
 
 const api = vi.hoisted(() => ({ listProjects: vi.fn(), listTargets: vi.fn(), getTarget: vi.fn(), getProtein: vi.fn(), getStructure: vi.fn(), listStructures: vi.fn(), findToolBySlug: vi.fn(), resolveToolVersionId: vi.fn(), submitMdTask: vi.fn(), uploadFile: vi.fn(), getAllProjectArtifacts: vi.fn() }))
-const nav = vi.hoisted(() => ({ query: {} as Record<string, unknown>, push: vi.fn() }))
+const nav = vi.hoisted(() => ({ query: {} as Record<string, unknown>, push: vi.fn(), replace: vi.fn() }))
 const model = vi.hoisted(() => ({ schema: null as ToolSchema | null }))
 const feedback = vi.hoisted(() => ({ warning: vi.fn(), error: vi.fn(), success: vi.fn() }))
 vi.mock('@/api/projects', () => ({ listProjects: api.listProjects }))
@@ -15,12 +15,12 @@ vi.mock('@/api/files', () => ({ uploadFile: api.uploadFile }))
 vi.mock('@/api/artifacts', () => ({ getAllProjectArtifacts: api.getAllProjectArtifacts }))
 vi.mock('@/api/targets', () => ({ listTargets: api.listTargets, getTarget: api.getTarget, getProtein: api.getProtein, getStructure: api.getStructure, listStructures: api.listStructures }))
 vi.mock('@/api/md', () => ({ findToolBySlug: api.findToolBySlug, resolveToolVersionId: api.resolveToolVersionId, submitMdTask: api.submitMdTask, MD_TOOL_SLUG: 'gromacs-md' }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: nav.query }), useRouter: () => ({ push: nav.push }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: nav.query }), useRouter: () => ({ push: nav.push, replace: nav.replace }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => false }) }))
 vi.mock('ant-design-vue', () => ({ message: feedback }))
 vi.mock('@/composables/useModelOptions', () => ({ useModelOptions: () => ({ options: ref([{ slug: 'gromacs-md', parameterSchema: model.schema }]), selectedSlug: ref('gromacs-md'), selectedOption: ref({ slug: 'gromacs-md', parameterSchema: model.schema }), loading: ref(false), load: vi.fn() }) }))
 
-const projects = [{ id: 'p1', name: 'Project' }]
+const projects = [{ id: 'p1', name: 'Project', role: 'owner', status: 'active' }]
 const target = { id: 't1', name: 'Target', project_id: 'p1', proteins: [{ id: 'pr1', name: 'Protein', target_id: 't1' }] }
 const structure = { id: 's1', protein_id: 'pr1', structure_file_id: 'file1', prepared_file_id: 'prepared1' }
 function makeArtifact(overrides: Record<string, unknown>) {
@@ -787,5 +787,109 @@ describe('MdSubmit', () => {
     await flushPromises()
     expect(api.submitMdTask).not.toHaveBeenCalled()
     expect(vm.advancedParamsOpen).toEqual(['advanced'])
+  })
+
+  it('syncs the selected project to the URL and clears old project inputs on switch', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', role: 'owner', status: 'active' }, { id: 'p2', name: 'Project 2', role: 'editor', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; targetId?: string; proteinId?: string; structureId?: string }
+      structures: typeof structure[]
+      proteinSource: 'project' | 'upload'
+      handleProjectSelect: (value: unknown) => void
+      handleProteinSourceChange: (next: string, previous: string) => void
+    }
+    vm.form.targetId = 't1'
+    vm.form.proteinId = 'pr1'
+    vm.form.structureId = 's1'
+    vm.structures = [structure]
+
+    vm.handleProjectSelect('p2')
+    await flushPromises()
+
+    expect(vm.form.projectId).toBe('p2')
+    expect(vm.form.structureId).toBeUndefined()
+    expect(vm.structures).toEqual([])
+    expect(nav.replace).toHaveBeenCalledWith({ query: { project_id: 'p2' } })
+  })
+
+  it('does not submit with an old protein upload after switching the source', async () => {
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; structureId?: string }
+      proteinSource: 'project' | 'upload'
+      uploadedProteinFileId: string | null
+      handleProteinBeforeUpload: (file: File) => Promise<boolean>
+      handleProteinSourceChange: (next: string, previous: string) => void
+      canSubmitFlag?: unknown
+    }
+    vm.form.projectId = 'p1'
+    vm.proteinSource = 'upload'
+    await vm.handleProteinBeforeUpload(new File(['ATOM'], 'protein.pdb'))
+    await flushPromises()
+    expect(vm.uploadedProteinFileId).toBeTruthy()
+
+    vm.proteinSource = 'project'
+    vm.handleProteinSourceChange('project', 'upload')
+    await flushPromises()
+    expect(vm.uploadedProteinFileId).toBeNull()
+
+    vm.proteinSource = 'upload'
+    vm.handleProteinSourceChange('upload', 'project')
+    await flushPromises()
+    expect(vm.uploadedProteinFileId).toBeNull()
+  })
+
+  it('blocks submission when the project role is viewer or unknown and recovers on retry', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', role: 'viewer', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; targetId?: string; proteinId?: string; structureId?: string }
+      structures: typeof structure[]
+      handleSubmit: () => Promise<void>
+    }
+    vm.form.projectId = 'p1'
+    vm.form.targetId = 't1'
+    vm.form.proteinId = 'pr1'
+    vm.structures = [structure]
+    vm.form.structureId = 's1'
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="md-submit-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="md-access-notice"]').text()).toContain('tools.access.runForbidden')
+    await vm.handleSubmit()
+    expect(api.submitMdTask).not.toHaveBeenCalled()
+
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', role: 'runner', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="md-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="md-access-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="md-submit-btn"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows an accurate missing-input hint and blocks submit with an unknown role', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { form: { projectId?: string } }
+    vm.form.projectId = 'p1'
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="md-access-notice"]').text()).toContain('tools.access.projectUnknown')
+    expect(wrapper.find('[data-testid="md-submit-btn"]').attributes('disabled')).toBeDefined()
   })
 })
