@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   submit: vi.fn(),
   upload: vi.fn(),
   listArtifacts: vi.fn(),
-  getArtifact: vi.fn()
+  getArtifact: vi.fn(),
+  replace: vi.fn()
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -29,7 +30,7 @@ vi.mock('vue-i18n', () => ({
     te: () => false
   })
 }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.query }), useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.query }), useRouter: () => ({ push: vi.fn(), replace: mocks.replace }) }))
 vi.mock('ant-design-vue', () => ({ message: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { id: 'test-user' } }) }))
 vi.mock('@/api/tools', () => ({ getToolList: mocks.listTools }))
@@ -211,7 +212,7 @@ beforeEach(async () => {
       seed: { type: 'integer', default: 0 }
     })
   ] } })
-  mocks.listProjects.mockResolvedValue({ data: { items: [{ id: 'project', name: 'Demo Project' }] } })
+  mocks.listProjects.mockResolvedValue({ data: { items: [{ id: 'project', name: 'Demo Project', role: 'owner', status: 'active' }] } })
   mocks.resolve.mockImplementation(async slug => ({ tool: { id: slug }, version: { id: `${slug}-v1` } }))
   mocks.submit.mockResolvedValue({ data: { id: 'task' } })
   mocks.upload.mockResolvedValue({ data: { id: 'ligand' } })
@@ -259,6 +260,10 @@ describe('MoleculeGeneration', () => {
     await selectModel(LDDM)
     await get('molecule-mode-fragment').trigger('click')
     expect(get('molecule-fragment-coordinate-hint').text()).toBe('design.molecule.fragmentCoordinateHint')
+    // 片段来源：默认本地上传，不显示历史产物选择器；切到「历史结果」后才显示项目片段产物。
+    expect(wrapper.find('[data-testid="fragment-artifact-select"]').exists()).toBe(false)
+    await get('molecule-fragment-source').get('button[value="history"]').trigger('click')
+    await flushPromises()
     expect(wrapper.find('[data-testid="fragment-artifact-select"]').exists()).toBe(true)
   })
 
@@ -831,5 +836,121 @@ describe('MoleculeGeneration', () => {
     expect(picker.props('initialProteinId')).toBe('pr-1')
     expect(picker.props('initialStructureId')).toBe('s-1')
     expect(picker.props('initialPocketId')).toBe('pk-2')
+  })
+
+  it('switching project updates the URL and clears old project files, fragment and pocket inputs', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project', target_id: 't-old', pocket_id: 'pk-old' }
+    mocks.listProjects.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+          { id: 'project-b', name: 'Project B', role: 'editor', status: 'active' }
+        ]
+      }
+    })
+    wrapper = mountPage()
+    await flushPromises()
+    await get('pick-pocket').trigger('click')
+    await flushPromises()
+
+    await selectModel(LDDM)
+    await get('molecule-mode-fragment').trigger('click')
+    await chooseFragment(structureFile('ligand.sdf', `${molBlock}\r\n$$$$\r\n`))
+    expect(get('molecule-fragment-preview').text()).toBe('design.molecule.fragmentAtomCount:2:1')
+
+    await get('molecule-upload-project').setValue('project-b')
+    await flushPromises()
+
+    expect(mocks.replace).toHaveBeenCalledWith({ query: { project_id: 'project-b' } })
+    expect(wrapper.getComponent(PocketPicker).props('projectId')).toBe('project-b')
+    expect(wrapper.getComponent(PocketPicker).props('modelValue')).toBeNull()
+    expect(hidden('molecule-fragment-preview')).toBe(true)
+    expect(hidden('molecule-fragment-name')).toBe(true)
+    expect(blocked()).toBe(true)
+  })
+
+  it('ignores a late structure parse result from the previous project after switching', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+          { id: 'project-b', name: 'Project B', role: 'owner', status: 'active' }
+        ]
+      }
+    })
+    wrapper = mountPage()
+    await flushPromises()
+    await get('pick-pocket').trigger('click')
+    await flushPromises()
+    await get('molecule-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+
+    let resolveText: (text: string) => void = () => undefined
+    const pendingText = new Promise<string>(resolve => { resolveText = resolve })
+    const pendingFile = new File(['pending'], 'old-project.pdb')
+    Object.defineProperty(pendingFile, 'text', { value: vi.fn().mockReturnValue(pendingText) })
+    const upload = wrapper.findAllComponents(Upload).find(w => w.attributes('data-testid') === 'molecule-upload-structure')!
+    const parsePromise = upload.props('beforeUpload')(pendingFile)
+
+    await get('molecule-upload-project').setValue('project-b')
+    await flushPromises()
+    resolveText(
+      'ATOM      1  CA  ALA A   1      1.000  2.000  3.000  1.00  0.00           C\n' +
+      'HETATM    2  C1  LIG A 201      4.000  5.000  6.000  1.00  0.00           C\nEND\n'
+    )
+    await parsePromise
+    await flushPromises()
+
+    expect(hidden('molecule-hetatm-banner')).toBe(true)
+    expect(hidden('molecule-upload-structure-name')).toBe(true)
+  })
+
+  it('does not reuse an uploaded structure file after switching the source away and back', async () => {
+    await get('molecule-source-mode').get('button[value="upload"]').trigger('click')
+    await chooseUpload('molecule-upload-structure', structureFile('old.pdb', 'ATOM      1  CA  ALA A   1 1.0 2.0 3.0\nEND\n'))
+    expect(get('molecule-upload-structure-name').text()).toBe('old.pdb')
+    await get('molecule-source-mode').get('button[value="project"]').trigger('click')
+    await flushPromises()
+    await get('molecule-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    expect(hidden('molecule-upload-structure-name')).toBe(true)
+  })
+
+  it('blocks submit when the project role is insufficient or unknown and recovers on retry', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'project', name: 'Demo Project', role: 'viewer', status: 'active' }] }
+    })
+    wrapper = mountPage()
+    await flushPromises()
+    await get('pick-pocket').trigger('click')
+    await flushPromises()
+
+    expect(blocked()).toBe(true)
+    expect(get('molecule-project-access').text()).toContain('tools.access.runForbidden')
+
+    mocks.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'project', name: 'Demo Project', role: 'owner', status: 'active' }] }
+    })
+    await get('molecule-project-access-retry').trigger('click')
+    await flushPromises()
+    expect(hidden('molecule-project-access')).toBe(true)
+    expect(blocked()).toBe(false)
+  })
+
+  it('blocks submit when the selected project cannot be confirmed', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'ghost' }
+    wrapper = mountPage()
+    await flushPromises()
+    await get('pick-pocket').trigger('click')
+    await flushPromises()
+
+    expect(blocked()).toBe(true)
+    expect(get('molecule-project-access').text()).toContain('tools.access.projectUnknown')
   })
 })

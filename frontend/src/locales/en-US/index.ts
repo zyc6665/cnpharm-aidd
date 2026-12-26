@@ -1331,7 +1331,8 @@ export default {
       upload: 'Local upload',
       project: 'Project data',
       history: 'History results',
-      manual: 'Manual input'
+      manual: 'Manual input',
+      emptyHistory: 'No history results available — upload a file or enter input directly'
     },
     access: {
       checking: 'Checking project access…',

@@ -1327,7 +1327,8 @@ export default {
       upload: '本地上传',
       project: '项目数据',
       history: '历史结果',
-      manual: '手动输入'
+      manual: '手动输入',
+      emptyHistory: '暂无可用的历史结果，可直接上传文件或手动输入'
     },
     access: {
       checking: '正在确认项目权限…',

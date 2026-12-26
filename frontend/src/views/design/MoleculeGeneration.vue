@@ -36,78 +36,90 @@
               <div class="source-field">
                 <span class="source-label">{{ t('design.molecule.project') }}</span>
                 <a-select
-                  v-model:value="uploadProjectId"
+                  :value="uploadProjectId || undefined"
                   class="source-control"
                   show-search
                   option-filter-prop="label"
                   :options="projectOptions"
+                  :loading="projectAccessLoading"
                   :placeholder="t('design.molecule.projectPlaceholder')"
+                  :disabled="submitting"
                   data-testid="molecule-upload-project"
+                  @update:value="handleProjectSelect"
+                  @change="handleProjectSelect"
+                />
+                <ToolAccessNotice
+                  v-if="projectBlockedReasonKey && activeProjectId"
+                  :reason-key="projectBlockedReasonKey"
+                  :retryable="projectAccessRetryable"
+                  :retrying="projectAccessLoading"
+                  test-id="molecule-project-access"
+                  retry-test-id="molecule-project-access-retry"
+                  @retry="retryProjectAccess"
                 />
               </div>
 
-              <!-- 2. 蛋白结构来源（从项目结构选 / 本地上传） -->
+              <!-- 2. 蛋白结构来源（按工具能力只展示项目数据 / 本地上传） -->
               <div class="input-block">
-                <div class="input-block__header">
-                  <span class="source-label">{{ t('design.molecule.receptorSource') }}</span>
-                  <a-radio-group
-                    v-model:value="sourceMode"
-                    size="small"
-                    button-style="solid"
-                    :disabled="submitting"
-                    data-testid="molecule-source-mode"
-                  >
-                    <a-radio-button value="project">{{ t('design.molecule.sourceProject') }}</a-radio-button>
-                    <a-radio-button value="upload">{{ t('design.molecule.sourceUpload') }}</a-radio-button>
-                  </a-radio-group>
-                </div>
-
-                <div v-if="sourceMode === 'project'" class="source-body">
-                  <PocketPicker
-                    v-model="pocketSelection"
-                    :default-project-id="defaultProjectId"
-                    :project-id="uploadProjectId"
-                    :initial-target-id="initialTargetId"
-                    :initial-protein-id="initialProteinId"
-                    :initial-structure-id="initialStructureId"
-                    :initial-pocket-id="initialPocketId"
-                    hide-project-select
-                    :hide-pocket-select="activePocketMode !== 'project'"
-                    @structure-change="handleProjectStructureChange"
-                  />
-                </div>
-
-                <div v-else class="source-body" data-testid="molecule-upload-source">
-                  <div class="source-field">
-                    <div class="source-upload">
-                      <a-upload
-                        :show-upload-list="false"
-                        :before-upload="handleStructureFile"
-                        accept=".pdb,.cif,.ent"
-                        data-testid="molecule-upload-structure"
-                      >
-                        <a-button size="small">{{ t('design.molecule.chooseFile') }}</a-button>
-                      </a-upload>
-                      <span v-if="structureFile" class="source-file" data-testid="molecule-upload-structure-name">
-                        {{ structureFile.name }}
-                      </span>
-                      <span v-else class="source-hint">{{ t('design.molecule.structureFileHint') }}</span>
+                <ToolInputSourceSelector
+                  v-model="sourceMode"
+                  :options="proteinSourceOptions"
+                  :label="t('design.molecule.receptorSource')"
+                  test-id="molecule-source-mode"
+                  root-test-id="molecule-protein-source"
+                  :disabled="submitting"
+                  @change="handleProteinSourceChange"
+                >
+                  <template #project>
+                    <div class="source-body">
+                      <PocketPicker
+                        v-model="pocketSelection"
+                        :default-project-id="defaultProjectId"
+                        :project-id="uploadProjectId"
+                        :initial-target-id="initialTargetId"
+                        :initial-protein-id="initialProteinId"
+                        :initial-structure-id="initialStructureId"
+                        :initial-pocket-id="initialPocketId"
+                        hide-project-select
+                        :hide-pocket-select="activePocketMode !== 'project'"
+                        @structure-change="handleProjectStructureChange"
+                      />
                     </div>
-                    <div v-if="detectedHetatm" class="hetatm-banner" data-testid="molecule-hetatm-banner">
-                      <span class="hetatm-banner__text">
-                        {{ t('design.molecule.hetatmDetected', { count: detectedHetatm.pointCount }) }}
-                      </span>
-                      <a-button
-                        type="link"
-                        size="small"
-                        data-testid="molecule-use-hetatm-center"
-                        @click="applyDetectedHetatmCenter"
-                      >
-                        {{ t('design.molecule.useHetatmCenter') }}
-                      </a-button>
+                  </template>
+                  <template #upload>
+                    <div class="source-body" data-testid="molecule-upload-source">
+                      <div class="source-field">
+                        <div class="source-upload">
+                          <a-upload
+                            :show-upload-list="false"
+                            :before-upload="handleStructureFile"
+                            accept=".pdb,.cif,.ent"
+                            data-testid="molecule-upload-structure"
+                          >
+                            <a-button size="small">{{ t('design.molecule.chooseFile') }}</a-button>
+                          </a-upload>
+                          <span v-if="structureFile" class="source-file" data-testid="molecule-upload-structure-name">
+                            {{ structureFile.name }}
+                          </span>
+                          <span v-else class="source-hint">{{ t('design.molecule.structureFileHint') }}</span>
+                        </div>
+                        <div v-if="detectedHetatm" class="hetatm-banner" data-testid="molecule-hetatm-banner">
+                          <span class="hetatm-banner__text">
+                            {{ t('design.molecule.hetatmDetected', { count: detectedHetatm.pointCount }) }}
+                          </span>
+                          <a-button
+                            type="link"
+                            size="small"
+                            data-testid="molecule-use-hetatm-center"
+                            @click="applyDetectedHetatmCenter"
+                          >
+                            {{ t('design.molecule.useHetatmCenter') }}
+                          </a-button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  </template>
+                </ToolInputSourceSelector>
               </div>
 
               <!-- 3. 口袋定位方式（与蛋白来源完全解耦，可任意组合） -->
@@ -153,23 +165,43 @@
           {{ t('design.molecule.fragmentCoordinateHint') }}
         </p>
         <div class="source-upload">
-          <a-upload
-            :show-upload-list="false"
-            :before-upload="handleFragmentFile"
+          <ToolInputSourceSelector
+            v-model="fragmentSource"
+            :options="fragmentSourceOptions"
+            test-id="molecule-fragment-source"
+            root-test-id="molecule-fragment-input-source"
             :disabled="submitting"
-            accept=".sdf,.mol,.mol2,.pdb"
-            data-testid="molecule-upload-fragment"
+            :source-empty="fragmentSource === 'history'"
+            :empty-hint="fragmentSource === 'history' && !activeProjectId ? t('tools.inputSource.emptyHistory') : ''"
+            @change="handleFragmentSourceChange"
           >
-            <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
-          </a-upload>
-          <FragmentArtifactPicker
-            v-if="activeProjectId"
-            :project-id="activeProjectId"
-            :disabled="submitting"
-            @select="handleFragmentFile"
-            @clear="clearFragment"
-          />
-          <span v-if="fragmentFile" class="source-file" data-testid="molecule-fragment-name">{{ fragmentFile.name }}</span>
+            <template #upload>
+              <div class="source-upload" data-testid="molecule-fragment-upload-source">
+                <a-upload
+                  :show-upload-list="false"
+                  :before-upload="handleFragmentFile"
+                  :disabled="submitting"
+                  accept=".sdf,.mol,.mol2,.pdb"
+                  data-testid="molecule-upload-fragment"
+                >
+                  <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
+                </a-upload>
+                <span v-if="fragmentFile" class="source-file" data-testid="molecule-fragment-name">{{ fragmentFile.name }}</span>
+              </div>
+            </template>
+            <template #history>
+              <div class="source-upload" data-testid="molecule-fragment-history-source">
+                <FragmentArtifactPicker
+                  v-if="activeProjectId"
+                  :project-id="activeProjectId"
+                  :disabled="submitting"
+                  @select="handleFragmentFile"
+                  @clear="clearFragment"
+                />
+                <span v-else class="source-hint">{{ t('tools.inputSource.emptyHistory') }}</span>
+              </div>
+            </template>
+          </ToolInputSourceSelector>
         </div>
         <a-alert
           v-if="fragmentFarFromPocket"
@@ -309,6 +341,16 @@
         <p class="param-hint">{{ t('design.molecule.paramHint', { model: selectedOption?.name || selectedSlug || 'Pocket2Mol' }) }}</p>
       </section>
 
+      <ToolAccessNotice
+        v-if="toolBlockedReasonKey"
+        :reason-key="toolBlockedReasonKey"
+        retryable
+        :retrying="resolving"
+        test-id="molecule-tool-access"
+        retry-test-id="molecule-tool-access-retry"
+        @retry="retrySubmitAccess"
+      />
+
       <div class="design-actions">
         <a-button
           v-if="submittedTaskId"
@@ -383,9 +425,13 @@
   import FragmentArtifactPicker from '@/components/design/FragmentArtifactPicker.vue'
   import MoleculeInlineFragmentCard from '@/components/design/MoleculeInlineFragmentCard.vue'
   import MoleculeDesignContextPanel from '@/components/design/MoleculeDesignContextPanel.vue'
+  import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
+  import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import TaskProgressCard from '@/components/tasks/TaskProgressCard.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
+  import { useProjectAccess } from '@/composables/useProjectAccess'
   import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { buildToolInputSourceOptions } from '@/domain/tools/input-sources'
   import { resolveToolBySlug, submitDesignTask } from '@/api/design'
   import { uploadProjectArtifact } from '@/api/artifacts'
   import { uploadFile } from '@/api/files'
@@ -412,7 +458,6 @@
     DesignStructureSelection,
     ResolvedDesignTool
   } from '@/types/design'
-  import type { ResearchProject } from '@/types/projects'
   import type { ToolSchema } from '@/types/models'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import { MOLECULE_GENERATION_TOOL_SLUG } from '@/types/design'
@@ -432,6 +477,7 @@
     if (props.initialProjectId) return props.initialProjectId
     return queryString(route.query.project_id)
   })
+  const initialQueryProjectId = queryString(route.query.project_id)
   const initialTargetId = computed(() => queryString(route.query.target_id))
   const initialProteinId = computed(() => queryString(route.query.protein_id))
   const initialStructureId = computed(() => queryString(route.query.structure_id))
@@ -491,11 +537,36 @@
     }
   })
 
-  const projects = ref<ResearchProject[]>([])
-  const uploadProjectId = ref<string>('')
+  const uploadProjectId = ref<string>(props.initialProjectId || initialQueryProjectId || '')
   const activeProjectId = computed(() =>
     uploadProjectId.value || activeProjectStructure.value?.projectId || ''
   )
+
+  /** 项目角色/状态以 `GET /projects` 返回的真实项目列表为准，与阶段摘要完全无关。 */
+  const projectAccess = useProjectAccess({
+    projectId: activeProjectId,
+    action: 'run',
+    loader: async () => (await listProjects()).data.items ?? []
+  })
+  const projectAccessLoading = projectAccess.loading
+  const projectBlockedReasonKey = computed(() => {
+    const status = projectAccess.status.value
+    if (status === 'forbidden' || status === 'unknown' || status === 'pending') {
+      return projectAccess.blockedReasonKey.value
+    }
+    return ''
+  })
+  const projectAccessRetryable = computed(() => projectAccess.retryable.value)
+
+  /** 片段/配体来源：本地上传或项目历史产物（无项目时只有本地上传）。 */
+  const fragmentSource = ref<'upload' | 'history'>('upload')
+  const fragmentSourceOptions = computed(() =>
+    buildToolInputSourceOptions([
+      'upload',
+      ...(activeProjectId.value ? (['history'] as const) : [])
+    ])
+  )
+  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
   const structureFile = ref<File | null>(null)
   const detectedHetatm = ref<PocketGeometry | null>(null)
   const hetatmCoordsApplied = ref(false)
@@ -566,8 +637,100 @@
   }
 
   const projectOptions = computed(() =>
-    projects.value.map((project) => ({ label: project.name, value: project.id }))
+    projectAccess.projects.value.map((project) => ({ label: project.name, value: project.id }))
   )
+
+  /** 清除旧项目作用域的文件与异步回填，避免甲项目的文件/产物被带入乙项目。 */
+  function resetProjectScopedInputs(): void {
+    structureSequence.invalidate()
+    parsedStructureFile = null
+    structureFile.value = null
+    detectedHetatm.value = null
+    hetatmCoordsApplied.value = false
+    revokeUploadUrl()
+    projectStructure.value = null
+    pocketSelection.value = null
+    pocketPanelRef.value?.reset()
+    pocketDefineMode.value = sourceMode.value === 'upload' ? 'ref_ligand' : 'project'
+    fragmentSource.value = 'upload'
+    clearFragment()
+  }
+
+  /** 用户/网址切换项目后同时更新网址中的 project_id；旧项目的交接参数一并清除。 */
+  function syncProjectQuery(id: string): void {
+    const query: Record<string, unknown> = { ...route.query, project_id: id }
+    for (const key of [
+      'target_id',
+      'protein_id',
+      'structure_id',
+      'pocket_id',
+      'center_x',
+      'center_y',
+      'center_z'
+    ]) {
+      delete query[key]
+    }
+    const replace = router.replace
+    if (typeof replace !== 'function') return
+    try {
+      void Promise.resolve(replace.call(router, { query } as never)).catch(() => undefined)
+    } catch {
+      // 网址同步失败时保持页内选择，仍可继续操作。
+    }
+  }
+
+  function applyProjectSelection(nextId: string, options: { updateRoute: boolean }): void {
+    const id = nextId.trim()
+    if (!id) return
+    const currentId = uploadProjectId.value || activeProjectStructure.value?.projectId || ''
+    if (id === currentId && id === uploadProjectId.value) return
+    resetProjectScopedInputs()
+    uploadProjectId.value = id
+    if (options.updateRoute) syncProjectQuery(id)
+  }
+
+  function handleProjectSelect(value: unknown): void {
+    const id = typeof value === 'string' ? value.trim() : ''
+    if (!id) return
+    applyProjectSelection(id, { updateRoute: true })
+  }
+
+  /** 侧栏切换 / 浏览器后退等改了网址：以网址为准同步页内项目，并清掉旧项目输入。 */
+  watch(
+    () => route.query.project_id,
+    raw => {
+      if (props.initialProjectId) return
+      const nextId = queryString(raw)
+      const currentId = uploadProjectId.value || activeProjectStructure.value?.projectId || ''
+      if (nextId === currentId) return
+      if (!nextId) {
+        resetProjectScopedInputs()
+        uploadProjectId.value = ''
+        return
+      }
+      resetProjectScopedInputs()
+      uploadProjectId.value = nextId
+    }
+  )
+
+  /** 蛋白来源切换：离开本地上传时清掉旧上传文件，确保后续提交不会复用旧来源文件。 */
+  function handleProteinSourceChange(next: string, previous: string): void {
+    if (next === previous) return
+    if (next === 'project') {
+      structureSequence.invalidate()
+      parsedStructureFile = null
+      structureFile.value = null
+      detectedHetatm.value = null
+      hetatmCoordsApplied.value = false
+      revokeUploadUrl()
+    }
+  }
+
+  /** 片段来源切换：清空旧来源片段（文件、解析结果、画板选区）。 */
+  function handleFragmentSourceChange(next: string, previous: string): void {
+    if (next === previous) return
+    clearFragment()
+  }
 
   /** 用户已选择了部分输入时显示摘要与针对性提示。 */
   const hasSelection = computed(() =>
@@ -957,10 +1120,15 @@
     restoredFromMemory.value = diffKeys.length > 0
     const explicit = defaultProjectId.value
     if (stored) {
-      if (!explicit && stored.uploadProjectId) uploadProjectId.value = stored.uploadProjectId
-      if (!explicit && !hasPocketHandoffQuery.value) sourceMode.value = stored.sourceMode
+      // 当前已有有效项目（例如用户刚切过项目）时，不被上次提交记忆里的旧项目覆盖回来。
+      if (!explicit && !uploadProjectId.value && stored.uploadProjectId) {
+        uploadProjectId.value = stored.uploadProjectId
+      }
+      if (!explicit && !uploadProjectId.value && !hasPocketHandoffQuery.value) {
+        sourceMode.value = stored.sourceMode
+      }
     }
-    if (explicit) uploadProjectId.value = explicit
+    if (explicit && !uploadProjectId.value) uploadProjectId.value = explicit
     if (hasPocketHandoffQuery.value) sourceMode.value = 'project'
     form.params = { ...defaults, ...restored, ...queryParamHints() }
     resetGeneration()
@@ -1076,11 +1244,45 @@
     )
   })
 
+  /** 工具可用性（权限）：只有解析到可访问的发布工具才算确认，加载中/失败均不允许提交。 */
+  const toolStatus = computed<'ready' | 'pending' | 'unavailable'>(() => {
+    if (resolvedTool.value) return 'ready'
+    if (resolving.value) return 'pending'
+    if (toolError.value) return 'unavailable'
+    return 'pending'
+  })
+
+  const toolBlockedReasonKey = computed(() => {
+    if (toolStatus.value === 'unavailable') return 'tools.access.toolUnavailable'
+    if (toolStatus.value === 'pending' && !resolvedTool.value) return 'tools.access.toolUnknown'
+    return ''
+  })
+  const submitBlockedReasonKey = computed(
+    () => projectBlockedReasonKey.value || toolBlockedReasonKey.value
+  )
+  const submitBlockedRetryable = computed(
+    () =>
+      projectAccessRetryable.value ||
+      toolStatus.value !== 'ready' ||
+      projectAccess.status.value === 'forbidden'
+  )
+
+  function retryProjectAccess(): void {
+    void projectAccess.retry()
+  }
+
+  async function retrySubmitAccess(): Promise<void> {
+    if (!projectAccess.allowed.value) await projectAccess.retry()
+    if (toolStatus.value !== 'ready') await loadTool()
+  }
+
   const canSubmit = computed(
     () =>
       Boolean(
         resolvedTool.value &&
+          toolStatus.value === 'ready' &&
           activeProjectId.value &&
+          projectAccess.allowed.value &&
           !resolving.value &&
           !pocketParsing.value &&
           !fragmentParsing.value &&
@@ -1106,15 +1308,6 @@
   function toNumber(value: unknown, fallback: number): number {
     const parsed = typeof value === 'number' ? value : Number(value)
     return Number.isFinite(parsed) ? parsed : fallback
-  }
-
-  async function loadProjects(): Promise<void> {
-    try {
-      const response = await listProjects()
-      projects.value = response.data.items ?? []
-    } catch {
-      projects.value = []
-    }
   }
 
   /** a-upload 的 before-upload 返回 false 就只拿文件、不发请求。 */
@@ -1192,7 +1385,13 @@
       return
     }
     if (!resolvedTool.value) {
-      message.warning(t('design.molecule.selectPocketFirst'))
+      message.warning(
+        t(toolStatus.value === 'unavailable' ? 'tools.access.toolUnavailable' : 'tools.access.toolUnknown')
+      )
+      return
+    }
+    if (!projectAccess.allowed.value) {
+      message.warning(t(projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'))
       return
     }
     const invalid = validate()
@@ -1554,7 +1753,6 @@
   onMounted(() => {
     void applyPocketQueryHandoff()
     void loadModels().then(() => loadTool())
-    void loadProjects()
   })
 
   watch([selectedSlug, userId], () => {
