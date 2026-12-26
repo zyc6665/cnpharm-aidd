@@ -30,7 +30,7 @@
         </router-link>
       </div>
       <p v-if="loadFailed && !loading" class="project-context__error">
-        {{ t('projectNav.loadFailed') }}
+        {{ loadErrorMessage }}
         <a-button type="link" size="small" @click="refreshProjects">
           {{ t('common.retry') }}
         </a-button>
@@ -56,6 +56,7 @@
   import { useI18n } from 'vue-i18n'
   import { ArrowRightOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
   import { useActiveProject } from '@/composables/useActiveProject'
+  import { resolveProjectErrorMessage } from '@/domain/projects/error-message'
   import { useUserStore } from '@/stores/user'
 
   const props = withDefaults(defineProps<{ collapsed?: boolean }>(), { collapsed: false })
@@ -66,12 +67,17 @@
   const {
     loading,
     loadFailed,
+    loadError: loadErrorCause,
     activeProjectId,
     projectOptions,
     ensureProjects,
     refresh: refreshProjects,
     switchProject,
   } = useActiveProject()
+
+  const loadErrorMessage = computed(() =>
+    resolveProjectErrorMessage(loadErrorCause.value, t('projectNav.loadFailed'))
+  )
 
   const selectedId = ref<string>(activeProjectId.value)
 

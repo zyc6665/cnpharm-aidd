@@ -161,6 +161,18 @@ describe('SidebarProjectContext', () => {
     expect(w.find('select').attributes('data-value')).toBe('p1')
   })
 
+  it('standards#6 项目列表加载失败时显示后端业务原因，不透出网络库技术文案', async () => {
+    vi.mocked(listProjects).mockRejectedValueOnce({
+      message: 'Request failed with status code 503',
+      response: { data: { message: '项目服务暂时不可用，请稍后重试' } }
+    })
+    const w = renderSidebar()
+    await flushPromises()
+
+    expect(w.text()).toContain('项目服务暂时不可用，请稍后重试')
+    expect(w.text()).not.toContain('Request failed with status code')
+  })
+
   it('U09 新建项目写回共享列表后，侧栏立刻显示项目名而不是项目编号', async () => {
     const created = { ...baseProject, id: 'project-new', name: '新建抗肿瘤项目' }
     rememberActiveProject(created)

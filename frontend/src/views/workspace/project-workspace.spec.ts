@@ -4,7 +4,12 @@ import i18n from '@/locales'
 import WorkspaceView from './index.vue'
 import { archiveProject, deleteProject, listProjects, unarchiveProject } from '@/api/projects'
 import { getWorkspaceOverview } from '@/api/workspace'
-import { getActiveProjectList, resetActiveProjectState } from '@/composables/useActiveProject'
+import type { ResearchProject } from '@/types/projects'
+import {
+  getActiveProjectList,
+  rememberActiveProject,
+  resetActiveProjectState
+} from '@/composables/useActiveProject'
 
 const routerPush = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
@@ -19,7 +24,7 @@ vi.mock('@/api/projects', () => ({
 vi.mock('@/api/tasks', () => ({ getTaskCounts: vi.fn() }))
 vi.mock('@/api/workspace', () => ({ getWorkspaceOverview: vi.fn() }))
 
-const projects = [
+const projects: ResearchProject[] = [
   {
     id: 'project-1',
     organization_id: 'organization-1',
@@ -288,5 +293,21 @@ describe('Project workspace', () => {
 
     expect(routerPush).toHaveBeenCalledTimes(1)
     expect(routerPush).toHaveBeenCalledWith('/projects/project-new/targets?create=with-protein')
+  })
+
+  it('standards#7 归档后从共享选择列表移除，撤销归档后重新写回 active', async () => {
+    rememberActiveProject(projects[0]!)
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    const archive = wrapper.findAll('button').find(button => button.text() === '归档')
+    await archive!.trigger('click')
+    await flushPromises()
+    expect(getActiveProjectList().some(project => project.id === 'project-1')).toBe(false)
+
+    const unarchive = wrapper.findAll('button').find(button => button.text() === '撤销归档')
+    await unarchive!.trigger('click')
+    await flushPromises()
+    expect(getActiveProjectList().find(project => project.id === 'project-1')?.status).toBe('active')
   })
 })

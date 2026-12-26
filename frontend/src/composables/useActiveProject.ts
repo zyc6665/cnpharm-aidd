@@ -18,11 +18,16 @@ import type { ResearchProject } from '@/types/projects'
  * 避免换用户后看到旧用户的项目或被旧请求回填。
  */
 export const LAST_PROJECT_STORAGE_KEY = 'design:lastProjectId'
+/** 服务端项目列表缓存有效期：过期后后台重新拉取，避免会话内长期吃旧列表。 */
+export const PROJECT_LIST_CACHE_TTL_MS = 30_000
 
 const projects = ref<ResearchProject[]>([])
 const loading = ref(false)
 const loadFailed = ref(false)
+/** 最近一次列表加载失败的原因，供页面用安全提取器展示业务提示。 */
+const loadError = ref<unknown>(null)
 let loadedOnce = false
+let loadedAt = 0
 let loadPromise: Promise<void> | null = null
 /** 会话代数：每次退出/重置递增，旧代数的在途列表响应直接丢弃。 */
 let sessionEpoch = 0
@@ -39,18 +44,28 @@ function clearStoredProjectSelection(): void {
   }
 }
 
+function isProjectListFresh(): boolean {
+  return loadedOnce && Date.now() - loadedAt < PROJECT_LIST_CACHE_TTL_MS
+}
+
+/** 显式失效项目列表缓存，下一次 ensureProjects 会重新请求（保留旧列表用于刷新失败时降级）。 */
+export function invalidateProjectList(): void {
+  loadedOnce = false
+  loadedAt = 0
+}
+
 export async function ensureProjects(): Promise<void> {
-  if (loadedOnce) return
+  if (isProjectListFresh()) return
   if (loadPromise) return loadPromise
   const epoch = sessionEpoch
   loading.value = true
   loadFailed.value = false
-  // 同步发起请求并把同步抛错转成 rejected promise，避免 loadPromise 被已结算的旧请求卡住。
-  let request: Promise<{ data: { items?: ResearchProject[] } }>
+  // 直接复用接口返回类型，避免手写服务端响应镜像；同步抛错转成 rejected promise，避免卡住重试。
+  let request: ReturnType<typeof listProjects>
   try {
-    request = Promise.resolve(listProjects())
+    request = listProjects()
   } catch (error) {
-    request = Promise.reject(error)
+    request = Promise.reject(error) as ReturnType<typeof listProjects>
   }
   const promise = (async () => {
     try {
@@ -66,10 +81,13 @@ export async function ensureProjects(): Promise<void> {
       }
       projects.value = [...pendingCreated, ...fetched]
       loadedOnce = true
-    } catch {
+      loadedAt = Date.now()
+      loadError.value = null
+    } catch (error) {
       if (epoch !== sessionEpoch) return
-      projects.value = projects.value.filter(item => locallyCreatedIds.has(item.id))
+      // 刷新失败保留上一次可用快照（不影响七入口/侧栏选择），只标记失败并保留业务原因。
       loadFailed.value = true
+      loadError.value = error
     } finally {
       if (epoch === sessionEpoch) {
         loading.value = false
@@ -82,14 +100,18 @@ export async function ensureProjects(): Promise<void> {
 }
 
 export async function refresh(): Promise<void> {
-  loadedOnce = false
+  invalidateProjectList()
   loadFailed.value = false
+  loadError.value = null
   await ensureProjects()
 }
 
-/** 新建项目成功后立刻写回共享列表：侧栏与页内选择器都能马上显示项目名。 */
-export function rememberActiveProject(project: ResearchProject): void {
-  locallyCreatedIds.add(project.id)
+/** 新建项目/恢复归档后写回共享列表：侧栏与页内选择器都能马上显示项目名。 */
+export function rememberActiveProject(
+  project: ResearchProject,
+  options: { markCreated?: boolean } = {}
+): void {
+  if (options.markCreated !== false) locallyCreatedIds.add(project.id)
   const exists = projects.value.some(item => item.id === project.id)
   projects.value = exists
     ? projects.value.map(item => (item.id === project.id ? { ...item, ...project } : item))
@@ -102,6 +124,13 @@ export function patchActiveProject(
   patch: Partial<ResearchProject>
 ): void {
   if (!projectId) return
+  if (patch.status === 'archived') {
+    // 默认项目列表不含归档项：归档后从共享选择列表移除，与刷新后的服务端口径一致；
+    // 同时清掉本地新建兜底，避免刚创建未确认的项目归档后仍被 pendingCreated 保留。
+    locallyCreatedIds.delete(projectId)
+    projects.value = projects.value.filter(item => item.id !== projectId)
+    return
+  }
   projects.value = projects.value.map(item =>
     item.id === projectId ? { ...item, ...patch } : item
   )
@@ -122,7 +151,9 @@ export function resetActiveProjectState(): void {
   projects.value = []
   loading.value = false
   loadFailed.value = false
+  loadError.value = null
   loadedOnce = false
+  loadedAt = 0
   loadPromise = null
   locallyCreatedIds.clear()
   clearStoredProjectSelection()
@@ -153,7 +184,9 @@ export function useActiveProject() {
   const activeProjectName = computed(() => activeProject.value?.name ?? '')
 
   const projectOptions = computed(() =>
-    projects.value.map(project => ({ value: project.id, label: project.name }))
+    projects.value
+      .filter(project => project.status !== 'archived')
+      .map(project => ({ value: project.id, label: project.name }))
   )
 
   /**
@@ -184,6 +217,7 @@ export function useActiveProject() {
     projects,
     loading,
     loadFailed,
+    loadError,
     activeProjectId,
     activeProject,
     activeProjectName,

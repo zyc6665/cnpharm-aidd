@@ -432,9 +432,13 @@ async function handleProjectUnarchive(projectId: string) {
   projects.value = projects.value.map(project =>
     project.id === projectId ? { ...project, status: 'active' } : project
   )
+  const restoredProject = projects.value.find(project => project.id === projectId)
   try {
     await unarchiveProjectApi(projectId)
-    patchActiveProject(projectId, { status: 'active' })
+    // 归档时共享选择列表已收紧移除该项，恢复后重新写回并保持项目归属。
+    if (restoredProject) {
+      rememberActiveProject({ ...restoredProject, status: 'active' }, { markCreated: false })
+    }
     message.success(t('workspace.project.unarchiveSuccess'))
   } catch {
     projects.value = previousProjects

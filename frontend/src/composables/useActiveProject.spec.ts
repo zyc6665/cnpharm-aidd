@@ -25,6 +25,7 @@ import { listProjects } from '@/api/projects'
 import { clearAuthStorage } from '@/utils/auth-storage'
 import {
   LAST_PROJECT_STORAGE_KEY,
+  PROJECT_LIST_CACHE_TTL_MS,
   ensureProjects,
   forgetActiveProject,
   getActiveProjectList,
@@ -69,11 +70,75 @@ describe('useActiveProject 共享项目状态', () => {
     rememberActiveProject(project('p2', '乙项目（改名）'))
     expect(getActiveProjectList().find(item => item.id === 'p2')?.name).toBe('乙项目（改名）')
 
+    // 归档项目不再出现在共享选择列表（与默认 listProjects 口径一致）。
     patchActiveProject('p1', { status: 'archived' })
-    expect(getActiveProjectList().find(item => item.id === 'p1')?.status).toBe('archived')
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p2'])
 
     forgetActiveProject('p2')
+    expect(getActiveProjectList()).toEqual([])
+  })
+
+  it('standards#7 创建后立即归档不会被 pendingCreated 保留，恢复后可重新写回', async () => {
+    rememberActiveProject(project('temp', '临时项目'))
+    rememberActiveProject(project('p1', '甲项目'))
+    patchActiveProject('temp', { status: 'archived' })
     expect(getActiveProjectList().map(item => item.id)).toEqual(['p1'])
+
+    vi.mocked(listProjects).mockResolvedValue({ data: { items: [project('p1', '甲项目')] } } as never)
+    await refresh()
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p1'])
+
+    rememberActiveProject(project('temp', '临时项目'), { markCreated: false })
+    rememberActiveProject({ ...project('temp', '临时项目'), status: 'active' }, { markCreated: false })
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['temp', 'p1'])
+  })
+
+  it('standards#6/#7 刷新失败保留已有列表与安全错误原因，不影响项目选项', async () => {
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [project('p2', '乙项目')] }
+    } as never)
+    await ensureProjects()
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p2'])
+
+    const businessError = {
+      message: 'Request failed with status code 503',
+      response: { data: { message: '项目服务暂时不可用，请稍后重试' } }
+    }
+    vi.mocked(listProjects).mockRejectedValueOnce(businessError)
+    await refresh()
+
+    const { loading, loadFailed, loadError, projectOptions } = useActiveProject()
+    expect(loading.value).toBe(false)
+    expect(loadFailed.value).toBe(true)
+    expect(loadError.value).toEqual(businessError)
+    // 旧快照保留：侧栏/页内选择器与七入口不因一次刷新失败消失。
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p2'])
+    expect(projectOptions.value).toEqual([{ value: 'p2', label: '乙项目' }])
+  })
+
+  it('standards#7 服务端项目列表缓存有有效期并在过期后重新拉取，选项排除归档项', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    vi.mocked(listProjects).mockResolvedValue({
+      data: {
+        items: [project('p1', '甲项目'), { ...project('p2', '乙项目'), status: 'archived' }]
+      }
+    } as never)
+
+    await ensureProjects()
+    expect(listProjects).toHaveBeenCalledTimes(1)
+    expect(useActiveProject().projectOptions.value).toEqual([{ value: 'p1', label: '甲项目' }])
+
+    await ensureProjects()
+    expect(listProjects).toHaveBeenCalledTimes(1)
+
+    nowSpy.mockReturnValue(1_000_000 + PROJECT_LIST_CACHE_TTL_MS + 1)
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [project('p3', '丙项目')] }
+    } as never)
+    await ensureProjects()
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p3'])
+    nowSpy.mockRestore()
   })
 
   it('创建项目后列表请求才返回，新项目不会被在途响应冲掉', async () => {
