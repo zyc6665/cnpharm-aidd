@@ -1057,7 +1057,7 @@ export default {
     createProject: {
       createOnly: '仅创建项目',
       createAndAddTarget: '创建并添加靶点',
-      createAndAddHint: '创建后直接进入靶点页，并展开首条蛋白录入表单。',
+      createAndAddHint: '创建后直接进入靶点页，并展开含首条蛋白的新建靶点表单。',
     },
     prepare: {
       toolEntry: '结构准备',

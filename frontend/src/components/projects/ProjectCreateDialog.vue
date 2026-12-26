@@ -77,9 +77,10 @@ type CreateProjectMode = 'only' | 'targets'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  // 兼容既有调用方：仅创建与「创建并添加靶点」都会先发出 created(project)。
+  // 仅创建项目路径：只发 created(project)，与连续录入事件互斥。
   created: [project: ResearchProject]
-  // 连续录入入口：项目已创建，调用方可跳转 `/projects/:projectId/targets?prepare=1`。
+  // 连续录入快捷路径：只发 create-and-add-target(project)，由调用方导航到
+  // `/projects/:projectId/targets?create=with-protein`。
   'create-and-add-target': [project: ResearchProject]
 }>()
 
@@ -129,9 +130,10 @@ async function submit(mode: CreateProjectMode = 'only') {
       name: normalizedName,
       ...(goal.value.trim() ? { goal: goal.value.trim() } : {})
     })
-    emit('created', response.data)
     if (mode === 'targets') {
       emit('create-and-add-target', response.data)
+    } else {
+      emit('created', response.data)
     }
     emit('update:open', false)
   } catch {

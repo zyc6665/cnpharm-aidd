@@ -425,16 +425,21 @@
   }
 
   /**
-   * 项目弹窗/项目首页的快捷入口 `/projects/:projectId/targets?prepare=1`：
-   * 直接展开「新建靶点 + 首条蛋白」表单；消费后从网址移除 prepare，
-   * 取消后刷新不会反复弹出，列表上的连续录入入口仍可继续添加。
+   * 快捷入口的查询参数消费：
+   * - `/projects/:projectId/targets?prepare=1` → 打开「结构准备」选择对话框；
+   * - `/projects/:projectId/targets?create=with-protein` → 打开含首条蛋白的新建靶点弹窗。
+   * 消费后从网址移除参数，取消后刷新不会反复弹出，页面入口仍可继续操作。
    */
-  function consumePrepareQuery(): boolean {
-    if (normalizeQueryText(route.query?.prepare) !== '1') {
+  function consumeQueryKeys(keys: readonly string[]): boolean {
+    const currentQuery = route.query ?? {}
+    const hasTargetKey = keys.some(key => normalizeQueryText(currentQuery[key]) !== '')
+    if (!hasTargetKey) {
       return false
     }
-    const nextQuery: Record<string, unknown> = { ...(route.query ?? {}) }
-    delete nextQuery.prepare
+    const nextQuery: Record<string, unknown> = { ...currentQuery }
+    for (const key of keys) {
+      delete nextQuery[key]
+    }
     void router.replace({
       path: route.path || `/projects/${projectId.value}/targets`,
       query: nextQuery as LocationQueryRaw
@@ -496,10 +501,18 @@
   )
 
   watch(
-    () => normalizeQueryText(route.query?.prepare),
-    value => {
-      if (value === '1' && consumePrepareQuery()) {
-        openCreateModalWithProtein()
+    () => [normalizeQueryText(route.query?.prepare), normalizeQueryText(route.query?.create)] as const,
+    ([prepare, create]) => {
+      if (prepare === '1') {
+        if (consumeQueryKeys(['prepare'])) {
+          prepareDialogOpen.value = true
+        }
+        return
+      }
+      if (create === 'with-protein') {
+        if (consumeQueryKeys(['create'])) {
+          openCreateModalWithProtein()
+        }
       }
     },
     { immediate: true }

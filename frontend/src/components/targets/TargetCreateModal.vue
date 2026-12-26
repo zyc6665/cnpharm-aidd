@@ -128,7 +128,7 @@
     defineProps<{
       open: boolean
       projectId: string
-      /** 从项目弹窗「创建并添加靶点」或 `?prepare=1` 进入：直接展开首条蛋白。 */
+      /** 从 `?create=with-protein` 或「创建并添加靶点」入口进入：直接展开首条蛋白。 */
       prefillProtein?: boolean
     }>(),
     { prefillProtein: false }

@@ -29,7 +29,11 @@ vi.mock('ant-design-vue', () => ({
 const apiMocks = vi.hoisted(() => ({
   createTarget: vi.fn(),
   listTargets: vi.fn(),
-  deleteTarget: vi.fn()
+  deleteTarget: vi.fn(),
+  getTarget: vi.fn(),
+  listStructures: vi.fn(),
+  lookupStructurePreparationTasks: vi.fn(),
+  prepareStructure: vi.fn()
 }))
 vi.mock('@/api/targets', () => apiMocks)
 
@@ -45,6 +49,24 @@ const TargetCreateModalStub = {
   />`
 }
 
+const StructurePrepareDialogStub = {
+  name: 'StructurePrepareDialog',
+  props: ['open', 'projectId'],
+  emits: ['update:open', 'create-target'],
+  template: `<div
+    data-testid="prepare-dialog-stub"
+    :data-open="String(Boolean(open))"
+    :data-project="projectId"
+  />`
+}
+
+const StructureImportModalStub = {
+  name: 'StructureImportModal',
+  props: ['open', 'proteinId', 'projectId'],
+  emits: ['update:open', 'imported', 'completed'],
+  template: `<div data-testid="import-modal-stub" :data-open="String(Boolean(open))" />`
+}
+
 const stubs = {
   RouterLink: { props: ['to'], template: '<a><slot /></a>' },
   ProjectWorkspaceNav: true,
@@ -54,8 +76,13 @@ const stubs = {
   AppEmptyState: { template: '<div data-testid="empty"><slot /></div>' },
   SkeletonList: true,
   TargetCreateModal: TargetCreateModalStub,
+  StructurePrepareDialog: StructurePrepareDialogStub,
+  StructureImportModal: StructureImportModalStub,
   AButton: { template: '<button type="button"><slot /></button>' },
   APopconfirm: { template: '<span><slot /></span>' },
+  ADropdown: { template: '<div><slot /><slot name="overlay" /></div>' },
+  AMenu: { template: '<div><slot /></div>' },
+  AMenuItem: { template: '<div><slot /></div>' },
   ATag: { template: '<span><slot /></span>' },
   APagination: true,
   ATable: {
@@ -68,7 +95,7 @@ function renderList() {
   return mount(List, { global: { stubs } })
 }
 
-function stubState(wrapper: ReturnType<typeof renderList>) {
+function createState(wrapper: ReturnType<typeof renderList>) {
   const el = wrapper.get('[data-testid="target-create-stub"]')
   return {
     open: el.attributes('data-open'),
@@ -77,45 +104,88 @@ function stubState(wrapper: ReturnType<typeof renderList>) {
   }
 }
 
-describe('靶点列表的快捷录入入口 (U12)', () => {
+function prepareState(wrapper: ReturnType<typeof renderList>) {
+  const el = wrapper.get('[data-testid="prepare-dialog-stub"]')
+  return {
+    open: el.attributes('data-open'),
+    projectId: el.attributes('data-project')
+  }
+}
+
+describe('靶点列表快捷参数分工 (U12/U15)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     routeState.path = '/projects/project-1/targets'
     routeState.params = { projectId: 'project-1' }
-    routeState.query = { prepare: '1' }
+    routeState.query = {}
     apiMocks.listTargets.mockResolvedValue({ data: { items: [], total: 0 } })
   })
 
-  it('接收 ?prepare=1：预填首条蛋白并打开表单，同时消费隐藏查询参数', async () => {
+  it('?prepare=1 打开结构准备选择对话框，不打开新建靶点弹窗，并消费参数', async () => {
+    routeState.query = { prepare: '1', foo: 'bar' }
     const wrapper = renderList()
     await flushPromises()
 
-    expect(stubState(wrapper)).toEqual({ open: 'true', prefill: 'true', projectId: 'project-1' })
+    expect(prepareState(wrapper)).toEqual({ open: 'true', projectId: 'project-1' })
+    expect(createState(wrapper)).toEqual({
+      open: 'false',
+      prefill: 'false',
+      projectId: 'project-1'
+    })
     expect(replaceMock).toHaveBeenCalledWith({
       path: '/projects/project-1/targets',
-      query: {}
+      query: { foo: 'bar' }
     })
   })
 
-  it('取消后仍可继续从列表添加，且不会重复消费 prepare', async () => {
+  it('?create=with-protein 打开含首条蛋白的新建靶点弹窗，不打开结构准备对话框', async () => {
+    routeState.query = { create: 'with-protein', keep: '1' }
+    const wrapper = renderList()
+    await flushPromises()
+
+    expect(createState(wrapper)).toEqual({
+      open: 'true',
+      prefill: 'true',
+      projectId: 'project-1'
+    })
+    expect(prepareState(wrapper)).toEqual({ open: 'false', projectId: 'project-1' })
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/projects/project-1/targets',
+      query: { keep: '1' }
+    })
+  })
+
+  it('取消后仍可从页面入口继续，且不会重复消费查询参数', async () => {
+    routeState.query = { prepare: '1' }
     const wrapper = renderList()
     await flushPromises()
     expect(replaceMock).toHaveBeenCalledTimes(1)
 
-    wrapper.findComponent(TargetCreateModalStub).vm.$emit('update:open', false)
+    wrapper.findComponent(StructurePrepareDialogStub).vm.$emit('update:open', false)
     await flushPromises()
-    expect(stubState(wrapper).open).toBe('false')
+    expect(prepareState(wrapper).open).toBe('false')
 
+    await wrapper.get('[data-testid="open-structure-prepare-button"]').trigger('click')
+    expect(prepareState(wrapper).open).toBe('true')
+
+    wrapper.findComponent(StructurePrepareDialogStub).vm.$emit('update:open', false)
+    await flushPromises()
+    expect(createState(wrapper).open).toBe('false')
     await wrapper.get('[data-testid="create-target-with-protein-button"]').trigger('click')
-    await flushPromises()
-    expect(stubState(wrapper)).toEqual({ open: 'true', prefill: 'true', projectId: 'project-1' })
-
-    wrapper.findComponent(TargetCreateModalStub).vm.$emit('update:open', false)
-    await flushPromises()
-    await wrapper.get('[data-testid="create-target-button"]').trigger('click')
-    await flushPromises()
-    expect(stubState(wrapper)).toEqual({ open: 'true', prefill: 'false', projectId: 'project-1' })
+    expect(createState(wrapper)).toEqual({
+      open: 'true',
+      prefill: 'true',
+      projectId: 'project-1'
+    })
     expect(replaceMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有快捷参数时不自动弹出任何对话框', async () => {
+    const wrapper = renderList()
+    await flushPromises()
+    expect(prepareState(wrapper).open).toBe('false')
+    expect(createState(wrapper).open).toBe('false')
+    expect(replaceMock).not.toHaveBeenCalled()
   })
 
   it('靶点已创建时先刷新列表；最终创建完成跳转详情并带项目归属', async () => {
@@ -135,14 +205,5 @@ describe('靶点列表的快捷录入入口 (U12)', () => {
       params: { targetId: 't-new' },
       query: { project_id: 'project-1' }
     })
-  })
-
-  it('没有 prepare 参数时不自动弹出表单', async () => {
-    routeState.query = {}
-    const wrapper = renderList()
-    await flushPromises()
-    expect(stubState(wrapper).open).toBe('false')
-    expect(stubState(wrapper).prefill).toBe('false')
-    expect(replaceMock).not.toHaveBeenCalled()
   })
 })

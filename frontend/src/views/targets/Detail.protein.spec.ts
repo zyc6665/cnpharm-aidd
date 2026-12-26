@@ -243,6 +243,21 @@ describe('Detail 新增蛋白表单 (U11)', () => {
     })
   })
 
+  it('导入成功但准备失败后取消弹窗，仍会刷新靶点下的结构列表', async () => {
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="protein-import-entry"]').trigger('click')
+    const importModal = wrapper.findComponent({ name: 'StructureImportModal' })
+    expect(importModal.props('open')).toBe(true)
+
+    importModal.vm.$emit('imported', { id: 's-imported' })
+    importModal.vm.$emit('update:open', false)
+    await flushPromises()
+
+    expect(apiMocks.getTarget).toHaveBeenCalledTimes(2)
+    expect(apiMocks.listStructures).toHaveBeenCalled()
+  })
+
   it('连续点击保存只发一次创建请求', async () => {
     let resolveCreate!: (value: unknown) => void
     apiMocks.createProtein.mockImplementationOnce(

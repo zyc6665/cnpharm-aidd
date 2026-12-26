@@ -72,14 +72,14 @@ describe('ProjectCreateDialog (U12)', () => {
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 
-  it('创建并添加靶点：仍发出 created(project)，并额外发出连续录入事件', async () => {
+  it('创建并添加靶点：只发出 create-and-add-target(project)，不再发 created 以免双跳', async () => {
     const wrapper = renderDialog()
     await wrapper.get('[data-testid="project-name-input"]').setValue('New Project')
     await wrapper.get('[data-testid="project-create-and-add-target"]').trigger('click')
     await flushPromises()
 
     expect(createProjectMock).toHaveBeenCalledTimes(1)
-    expect(wrapper.emitted('created')).toEqual([[project]])
+    expect(wrapper.emitted('created')).toBeUndefined()
     expect(wrapper.emitted('create-and-add-target')).toEqual([[project]])
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
@@ -110,7 +110,25 @@ describe('ProjectCreateDialog (U12)', () => {
     resolveCreate({ data: project })
     await flushPromises()
     expect(createProjectMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('created')).toBeUndefined()
     expect(wrapper.emitted('create-and-add-target')).toEqual([[project]])
     expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('两条路径事件互斥：仅创建只发 created，连续录入只发 create-and-add-target', async () => {
+    const wrapper = renderDialog()
+    await wrapper.get('[data-testid="project-name-input"]').setValue('First Project')
+    await wrapper.get('[data-testid="project-create-only"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('created')).toEqual([[project]])
+    expect(wrapper.emitted('create-and-add-target')).toBeUndefined()
+
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await wrapper.get('[data-testid="project-name-input"]').setValue('Second Project')
+    await wrapper.get('[data-testid="project-create-and-add-target"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('created')).toHaveLength(1)
+    expect(wrapper.emitted('create-and-add-target')).toEqual([[project]])
   })
 })

@@ -1060,7 +1060,7 @@ export default {
     createProject: {
       createOnly: 'Create project only',
       createAndAddTarget: 'Create and add target',
-      createAndAddHint: 'After creation, go straight to the targets page with the first protein form ready.',
+      createAndAddHint: 'After creation, go straight to the targets page and open the new-target form with the first protein.',
     },
     prepare: {
       toolEntry: 'Structure preparation',
