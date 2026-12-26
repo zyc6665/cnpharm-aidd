@@ -112,10 +112,10 @@ const stubs = {
   },
   ProjectCreateDialog: {
     props: ['open'],
-    emits: ['created'],
+    emits: ['created', 'create-and-add-target'],
     data: () => ({ created: createdProject }),
     template:
-      '<button data-testid="emit-created" @click="$emit(\'created\', created)">emit-created</button>'
+      '<div><button data-testid="emit-created" @click="$emit(\'created\', created)">emit-created</button><button data-testid="emit-create-and-add-target" @click="$emit(\'create-and-add-target\', created)">emit-create-and-add-target</button></div>'
   },
   PlusOutlined: true,
   FolderOpenOutlined: true,
@@ -250,15 +250,43 @@ describe('Project workspace', () => {
     expect(wrapper.text()).toContain('还没有研究项目')
   })
 
-  it('U09 创建项目完成后立即写回共享项目列表并进入新项目总览', async () => {
+  it('U09 创建项目完成后立即写回共享项目列表并只导航一次进入新项目总览', async () => {
     const wrapper = renderWorkspace()
     await flushPromises()
 
     await wrapper.find('[data-testid="emit-created"]').trigger('click')
     await flushPromises()
 
+    expect(routerPush).toHaveBeenCalledTimes(1)
     expect(routerPush).toHaveBeenCalledWith('/projects/project-new')
     const shared = getActiveProjectList()
     expect(shared.some(project => project.id === 'project-new' && project.name === '新建抗肿瘤项目')).toBe(true)
+    expect(wrapper.text()).toContain('新建抗肿瘤项目')
+  })
+
+  it('U12 连续创建只导航一次到新项目靶点录入，并写回工作台与共享项目归属', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-create-and-add-target"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new/targets?create=with-protein')
+    const shared = getActiveProjectList()
+    expect(shared.some(project => project.id === 'project-new' && project.name === '新建抗肿瘤项目')).toBe(true)
+    expect(wrapper.text()).toContain('新建抗肿瘤项目')
+  })
+
+  it('U12 同一项目两个创建事件即使同时到达也仅导航一次', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-create-and-add-target"]').trigger('click')
+    await wrapper.find('[data-testid="emit-created"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new/targets?create=with-protein')
   })
 })
