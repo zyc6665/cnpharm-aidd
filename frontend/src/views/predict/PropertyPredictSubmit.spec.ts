@@ -704,4 +704,57 @@ describe('PropertyPredictSubmit', () => {
     expect(wrapper.find('[data-testid="predict-submit-preuploaded"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
   })
+
+  it('aborts a deferred upload when project changes and never submits the old file to the new project', async () => {
+    route.query = { project_id: 'p1' }
+    listProjectsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'p1', name: '演示项目', role: 'owner', status: 'active' },
+          { id: 'proj-a', name: '项目 A', role: 'owner', status: 'active' },
+          { id: 'proj-b', name: '项目 B', role: 'owner', status: 'active' }
+        ]
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const file = new File(['smiles\nCCO\n'], 'molecules.csv', { type: 'text/csv' })
+    ;(wrapper.vm as unknown as { handleBeforeUpload: (f: File) => boolean }).handleBeforeUpload(file)
+    await flushPromises()
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    uploadFileMock.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
+
+  it('does not navigate with a stale submit receipt after switching project and back (A -> B -> A)', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    let resolveSubmit: (value: { id: string }) => void = () => undefined
+    submitToolTaskMock.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    route.query = { project_id: 'p1' }
+    await flushPromises()
+    resolveSubmit({ id: 'task-stale' })
+    await flushPromises()
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
 })

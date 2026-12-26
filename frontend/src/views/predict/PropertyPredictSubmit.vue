@@ -18,6 +18,7 @@ import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
 import { resolveModelFamily } from '@/domain/design/modelFamilies'
 import { useModelOptions } from '@/composables/useModelOptions'
 import { useParameterMemory } from '@/composables/useParameterMemory'
+import { useOperationGuard } from '@/composables/useOperationGuard'
 import { useProjectAccess } from '@/composables/useProjectAccess'
 import { useRequestSequence } from '@/composables/useRequestSequence'
 import {
@@ -356,6 +357,9 @@ const affinityCanSubmit = computed(() => {
   return validateParameters(affinitySchema.value, effectiveAffinityParams.value).length === 0
 })
 
+watch(affinitySource, () => cancelPendingSubmit(), { flush: 'sync' })
+watch(predictType, () => cancelPendingSubmit(), { flush: 'sync' })
+
 watch(
   admetSchema,
   schema => {
@@ -393,6 +397,7 @@ watch(affinitySlug, () => {
 /** 亲和力来源切换：清空旧来源的文件与项目选择，避免切回旧来源或提交时带上旧数据。 */
 function handleAffinitySourceChange(next: string, previous: string): void {
   if (next === previous) return
+  cancelPendingSubmit()
   if (next === 'upload') {
     selectedTargetId.value = ''
     selectedProteinId.value = ''
@@ -416,7 +421,8 @@ watch(
   projectId,
   (id, oldId) => {
     if (oldId && id !== oldId) {
-      // 换项目：清掉旧项目的本地上传文件、上游文件与项目产物选择，避免带入新项目。
+      // 换项目：作废在途提交并清掉旧项目的本地上传文件、上游文件与项目产物选择。
+      cancelPendingSubmit()
       requestTrackers.preview.invalidate()
       smilesFile.value = null
       smilesFileName.value = ''
@@ -478,6 +484,12 @@ watch(selectedProteinId, id => {
 
 const submitting = ref(false)
 const formError = ref('')
+const submitGuard = useOperationGuard()
+
+function cancelPendingSubmit(): void {
+  submitGuard.invalidate()
+  submitting.value = false
+}
 
 const groupOptions = computed(() =>
   PREDICT_TASK_GROUPS.map(group => ({
@@ -496,6 +508,7 @@ function extractSmiles(raw: string): string[] {
 
 watch(source, nextSource => {
   if (applyingHandoff) return
+  cancelPendingSubmit()
   if (nextSource !== 'upload') {
     // 离开本地上传：清掉旧文件与预览，切回上传时不会复用旧文件。
     requestTrackers.preview.invalidate()
@@ -790,6 +803,7 @@ async function handleAffinitySubmit(): Promise<void> {
       return
     }
   }
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
     const standardInputUploads: Record<string, string> = {}
@@ -799,23 +813,35 @@ async function handleAffinitySubmit(): Promise<void> {
       if (snapshot.requires3dLigandSdf) {
         inputBindings.ligand_sdf = snapshot.ligandArtifactId
       } else if (fields.has('ligand_smiles')) {
+        if (!submitGuard.isCurrent(opId)) return
         const exported = await exportCandidateSet(snapshot.candidateSetId)
+        if (!submitGuard.isCurrent(opId)) return
         if (!exported.data.file_id) throw new Error(t('predict.submit.uploadFailed'))
         standardInputUploads.ligand_smiles = exported.data.file_id
       }
     } else {
       if (fields.has('protein_pdb') && snapshot.proteinPdbFile) {
-        standardInputUploads.protein_pdb = (await uploadFile(snapshot.proteinPdbFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.proteinPdbFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.protein_pdb = uploaded.data.id
       }
       if (fields.has('ligand_sdf') && snapshot.ligandSdfFile) {
-        standardInputUploads.ligand_sdf = (await uploadFile(snapshot.ligandSdfFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.ligandSdfFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.ligand_sdf = uploaded.data.id
       }
       if (!snapshot.requires3dLigandSdf && fields.has('ligand_smiles') && snapshot.ligandSmilesFile) {
-        standardInputUploads.ligand_smiles = (await uploadFile(snapshot.ligandSmilesFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.ligandSmilesFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.ligand_smiles = uploaded.data.id
       }
     }
     const normalizedAffinity = normalizeParameters(snapshot.schema, snapshot.params)
     affinityMemory.persist(normalizedAffinity)
+    if (!submitGuard.isCurrent(opId)) return
     const task = await submitToolTask({
       toolSlug: snapshot.toolSlug,
       projectId: snapshot.projectId,
@@ -824,12 +850,15 @@ async function handleAffinitySubmit(): Promise<void> {
       ...(Object.keys(inputBindings).length ? { inputBindings } : {}),
       standardInputUploads
     })
+    if (!submitGuard.isCurrent(opId)) return
     message.success(t('predict.submit.success'))
     await router.push(`/tasks/${task.id}`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    }
   } finally {
-    submitting.value = false
+    if (submitGuard.isCurrent(opId)) submitting.value = false
   }
 }
 
@@ -985,15 +1014,19 @@ async function handleSubmit(): Promise<void> {
   }
   if (validateParameters(snapshot.schema, snapshot.params).length > 0) return
 
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
+    if (!submitGuard.isCurrent(opId)) return
     const fileId = await resolveMoleculesFileId(snapshot)
+    if (!submitGuard.isCurrent(opId)) return
     const normalizedParams = normalizeParameters(snapshot.schema, snapshot.params)
     if (isProperty) {
       propertyMemory.persist(normalizedParams)
     } else {
       admetMemory.persist(normalizedParams)
     }
+    if (!submitGuard.isCurrent(opId)) return
     const task = await submitToolTask({
       toolSlug: snapshot.toolSlug,
       projectId: snapshot.projectId,
@@ -1003,12 +1036,15 @@ async function handleSubmit(): Promise<void> {
       params: normalizedParams,
       standardInputUploads: isProperty ? { molecules: fileId } : { smiles_csv: fileId }
     })
+    if (!submitGuard.isCurrent(opId)) return
     message.success(t('predict.submit.success'))
     await router.push(`/tasks/${task.id}/predictions`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    }
   } finally {
-    submitting.value = false
+    if (submitGuard.isCurrent(opId)) submitting.value = false
   }
 }
 
