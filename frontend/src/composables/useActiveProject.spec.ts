@@ -22,7 +22,9 @@ vi.mock('vue-router', () => ({
 vi.mock('@/api/projects', () => ({ listProjects: vi.fn() }))
 
 import { listProjects } from '@/api/projects'
+import { clearAuthStorage } from '@/utils/auth-storage'
 import {
+  LAST_PROJECT_STORAGE_KEY,
   ensureProjects,
   forgetActiveProject,
   getActiveProjectList,
@@ -107,5 +109,88 @@ describe('useActiveProject 共享项目状态', () => {
       name: 'ProjectTargets',
       params: { projectId: 'p2' }
     })
+  })
+
+  it('会话清理（退出/换用户）清空列表、本地新建集合与旧选择，并丢弃旧在途响应', async () => {
+    const { loading, loadFailed } = useActiveProject()
+    localStorage.setItem(LAST_PROJECT_STORAGE_KEY, 'old-project')
+    let resolveOld!: (value: unknown) => void
+    vi.mocked(listProjects).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveOld = resolve
+        }) as never
+    )
+    const oldRequest = ensureProjects()
+    rememberActiveProject(project('created-by-old', '旧用户新建项目'))
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['created-by-old'])
+
+    // 认证链路既有清理广播：不改认证链路，只监听 AUTH_CLEARED_EVENT。
+    clearAuthStorage()
+
+    expect(getActiveProjectList()).toEqual([])
+    expect(localStorage.getItem(LAST_PROJECT_STORAGE_KEY)).toBeNull()
+    expect(loading.value).toBe(false)
+
+    // 新用户登录后发起新的列表请求；旧用户的迟到响应不能回填，也不能清掉新请求的 loading。
+    let resolveNew!: (value: unknown) => void
+    vi.mocked(listProjects).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveNew = resolve
+        }) as never
+    )
+    const newRequest = ensureProjects()
+    resolveOld({
+      data: {
+        items: [
+          project('old-only', '旧用户项目'),
+          project('created-by-old', '旧用户新建项目')
+        ]
+      }
+    })
+    await oldRequest
+    expect(getActiveProjectList()).toEqual([])
+    expect(loading.value).toBe(true)
+
+    resolveNew({ data: { items: [project('new-user-project', '新用户项目')] } })
+    await newRequest
+    // locallyCreatedIds 已被清理：旧用户新建项目不会再被合并回来。
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['new-user-project'])
+    expect(loading.value).toBe(false)
+    expect(loadFailed.value).toBe(false)
+  })
+
+  it('列表加载失败后 refresh 重试成功恢复列表与 loaded 状态', async () => {
+    const { loading, loadFailed } = useActiveProject()
+    vi.mocked(listProjects).mockRejectedValueOnce(new Error('network'))
+    await ensureProjects()
+    expect(loadFailed.value).toBe(true)
+    expect(loading.value).toBe(false)
+    expect(getActiveProjectList()).toEqual([])
+
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [project('p2', '乙项目')] }
+    } as never)
+    await refresh()
+    expect(loadFailed.value).toBe(false)
+    expect(loading.value).toBe(false)
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p2'])
+  })
+
+  it('列表实现同步抛错时不会卡住后续重试', async () => {
+    const { loadFailed } = useActiveProject()
+    vi.mocked(listProjects).mockImplementationOnce(() => {
+      throw new Error('sync failure')
+    })
+    await ensureProjects()
+    expect(loadFailed.value).toBe(true)
+
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [project('p3', '丙项目')] }
+    } as never)
+    await refresh()
+    expect(loadFailed.value).toBe(false)
+    expect(getActiveProjectList().map(item => item.id)).toEqual(['p3'])
   })
 })
