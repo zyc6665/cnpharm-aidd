@@ -67,7 +67,7 @@ const { form, submitting, error, setSchema, submit } = useStructurePrediction()
 const waiting = ref(false)
 /** 结构预测写靶点/结构（后端 require_target_write_access）：需要 editor/owner。 */
 const projectAccess = useProjectAccess({
-  projectId: () => props.projectId ?? '',
+  projectId: computed(() => props.projectId ?? ''),
   action: 'write',
   loader: async () => (await listProjects()).data.items ?? []
 })

@@ -107,6 +107,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     replaceRecord(selectedArtifacts, {})
     replaceRecord(selectedStandardArtifacts, {})
     replaceRecord(standardInputFileList, {})
+    replaceRecord(exampleFiles, {})
     replaceRecord(convertedFiles, {})
     replaceRecord(sdfConversionErrors, {})
     replaceRecord(sdfConversionLoading, {})

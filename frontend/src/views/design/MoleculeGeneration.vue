@@ -569,6 +569,7 @@
   )
   const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
   const submitGuard = useOperationGuard()
+  let sampleEpoch = 0
 
   function cancelPendingSubmit(): void {
     submitGuard.invalidate()
@@ -651,6 +652,7 @@
   /** 清除旧项目作用域的文件与异步回填，避免甲项目的文件/产物被带入乙项目。 */
   function resetProjectScopedInputs(): void {
     cancelPendingSubmit()
+    sampleEpoch += 1
     structureSequence.invalidate()
     parsedStructureFile = null
     structureFile.value = null
@@ -1529,13 +1531,16 @@
   )
 
   async function handleLoadSample(): Promise<void> {
+    const epoch = ++sampleEpoch
     const sample = createSampleDesignFiles()
     let receptorFile = sample.receptorFile
     if (typeof fetch === 'function') {
       try {
         const res = await fetch('/demo/egfr-1m17.pdb')
+        if (epoch !== sampleEpoch) return
         if (res.ok) {
           const pdbText = await res.text()
+          if (epoch !== sampleEpoch) return
           if (pdbText.includes('ATOM')) {
             receptorFile = new File([pdbText], 'egfr-1m17.pdb', { type: 'chemical/x-pdb' })
           }
@@ -1544,6 +1549,7 @@
         // Fallback to bundled inline PDB when static /demo asset is not served (e.g. unit tests).
       }
     }
+    if (epoch !== sampleEpoch) return
     sourceMode.value = 'upload'
     pocketDefineMode.value = 'pocket_file'
     if (!uploadProjectId.value) {
@@ -1554,6 +1560,7 @@
     const parsedSampleGeometry = sample.pocketCenter
       ? { center: sample.pocketCenter, boxSize: sample.pocketBoxSize }
       : parsePocketGeometry(await sample.pocketFile.text())
+    if (epoch !== sampleEpoch) return
     if (parsedSampleGeometry) {
       pocketPanelRef.value?.setPocketFileState(
         sample.pocketFile,
@@ -1564,6 +1571,7 @@
     if (needsLigandFile.value) {
       await handleFragmentFile(sample.ligandFile)
     }
+    if (epoch !== sampleEpoch) return
     message.success(t('design.molecule.sampleLoaded'))
   }
 

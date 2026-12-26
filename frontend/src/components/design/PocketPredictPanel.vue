@@ -100,7 +100,7 @@ const runError = ref('')
 const pocketParams = ref<ParameterValues>({})
 /** 口袋预测写结构（后端 require_target_write_access）：需要 editor/owner。 */
 const projectAccess = useProjectAccess({
-  projectId: () => props.projectId ?? '',
+  projectId: computed(() => props.projectId ?? ''),
   action: 'write',
   loader: async () => (await listProjects()).data.items ?? []
 })
