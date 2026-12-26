@@ -105,7 +105,21 @@ describe('project access contract', () => {
     ).toMatchObject({ status: 'unknown', allowed: false, retryable: true })
   })
 
-  it('does not take back an already confirmed role when a later list refresh fails', () => {
+  it('never authorizes from cached role while refreshing or after a refresh failure', () => {
+    // 缓存保留旧角色仅用于展示；重新校验中或刷新失败时都不能据此授予提交权限。
+    expect(
+      resolveProjectAccessState({
+        ...baseInput,
+        project: { id: 'p1', role: 'owner', status: 'active' },
+        loading: true,
+        loaded: true
+      })
+    ).toMatchObject({
+      status: 'pending',
+      allowed: false,
+      retryable: true,
+      reasonKey: PROJECT_ACCESS_REASON_KEYS.pending
+    })
     expect(
       resolveProjectAccessState({
         ...baseInput,
@@ -113,6 +127,21 @@ describe('project access contract', () => {
         loadFailed: true,
         loaded: true
       })
-    ).toMatchObject({ status: 'allowed', allowed: true })
+    ).toMatchObject({
+      status: 'unknown',
+      allowed: false,
+      retryable: true,
+      reasonKey: PROJECT_ACCESS_REASON_KEYS.unknown
+    })
+  })
+
+  it('rejects a project record whose id does not match the selected project', () => {
+    expect(
+      resolveProjectAccessState({
+        ...baseInput,
+        projectId: 'p2',
+        project: { id: 'p1', role: 'owner', status: 'active' }
+      })
+    ).toMatchObject({ status: 'unknown', allowed: false, retryable: true })
   })
 })

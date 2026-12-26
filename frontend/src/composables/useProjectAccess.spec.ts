@@ -98,6 +98,40 @@ describe('useProjectAccess', () => {
     expect(access.allowed.value).toBe(true)
   })
 
+  it('revokes authorization when a refresh fails, then follows viewer and recovers after retry', async () => {
+    const loader = vi
+      .fn()
+      .mockResolvedValueOnce([project('p1', 'owner')])
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce([project('p1', 'viewer')])
+      .mockResolvedValueOnce([project('p1', 'owner')])
+    const access = useProjectAccess({ projectId: 'p1', loader })
+    await flushPromises()
+    expect(access.status.value).toBe('allowed')
+
+    // 刷新失败（例如 503）：缓存仍保留旧项目用于展示，但不得继续授权提交。
+    await access.retry()
+    await flushPromises()
+    expect(access.projects.value.map(item => item.id)).toEqual(['p1'])
+    expect(access.loadFailed.value).toBe(true)
+    expect(access.status.value).toBe('unknown')
+    expect(access.allowed.value).toBe(false)
+    expect(access.retryable.value).toBe(true)
+
+    // 重试返回降级后的 viewer：明确不足，仍禁止提交。
+    await access.retry()
+    await flushPromises()
+    expect(access.loadFailed.value).toBe(false)
+    expect(access.status.value).toBe('forbidden')
+    expect(access.allowed.value).toBe(false)
+
+    // 再次重试确认恢复 owner 后才重新放行。
+    await access.retry()
+    await flushPromises()
+    expect(access.status.value).toBe('allowed')
+    expect(access.allowed.value).toBe(true)
+  })
+
   it('ignores stale list responses when a newer load has started', async () => {
     let resolveFirst: (items: ResearchProject[]) => void = () => undefined
     let resolveSecond: (items: ResearchProject[]) => void = () => undefined

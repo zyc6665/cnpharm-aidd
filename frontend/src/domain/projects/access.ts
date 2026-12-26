@@ -81,10 +81,11 @@ export const PROJECT_ACCESS_REASON_KEYS = {
 /**
  * 把「项目是否已选定 / 是否已确认角色 / 角色是否足够」收敛成一个确定状态。
  *
- * 关键约束：
- * - 角色未知（项目不在当前列表、列表尚未返回或加载失败）→ unknown（禁用提交 + 可重试）；
- * - 角色已知但不足 → forbidden（禁用提交 + 可重试，用户可能刚被调整角色）；
- * - 只有真实拿到允许角色 → allowed；已有确认数据时列表刷新失败不回收权限（避免误伤）。
+ * 关键约束（U42 审核口径）：
+ * - 权限「重新校验中」→ pending（禁用提交 + 可重试），即使缓存里还保留旧角色；
+ * - 列表刷新失败 → unknown（禁用提交 + 可重试），缓存的旧角色只能用于展示，不能授予权限；
+ * - 项目不在当前列表 / 角色缺失或未知 → unknown；角色已知但不足 → forbidden；
+ * - 只有本次校验成功拿到允许角色才 allowed；项目归属必须与 projectId 一致。
  */
 export function resolveProjectAccessState(input: ProjectAccessStateInput): ProjectAccessState {
   const action = input.action ?? 'run'
@@ -103,8 +104,27 @@ export function resolveProjectAccessState(input: ProjectAccessStateInput): Proje
     }
   }
 
-  if (input.project) {
-    const role = input.project.role
+  if (input.loading) {
+    return {
+      status: 'pending',
+      allowed: false,
+      reasonKey: PROJECT_ACCESS_REASON_KEYS.pending,
+      retryable: true
+    }
+  }
+
+  if (input.loadFailed) {
+    return {
+      status: 'unknown',
+      allowed: false,
+      reasonKey: PROJECT_ACCESS_REASON_KEYS.unknown,
+      retryable: true
+    }
+  }
+
+  const project = input.project
+  if (project && project.id === projectId) {
+    const role = project.role
     if (!isProjectRole(role)) {
       return {
         status: 'unknown',
@@ -127,28 +147,11 @@ export function resolveProjectAccessState(input: ProjectAccessStateInput): Proje
     return { status: 'allowed', allowed: true, reasonKey: '', retryable: false }
   }
 
-  if (input.loading) {
-    return {
-      status: 'pending',
-      allowed: false,
-      reasonKey: PROJECT_ACCESS_REASON_KEYS.pending,
-      retryable: true
-    }
-  }
-
-  if (input.loadFailed || input.loaded) {
-    return {
-      status: 'unknown',
-      allowed: false,
-      reasonKey: PROJECT_ACCESS_REASON_KEYS.unknown,
-      retryable: true
-    }
-  }
-
+  // 没有确认到归属一致的项目记录：无权限/不存在/列表尚未成功加载都按「无法确认」处理。
   return {
-    status: 'pending',
+    status: 'unknown',
     allowed: false,
-    reasonKey: PROJECT_ACCESS_REASON_KEYS.pending,
+    reasonKey: PROJECT_ACCESS_REASON_KEYS.unknown,
     retryable: true
   }
 }
