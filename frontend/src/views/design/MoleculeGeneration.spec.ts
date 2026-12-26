@@ -953,4 +953,86 @@ describe('MoleculeGeneration', () => {
     expect(blocked()).toBe(true)
     expect(get('molecule-project-access').text()).toContain('tools.access.projectUnknown')
   })
+
+  it('drops a deferred upload and never submits the old project file after switching project mid-upload', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+          { id: 'project-b', name: 'Project B', role: 'owner', status: 'active' }
+        ]
+      }
+    })
+    wrapper = mountPage()
+    await flushPromises()
+    await get('molecule-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload('molecule-upload-structure', structureFile('old.pdb', 'ATOM      1  CA  ALA A   1 1.0 2.0 3.0\nEND\n'))
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await get('molecule-center-x').setValue('1')
+    await get('molecule-center-y').setValue('2')
+    await get('molecule-center-z').setValue('3')
+    await flushPromises()
+    expect(blocked()).toBe(false)
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    mocks.upload.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    await submit().trigger('click')
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      handleProjectSelect: (id: string) => void
+      submitting: boolean
+      submittedTaskId: string | null
+    }
+    await vm.handleProjectSelect('project-b')
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(mocks.submit).not.toHaveBeenCalled()
+    expect(vm.submittedTaskId).toBeNull()
+    expect(vm.submitting).toBe(false)
+  })
+
+  it('ignores a stale submit response after switching project and back during submit', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+          { id: 'project-b', name: 'Project B', role: 'owner', status: 'active' }
+        ]
+      }
+    })
+    wrapper = mountPage()
+    await flushPromises()
+    await get('pick-pocket').trigger('click')
+    await flushPromises()
+    expect(blocked()).toBe(false)
+
+    let resolveSubmit: (value: { data: { id: string } }) => void = () => undefined
+    mocks.submit.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await submit().trigger('click')
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      handleProjectSelect: (id: string) => void
+      submitting: boolean
+      submittedTaskId: string | null
+    }
+    await vm.handleProjectSelect('project-b')
+    await flushPromises()
+    await vm.handleProjectSelect('project')
+    await flushPromises()
+    resolveSubmit({ data: { id: 'task-stale' } })
+    await flushPromises()
+
+    expect(vm.submittedTaskId).toBeNull()
+    expect(vm.submitting).toBe(false)
+    expect(hidden('molecule-view-results-now')).toBe(true)
+  })
 })

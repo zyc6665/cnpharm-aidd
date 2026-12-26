@@ -429,6 +429,7 @@
   import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import TaskProgressCard from '@/components/tasks/TaskProgressCard.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
+  import { useOperationGuard } from '@/composables/useOperationGuard'
   import { useProjectAccess } from '@/composables/useProjectAccess'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { buildToolInputSourceOptions } from '@/domain/tools/input-sources'
@@ -567,6 +568,12 @@
     ])
   )
   const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const submitGuard = useOperationGuard()
+
+  function cancelPendingSubmit(): void {
+    submitGuard.invalidate()
+    submitting.value = false
+  }
   const structureFile = ref<File | null>(null)
   const detectedHetatm = ref<PocketGeometry | null>(null)
   const hetatmCoordsApplied = ref(false)
@@ -611,6 +618,7 @@
   }
 
   watch(sourceMode, (mode, prevMode) => {
+    if (mode !== prevMode) cancelPendingSubmit()
     if (mode === 'upload' && pocketDefineMode.value === 'project') {
       pocketDefineMode.value = 'ref_ligand'
     } else if (mode === 'project' && prevMode === 'upload') {
@@ -642,6 +650,7 @@
 
   /** 清除旧项目作用域的文件与异步回填，避免甲项目的文件/产物被带入乙项目。 */
   function resetProjectScopedInputs(): void {
+    cancelPendingSubmit()
     structureSequence.invalidate()
     parsedStructureFile = null
     structureFile.value = null
@@ -716,6 +725,7 @@
   /** 蛋白来源切换：离开本地上传时清掉旧上传文件，确保后续提交不会复用旧来源文件。 */
   function handleProteinSourceChange(next: string, previous: string): void {
     if (next === previous) return
+    cancelPendingSubmit()
     if (next === 'project') {
       structureSequence.invalidate()
       parsedStructureFile = null
@@ -729,6 +739,7 @@
   /** 片段来源切换：清空旧来源片段（文件、解析结果、画板选区）。 */
   function handleFragmentSourceChange(next: string, previous: string): void {
     if (next === previous) return
+    cancelPendingSubmit()
     clearFragment()
   }
 
@@ -1427,14 +1438,36 @@
       name: t('design.molecule.taskName')
     }
 
+    const opId = submitGuard.begin()
     submitting.value = true
     try {
       let proteinPdbFileId = snapshot.proteinFileId
-      const fragmentFileId = snapshot.fragmentFile ? (await uploadFile(snapshot.fragmentFile)).data.id : ''
-      const refLigandFileId = snapshot.refLigandFile ? (await uploadFile(snapshot.refLigandFile)).data.id : ''
-      const pocketFileId = snapshot.pocketFile ? (await uploadFile(snapshot.pocketFile)).data.id : ''
+      let fragmentFileId = ''
+      if (snapshot.fragmentFile) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.fragmentFile)
+        if (!submitGuard.isCurrent(opId)) return
+        fragmentFileId = uploaded.data.id
+      }
+      let refLigandFileId = ''
+      if (snapshot.refLigandFile) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.refLigandFile)
+        if (!submitGuard.isCurrent(opId)) return
+        refLigandFileId = uploaded.data.id
+      }
+      let pocketFileId = ''
+      if (snapshot.pocketFile) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.pocketFile)
+        if (!submitGuard.isCurrent(opId)) return
+        pocketFileId = uploaded.data.id
+      }
       if (snapshot.structureFile) {
-        proteinPdbFileId = (await uploadFile(snapshot.structureFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.structureFile)
+        if (!submitGuard.isCurrent(opId)) return
+        proteinPdbFileId = uploaded.data.id
         if (snapshot.projectId) {
           void Promise.resolve(
             uploadProjectArtifact(snapshot.projectId, {
@@ -1445,7 +1478,7 @@
               standard_version: 1,
             })
           ).catch(() => {
-            message.warning(t('design.molecule.archiveStructureFailed'))
+            if (submitGuard.isCurrent(opId)) message.warning(t('design.molecule.archiveStructureFailed'))
           })
         }
       }
@@ -1457,6 +1490,7 @@
         params: snapshot.params,
         standardInputUploads: { protein_pdb: proteinPdbFileId }
       }
+      if (!submitGuard.isCurrent(opId)) return
       const response = await submitDesignTask(
         fragmentFileId || refLigandFileId || pocketFileId
           ? {
@@ -1470,13 +1504,14 @@
             }
           : taskInput
       )
+      if (!submitGuard.isCurrent(opId)) return
       persistParams()
       submittedTaskId.value = response.data.id
       message.success(t('design.molecule.submittedStay'))
     } catch {
-      message.error(t('design.molecule.failed'))
+      if (submitGuard.isCurrent(opId)) message.error(t('design.molecule.failed'))
     } finally {
-      submitting.value = false
+      if (submitGuard.isCurrent(opId)) submitting.value = false
     }
   }
 
@@ -1756,6 +1791,7 @@
   })
 
   watch([selectedSlug, userId], () => {
+    cancelPendingSubmit()
     void loadTool()
   })
 </script>
