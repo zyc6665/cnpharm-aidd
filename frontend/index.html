@@ -4,20 +4,25 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/src/assets/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
     <title>中国医药 AI 药物研发平台</title>
     <style>
       /*
         首屏骨架：浏览器拿到 HTML 到 Vue 挂载之间有一段空白期。
         没有这层的话，刷新一次就是「白屏 → 内容」的硬切换（暗色主题下尤其刺眼）。
         这一层不依赖任何构建产物，HTML 解析完立刻可见；`main.ts` 在路由就绪后淡出并移除。
+
+        默认浅色：首访、偏好值非法、localStorage 不可用（隐私模式）都落在浅色；
+        只有用户显式选过暗色（cpumodel_theme === 'dark'）才在解析阶段切到暗色。
       */
       html {
-        background: #09090b;
+        background: #f8fafc;
+        color-scheme: light;
       }
 
-      html[data-theme='light'] {
-        background: #f8fafc;
+      html[data-theme='dark'] {
+        background: #09090b;
+        color-scheme: dark;
       }
 
       #app-splash {
@@ -30,14 +35,14 @@
         justify-content: center;
         gap: 18px;
         background: inherit;
-        color: #e4e4e7;
+        color: #3f3f46;
         font-family:
           Inter, 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
         transition: opacity 220ms ease;
       }
 
-      html[data-theme='light'] #app-splash {
-        color: #3f3f46;
+      html[data-theme='dark'] #app-splash {
+        color: #e4e4e7;
       }
 
       #app-splash.is-hidden {
@@ -77,15 +82,18 @@
     <script>
       /*
         主题在 HTML 解析阶段先落一次，避免刷新时「暗色 UI 先闪一下亮色」。
-        键名与 `src/stores/app.ts` 的 THEME_STORAGE_KEY 保持一致（cpumodel_theme），
-        默认暗色；读不到或抛错（隐私模式禁 localStorage）都退回默认值。
+        键名与 `src/stores/app.ts` 的 THEME_STORAGE_KEY 保持一致（cpumodel_theme）。
+        默认浅色：读不到、值非法或抛错（隐私模式禁 localStorage）一律浅色；
+        只有用户显式保存过 dark 才进入暗色。
       */
       ;(function () {
-        var theme = 'dark'
+        var theme = 'light'
         try {
-          theme = window.localStorage.getItem('cpumodel_theme') === 'light' ? 'light' : 'dark'
+          if (window.localStorage.getItem('cpumodel_theme') === 'dark') {
+            theme = 'dark'
+          }
         } catch (error) {
-          theme = 'dark'
+          theme = 'light'
         }
         document.documentElement.setAttribute('data-theme', theme)
       })()
