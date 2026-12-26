@@ -4,6 +4,10 @@ import i18n from '@/locales'
 import WorkspaceView from './index.vue'
 import { archiveProject, deleteProject, listProjects, unarchiveProject } from '@/api/projects'
 import { getWorkspaceOverview } from '@/api/workspace'
+import { getActiveProjectList, resetActiveProjectState } from '@/composables/useActiveProject'
+
+const routerPush = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
 
 vi.mock('@/api/projects', () => ({
   listProjects: vi.fn(),
@@ -83,6 +87,13 @@ const overview = {
   frequent_tools: [{ id: 'tool-1', name: '不应显示的常用工具', slug: 'legacy', usage_count: 8 }]
 }
 
+const createdProject = {
+  ...projects[0]!,
+  id: 'project-new',
+  name: '新建抗肿瘤项目',
+  goal: ''
+}
+
 const stubs = {
   RouterLink: { props: ['to'], template: '<a><slot /></a>' },
   AButton: { template: '<button @click="$emit(\'click\')"><slot /></button>' },
@@ -98,6 +109,13 @@ const stubs = {
   ATextarea: { template: '<textarea />' },
   APopconfirm: {
     template: '<span @click="$emit(\'confirm\')"><slot /></span>'
+  },
+  ProjectCreateDialog: {
+    props: ['open'],
+    emits: ['created'],
+    data: () => ({ created: createdProject }),
+    template:
+      '<button data-testid="emit-created" @click="$emit(\'created\', created)">emit-created</button>'
   },
   PlusOutlined: true,
   FolderOpenOutlined: true,
@@ -118,6 +136,7 @@ function renderWorkspace() {
 describe('Project workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetActiveProjectState()
     vi.mocked(listProjects).mockResolvedValue({ data: { items: projects } } as never)
     vi.mocked(getWorkspaceOverview).mockResolvedValue({ data: overview } as never)
     vi.mocked(archiveProject).mockResolvedValue({
@@ -229,5 +248,17 @@ describe('Project workspace', () => {
     expect(deleteProject).toHaveBeenCalledWith('project-1')
     expect(wrapper.text()).not.toContain('EGFR 口袋研究')
     expect(wrapper.text()).toContain('还没有研究项目')
+  })
+
+  it('U09 创建项目完成后立即写回共享项目列表并进入新项目总览', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-created"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new')
+    const shared = getActiveProjectList()
+    expect(shared.some(project => project.id === 'project-new' && project.name === '新建抗肿瘤项目')).toBe(true)
   })
 })

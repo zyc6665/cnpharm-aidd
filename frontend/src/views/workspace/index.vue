@@ -236,6 +236,11 @@ import AppEmptyState from '@/components/common/AppEmptyState.vue'
 import ProjectList from '@/components/projects/ProjectList.vue'
 import WorkspaceArtifactPreview from '@/components/workspace/WorkspaceArtifactPreview.vue'
 import {
+  forgetActiveProject,
+  patchActiveProject,
+  rememberActiveProject
+} from '@/composables/useActiveProject'
+import {
   buildRecentWorkspaceArtifactRows,
   formatWorkspaceFileSize,
   formatWorkspaceTime,
@@ -380,6 +385,8 @@ function openArtifactPreview(row: RecentWorkspaceArtifactRow) {
 
 function handleProjectCreated(project: ResearchProject) {
   projects.value = [project, ...projects.value.filter(item => item.id !== project.id)]
+  // 先写回共享项目列表：跳转到项目总览后，侧栏切换器与页内项目选择器立刻显示项目名。
+  rememberActiveProject(project)
   void router.push(`/projects/${project.id}`)
 }
 
@@ -392,6 +399,7 @@ async function handleProjectArchive(projectId: string) {
   )
   try {
     await archiveProjectApi(projectId)
+    patchActiveProject(projectId, { status: 'archived' })
     message.success(t('workspace.project.archiveSuccess'))
   } catch {
     projects.value = previousProjects
@@ -406,6 +414,7 @@ async function handleProjectUnarchive(projectId: string) {
   )
   try {
     await unarchiveProjectApi(projectId)
+    patchActiveProject(projectId, { status: 'active' })
     message.success(t('workspace.project.unarchiveSuccess'))
   } catch {
     projects.value = previousProjects
@@ -418,6 +427,7 @@ async function handleProjectDelete(projectId: string) {
   projects.value = projects.value.filter(project => project.id !== projectId)
   try {
     await deleteProjectApi(projectId)
+    forgetActiveProject(projectId)
     message.success(t('workspace.project.deleteSuccess'))
   } catch {
     projects.value = previousProjects

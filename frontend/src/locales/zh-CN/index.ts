@@ -226,6 +226,7 @@ export default {
       status: {
         draft: '草稿',
         active: '进行中',
+        paused: '已暂停',
         completed: '已完成',
         archived: '已归档',
         frozen: '已冻结'
@@ -4414,6 +4415,68 @@ export default {
       modelChoiceAlphaAndBeta: 'Alpha and Beta'
     }
   },
+  // 项目首页与单步工具页（P0 project 组独立命名空间）
+  projectWorkspace: {
+    status: {
+      draft: '草稿',
+      active: '进行中',
+      paused: '已暂停',
+      completed: '已完成',
+      archived: '已归档',
+      frozen: '已冻结',
+      pending: '排队中',
+      queued: '排队中',
+      running: '运行中',
+      success: '已完成',
+      failure: '失败',
+      failed: '失败',
+      canceled: '已取消',
+      cancelled: '已取消',
+      timeout: '已超时',
+      unknown: '状态未知'
+    },
+    overview: {
+      startTitle: '从哪里开始',
+      startHintEmpty: '直接选工具即可运行，也可以先录入靶点；需要按步骤推进时再用流程引导。',
+      startHintExisting: '优先继续上次的研究，也可以直接换用其他工具或按流程引导。',
+      continueTitle: '继续上次研究',
+      continueTask: '继续最近任务：{name}',
+      continueTaskHint: '从上次停下的位置接着做',
+      continueArtifacts: '查看历史结果',
+      continueArtifactsHint: '已有 {count} 份产出物，可从历史结果继续。',
+      continueTasks: '查看历史任务',
+      continueTasksHint: '已有历史任务记录，可继续查看或重新运行。',
+      continueWorkflow: '继续项目工作流',
+      continueWorkflowHint: '打开已有工作流画布继续编排或运行。',
+      continueTargets: '继续靶点与结构',
+      continueTargetsHint: '继续处理已有靶点与结构。',
+      toolsTitle: '直接选工具',
+      toolsHintEmpty: '零靶点也可以直接使用任意工具，工具入口均带上当前项目编号。',
+      toolsHint: '七个工具入口均带上当前项目编号，可随时切换。',
+      targetsOptional: '录入靶点（可选）',
+      targetsOptionalHint: '先录入靶点或蛋白序列，稍后再选工具。',
+      structurePrepare: '结构准备',
+      structurePrepareHint: '选择已有结构，或去导入并准备结构。',
+      workflow: '打开工作流画布',
+      workflowHint: '用画布把多个工具串成自定义流程。',
+      guided: '按流程引导',
+      guidedHint: '可从任意一步开始，也可以随时退出。'
+    },
+    pipeline: {
+      shortcutsTitle: '直接使用工具',
+      nonGuidedHint: '直接选工具即可，无需按顺序补齐前面的步骤。',
+      guidedFromStage: '从这一步引导',
+      useTool: '使用此工具',
+      guidedTitle: '流程引导',
+      exitGuided: '退出引导',
+      retryStage: '重试统计',
+      stageSummaryErrorHint: '只影响阶段摘要区域；下方工具入口与项目归属仍然有效，可直接进入任一工具。',
+      prepareGroup: '准备',
+      structurePrepare: '结构准备',
+      projectLoadFailed: '项目列表加载失败，可重试或直接使用当前链接里的项目。'
+    }
+  },
+
   footer: {
     copyright: '© 中国医药健康产业股份有限公司',
     about: '关于我们',

@@ -227,6 +227,7 @@ export default {
       status: {
         draft: 'Draft',
         active: 'Active',
+        paused: 'Paused',
         completed: 'Completed',
         archived: 'Archived',
         frozen: 'Frozen'
@@ -4446,6 +4447,68 @@ export default {
       modelChoiceBeta: 'Beta',
       modelChoiceAlphaBeta: 'Alpha + Beta',
       modelChoiceAlphaAndBeta: 'Alpha and Beta'
+    }
+  },
+
+  // Project overview and single-step tool page (P0 project group namespace)
+  projectWorkspace: {
+    status: {
+      draft: 'Draft',
+      active: 'Active',
+      paused: 'Paused',
+      completed: 'Completed',
+      archived: 'Archived',
+      frozen: 'Frozen',
+      pending: 'Queued',
+      queued: 'Queued',
+      running: 'Running',
+      success: 'Completed',
+      failure: 'Failed',
+      failed: 'Failed',
+      canceled: 'Canceled',
+      cancelled: 'Canceled',
+      timeout: 'Timed out',
+      unknown: 'Unknown status'
+    },
+    overview: {
+      startTitle: 'Where to start',
+      startHintEmpty: 'Pick a tool and run it directly, or add a target first; use the guided flow when you want step-by-step help.',
+      startHintExisting: 'Continue your last run first, or switch to any tool or the guided flow.',
+      continueTitle: 'Continue previous work',
+      continueTask: 'Continue latest task: {name}',
+      continueTaskHint: 'Resume where you left off.',
+      continueArtifacts: 'View previous results',
+      continueArtifactsHint: '{count} artifact(s) available — continue from previous results.',
+      continueTasks: 'View previous tasks',
+      continueTasksHint: 'Task history is available — review it or run again.',
+      continueWorkflow: 'Continue project workflow',
+      continueWorkflowHint: 'Open the existing workflow canvas to edit or run.',
+      continueTargets: 'Continue targets & structures',
+      continueTargetsHint: 'Continue working on existing targets and structures.',
+      toolsTitle: 'Use a tool directly',
+      toolsHintEmpty: 'With zero targets you can still use any tool; every entry carries the current project id.',
+      toolsHint: 'All seven tool entries carry the current project id and can be switched at any time.',
+      targetsOptional: 'Add targets (optional)',
+      targetsOptionalHint: 'Register targets or protein sequences first, then pick a tool.',
+      structurePrepare: 'Prepare structure',
+      structurePrepareHint: 'Choose an existing structure, or import and prepare one.',
+      workflow: 'Open workflow canvas',
+      workflowHint: 'Chain multiple tools into a custom workflow on the canvas.',
+      guided: 'Guided flow',
+      guidedHint: 'Start from any step and exit at any time.'
+    },
+    pipeline: {
+      shortcutsTitle: 'Use a tool directly',
+      nonGuidedHint: 'Pick a tool directly; there is no need to complete earlier steps first.',
+      guidedFromStage: 'Guide from this step',
+      useTool: 'Use this tool',
+      guidedTitle: 'Guided flow',
+      exitGuided: 'Exit guide',
+      retryStage: 'Retry summary',
+      stageSummaryErrorHint: 'Only the stage summary is affected; tool entries and project context below remain usable.',
+      prepareGroup: 'Prepare',
+      structurePrepare: 'Prepare structure',
+      projectLoadFailed: 'Failed to load projects — retry, or keep using the project in the current URL.'
     }
   },
 
