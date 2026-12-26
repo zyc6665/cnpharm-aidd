@@ -3532,6 +3532,8 @@ export default {
     runningTasks: 'Running',
     attentionTasks: 'Needs Attention',
     historyTasks: 'History',
+    recentResultsTasks: 'Recently Completed',
+    recentResultsFilterTag: 'Recently Completed',
     // Status
     status: {
       pending: 'Pending',
@@ -3811,7 +3813,8 @@ export default {
     noTasks: 'No tasks',
     noRunningTasks: 'No running tasks',
     noAttentionTasks: 'No failed tasks need attention',
-    noHistoryTasks: 'No history tasks'
+    noHistoryTasks: 'No history tasks',
+    noRecentResults: 'No recently completed tasks'
   },
 
   // User Center (self-service profile, password, notification, privacy, security, device and delete entries removed with group SSO; favorites, logout confirm and role names remain)

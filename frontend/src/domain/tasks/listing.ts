@@ -1,7 +1,7 @@
 import type { Task } from '@/types/models'
 import { isHistoryTask, isRunningTask } from './status'
 
-export type TaskListTab = 'all' | 'running' | 'history' | 'needs_attention'
+export type TaskListTab = 'all' | 'running' | 'needs_attention' | 'history' | 'recent_results'
 export type TaskSystemView = 'all' | 'running' | 'history' | 'needs_attention' | 'recent_results'
 
 export interface TaskListQueryInput {
@@ -53,12 +53,14 @@ export type TaskListEmptyTextKey =
   | 'tasks.noRunningTasks'
   | 'tasks.noAttentionTasks'
   | 'tasks.noHistoryTasks'
+  | 'tasks.noRecentResults'
 
 export interface TaskListViewCounts {
   all: number
   running: number
   attention: number
   history: number
+  recent_results: number
 }
 
 export interface TaskListViewModelInput {
@@ -94,6 +96,7 @@ export function taskListTabFromQueryParam(
     case 'running':
     case 'history':
     case 'needs_attention':
+    case 'recent_results':
       return rawValue
     default:
       return fallback
@@ -104,6 +107,7 @@ export function getTaskListEmptyTextKey(tab: TaskListTab): TaskListEmptyTextKey 
   if (tab === 'running') return 'tasks.noRunningTasks'
   if (tab === 'needs_attention') return 'tasks.noAttentionTasks'
   if (tab === 'history') return 'tasks.noHistoryTasks'
+  if (tab === 'recent_results') return 'tasks.noRecentResults'
   return 'tasks.noTasks'
 }
 
@@ -207,6 +211,10 @@ export function filterTasksForTab(tasks: Task[], tab: TaskListTab): Task[] {
   if (tab === 'needs_attention') {
     return tasks.filter(task => task.status === 'failure' || task.status === 'timeout')
   }
+  // 与后端 recent_results 视图及工作台「已完成待查看」卡片同口径：只含成功任务。
+  if (tab === 'recent_results') {
+    return tasks.filter(task => task.status === 'success')
+  }
   return tasks
 }
 
@@ -235,6 +243,7 @@ export function buildTaskListViewModel(input: TaskListViewModelInput): TaskListV
       running: input.counts.running,
       attention: input.counts.needs_attention,
       history: input.counts.history,
+      recent_results: input.counts.recent_results,
     },
   }
 }
