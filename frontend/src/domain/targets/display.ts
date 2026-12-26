@@ -130,16 +130,30 @@ function structureFileName(structureId: string, role: string): string {
  * 后端 `GET /structures/{id}/pdb` 只返回 `{role, file_id, urn, download_url}`，
  * 不含文件名，因此这里按角色推断扩展名（structure/prepared → .pdb，pdbqt → .pdbqt）。
  */
+export interface StructurePreviewBuildOptions {
+  /** 允许的预览角色；默认 structure → prepared → pdbqt。 */
+  roles?: readonly string[]
+  /** 严格只接受指定角色（例如“查看准备结果”必须命中 prepared，不回退原始结构）。 */
+  strict?: boolean
+}
+
 export function buildStructurePreviewArtifact(
   structure: ProteinStructureDetail,
-  files: readonly StructureFileLink[]
+  files: readonly StructureFileLink[],
+  options: StructurePreviewBuildOptions = {}
 ): TypedArtifact | null {
-  const primary = pickStructureFile(files)
+  const roles = options.roles ?? STRUCTURE_PREVIEW_FILE_ROLES
+  const primary = options.strict
+    ? files.find(file => roles.includes(file.role) && Boolean(file.download_url)) ?? null
+    : pickStructureFile(files, roles)
   if (!primary) {
     return null
   }
 
-  const versionFiles: ArtifactVersionFile[] = files.map((file, index) => ({
+  const selectedFiles = options.strict
+    ? files.filter(file => file.file_id === primary.file_id)
+    : files
+  const versionFiles: ArtifactVersionFile[] = selectedFiles.map((file, index) => ({
     id: file.file_id,
     role: file.role,
     file_id: file.file_id,

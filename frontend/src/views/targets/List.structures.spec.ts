@@ -40,6 +40,7 @@ const api = vi.hoisted(() => ({
   listStructures: vi.fn(),
   lookupStructurePreparationTasks: vi.fn(),
   prepareStructure: vi.fn(),
+  getStructure: vi.fn(),
   importStructure: vi.fn()
 }))
 vi.mock('@/api/targets', () => api)
@@ -140,6 +141,17 @@ function renderList() {
   return mount(List, { global: { stubs } })
 }
 
+function taskRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'task-1',
+    status: 'running',
+    progress: 30,
+    created_at: '2026-01-01T09:00:00Z',
+    domain: { kind: 'structure_preparation', structure_id: 's-1' },
+    ...overrides
+  }
+}
+
 describe('靶点列表展开与结构操作 (U15/U16)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -170,6 +182,7 @@ describe('靶点列表展开与结构操作 (U15/U16)', () => {
     })
     api.listStructures.mockResolvedValue({ data: { items: [structure('s-1')] } })
     api.lookupStructurePreparationTasks.mockResolvedValue({ tasks: [], truncated: false })
+    api.getStructure.mockImplementation(async (structureId: string) => ({ data: structure(structureId) }))
     api.prepareStructure.mockResolvedValue({
       data: { task_id: 'task-prep-1', status: 'queued', queue_position: 1, priority: 'normal' }
     })
@@ -311,6 +324,63 @@ describe('靶点列表展开与结构操作 (U15/U16)', () => {
     )
     expect(wrapper.get('[data-testid="structure-preparation-reason"]').text()).toContain(
       '刷新后的失败原因'
+    )
+  })
+
+  it('列表顶部刷新会重读展开项的靶点结构与任务记录', async () => {
+    api.lookupStructurePreparationTasks
+      .mockResolvedValueOnce({
+        tasks: [taskRecord({ id: 'task-run', status: 'running' })],
+        truncated: false
+      })
+      .mockResolvedValue({
+        tasks: [taskRecord({ id: 'task-fail', status: 'failure', error_message: '刷新后的失败' })],
+        truncated: false
+      })
+    const wrapper = renderList()
+    await flushPromises()
+    await wrapper.get('[data-testid="target-expand-button"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'preparing'
+    )
+
+    await wrapper.get('[data-testid="targets-refresh-button"]').trigger('click')
+    await flushPromises()
+
+    expect(api.listTargets).toHaveBeenCalledTimes(2)
+    expect(api.getTarget.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'failed'
+    )
+    expect(wrapper.get('[data-testid="structure-preparation-reason"]').text()).toContain('刷新后的失败')
+  })
+
+  it('重新核实重读最新结构字段，任务终态不变也能从未知恢复就绪', async () => {
+    api.lookupStructurePreparationTasks.mockResolvedValue({
+      tasks: [taskRecord({ id: 'task-success', status: 'success' })],
+      truncated: false
+    })
+    const wrapper = renderList()
+    await flushPromises()
+    await wrapper.get('[data-testid="target-expand-button"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'unknown'
+    )
+
+    api.getStructure.mockResolvedValueOnce({
+      data: structure('s-1', { prepared_urn: 'file:prep', prepared_file_id: 'prep' })
+    })
+    await wrapper.get('[data-testid="structure-preparation-recheck"]').trigger('click')
+    await flushPromises()
+
+    expect(api.getStructure).toHaveBeenCalledWith('s-1')
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'ready'
+    )
+    expect(wrapper.get('[data-testid="structure-preparation-task-link"]').attributes('data-to')).toBe(
+      '/tasks/task-success'
     )
   })
 

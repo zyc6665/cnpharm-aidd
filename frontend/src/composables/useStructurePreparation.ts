@@ -8,6 +8,8 @@ import {
   type MaybeRefOrGetter
 } from 'vue'
 import { lookupStructurePreparationTasks, prepareStructure } from '@/api/targets'
+import { AUTH_CLEARED_EVENT } from '@/utils/auth-storage'
+import { resolveTargetErrorMessage } from '@/domain/targets/display'
 import {
   buildKnownPreparationTask,
   resolvePreparationState,
@@ -27,23 +29,39 @@ export type PreparationSubmitBlockReason =
   | 'submit_failed'
   /** 请求发出后作用域已变化（换项目/登出/组件卸载）或被更新的查询取代：回执不可写回。 */
   | 'stale'
+  /** 提交回执不确定（超时/无响应）：转入未知态，禁止直接重复提交，需先核实。 */
+  | 'submit_uncertain'
 
 export type PreparationSubmitResult =
   | { ok: true; taskId: string; state: StructurePreparationState }
   | { ok: false; reason: PreparationSubmitBlockReason; error?: unknown }
 
-function unknownLookupState(): StructurePreparationState {
-  return { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null }
+function unknownLookupState(detail = ''): StructurePreparationState {
+  const trimmed = detail.trim()
+  return trimmed
+    ? { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null, detail: trimmed }
+    : { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null }
+}
+
+/** 无 HTTP 响应（超时/断网/中断）的提交无法确认服务端是否已接收任务。 */
+function isUncertainSubmitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return true
+  }
+  const record = error as { response?: unknown }
+  return !record.response
 }
 
 /**
  * 结构准备状态与提交的页面级状态机。
  *
  * - 只按需从后端查询/推导，不写 localStorage 或持久缓存；
- * - 作用域（`scopeVersion`）+ 每结构操作序号（`activeOperation`）：换项目、登出、
- *   组件卸载或任意新查询/提交开始后，旧查询与旧提交回执一律丢弃；
+ * - 作用域（`scopeVersion`）+ 每结构操作序号（`activeOperation`）：换项目、登出/
+ *   认证清理、组件卸载或任意新查询/提交开始后，旧查询与旧提交回执一律丢弃；
  * - 提交回执写回与 `finally` 清理分别校验作用域与自己的提交令牌：旧请求不会写
  *   `states`，也不会误删新请求的 `submittingIds` 标记；
+ * - 提交前总是复核一次后端任务记录，避免跨标签/缓存陈旧时重复提交；
+ * - 提交超时且无响应时转入 `unknown/submit_uncertain`，不留下可重复提交的 idle/failed；
  * - 提交用同步在途标记防连点；已就绪/进行中/未知状态一律不发准备请求。
  */
 export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
@@ -113,6 +131,15 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
     { flush: 'sync' }
   )
 
+  function handleAuthCleared(): void {
+    // 认证清理（退出/401 清理）后在途提交回执不再可信，统一作废并释放本地状态。
+    reset()
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(AUTH_CLEARED_EVENT, handleAuthCleared)
+  }
+
   if (getCurrentScope()) {
     onScopeDispose(() => {
       // 组件卸载：旧回执此后不能写 states，也不能清理任何新请求的标记。
@@ -121,6 +148,9 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
       activeOperation.clear()
       loadingTokens.clear()
       submitTokens.clear()
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(AUTH_CLEARED_EVENT, handleAuthCleared)
+      }
     })
   }
 
@@ -134,15 +164,16 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
 
   async function resolve(
     structure: ProteinStructureDetail,
-    options: { knownTask?: PreparationTaskSnapshot | null } = {}
+    options: { knownTask?: PreparationTaskSnapshot | null; forceTaskLookup?: boolean } = {}
   ): Promise<StructurePreparationState> {
     const structureId = structure.id
     const scope = scopeVersion
     const token = nextOperation()
     activeOperation.set(structureId, token)
 
-    // 结构行自身已有 prepared 产物：直接就是后端真值，无需再查任务。
-    if (structureHasPreparedArtifact(structure)) {
+    // 结构行自身已有 prepared 产物：默认直接就是后端真值，无需再查任务；
+    // 重新核实时可强制重查任务以恢复就绪态的任务入口。
+    if (structureHasPreparedArtifact(structure) && !options.forceTaskLookup) {
       const ready: StructurePreparationState = {
         status: 'ready',
         taskId: options.knownTask?.id ?? null,
@@ -163,14 +194,16 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
     loadingIds.value = { ...loadingIds.value, [structureId]: true }
     let tasks: PreparationTaskSnapshot[] | null = null
     let truncated = false
+    let lookupErrorDetail = ''
     const currentProjectId = toValue(projectId)
     if (currentProjectId) {
       try {
         const lookup = await lookupStructurePreparationTasks(currentProjectId, structureId)
         tasks = lookup.tasks
         truncated = lookup.truncated
-      } catch {
+      } catch (error) {
         tasks = null
+        lookupErrorDetail = resolveTargetErrorMessage(error, '')
       }
     }
 
@@ -187,6 +220,7 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
       structure,
       tasks,
       lookupTruncated: truncated,
+      lookupErrorDetail,
       knownTask: options.knownTask ?? null
     })
     clearLoadingIfOwned(structureId, token)
@@ -214,14 +248,16 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
     }
     let tasks: PreparationTaskSnapshot[] | null = null
     let truncated = false
+    let lookupErrorDetail = ''
     const currentProjectId = toValue(projectId)
     if (currentProjectId) {
       try {
         const lookup = await lookupStructurePreparationTasks(currentProjectId, structure.id)
         tasks = lookup.tasks
         truncated = lookup.truncated
-      } catch {
+      } catch (error) {
         tasks = null
+        lookupErrorDetail = resolveTargetErrorMessage(error, '')
       }
     }
     if (!isScopeActive(scope) || !isActiveOperation(structure.id, token)) {
@@ -233,7 +269,8 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
         structureId: structure.id,
         structure,
         tasks,
-        lookupTruncated: truncated
+        lookupTruncated: truncated,
+        lookupErrorDetail
       })
     }
   }
@@ -258,26 +295,34 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
     submittingIds.value = { ...submittingIds.value, [structureId]: true }
 
     try {
-      let current = states.value[structureId]
-      if (!current) {
-        const lookup = await lookupStateForSubmit(structure, scope, submitToken)
-        if (lookup.stale) {
-          return { ok: false, reason: 'stale' }
-        }
-        const derived = lookup.state ?? unknownLookupState()
-        writeState(structureId, derived)
-        current = derived
+      const existing = states.value[structureId]
+      if (existing?.status === 'ready') {
+        return { ok: false, reason: 'already_ready' }
       }
+      if (existing?.status === 'preparing') {
+        return { ok: false, reason: 'in_progress' }
+      }
+      if (existing?.status === 'unknown') {
+        return { ok: false, reason: 'unknown' }
+      }
+
+      // 提交前总是复核最新任务记录：避免另一标签页已排队或前端缓存陈旧导致重复提交。
+      const verification = await lookupStateForSubmit(structure, scope, submitToken)
+      if (verification.stale) {
+        return { ok: false, reason: 'stale' }
+      }
+      const verified = verification.state ?? unknownLookupState()
+      writeState(structureId, verified)
       if (!isScopeActive(scope) || !isActiveOperation(structureId, submitToken)) {
         return { ok: false, reason: 'stale' }
       }
-      if (current.status === 'ready') {
+      if (verified.status === 'ready') {
         return { ok: false, reason: 'already_ready' }
       }
-      if (current.status === 'preparing') {
+      if (verified.status === 'preparing') {
         return { ok: false, reason: 'in_progress' }
       }
-      if (current.status === 'unknown') {
+      if (verified.status === 'unknown') {
         return { ok: false, reason: 'unknown' }
       }
       if (!structureHasSourceFile(structure)) {
@@ -290,6 +335,16 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
       } catch (error) {
         if (!isScopeActive(scope) || !isActiveOperation(structureId, submitToken)) {
           return { ok: false, reason: 'stale', error }
+        }
+        if (isUncertainSubmitError(error)) {
+          // 超时/无响应无法确认服务端是否已接收：转入未知态，要求先核实而不是再次提交。
+          writeState(structureId, {
+            status: 'unknown',
+            reason: 'submit_uncertain',
+            taskId: null,
+            taskStatus: null
+          })
+          return { ok: false, reason: 'submit_uncertain', error }
         }
         return { ok: false, reason: 'submit_failed', error }
       }

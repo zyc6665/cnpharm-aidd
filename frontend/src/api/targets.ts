@@ -9,6 +9,7 @@
  */
 import { del, get, post, put } from '@/api/request'
 import { getTaskDetail, getTaskList } from '@/api/tasks'
+import type { Task } from '@/types/models'
 import {
   PREPARATION_KEYWORD_LENGTH,
   PREPARATION_TOOL_SLUG,
@@ -132,8 +133,27 @@ export interface PreparationTaskLookupResult {
   truncated: boolean
 }
 
-/**
- * 按结构查找候选准备任务（U02 核对后的临时拼装，等待后端补 structure_id 过滤）：
+/** 接口边界显式适配：把后端 `Task` 归一化为准备领域模型，兼容未知状态与缺字段。 */
+export function toPreparationTaskSnapshot(task: Task): PreparationTaskSnapshot {
+  const domain =
+    task.domain && typeof task.domain === 'object' && !Array.isArray(task.domain)
+      ? { ...task.domain }
+      : null
+  return {
+    id: String(task.id),
+    // 后端契约是已知枚举，但运行时可能演进；领域保留原始字符串供未知态判定。
+    status: typeof task.status === 'string' ? task.status : '',
+    progress: typeof task.progress === 'number' ? task.progress : null,
+    created_at: task.created_at ?? null,
+    updated_at: task.updated_at ?? null,
+    error_message: task.error_message ?? null,
+    failure_diagnostics: task.failure_diagnostics ?? null,
+    domain,
+    tool_slug: task.tool_slug ?? null
+  }
+}
+
+/** 按结构查找候选准备任务（U02 核对后的临时拼装，等待后端补 structure_id 过滤）：
  *
  * 1. `GET /tasks?project_id=&tool_slugs=protein-preparation&keyword=<id 前 8 位>`；
  * 2. 列表不返回 `domain`，所以逐个 `GET /tasks/{id}` 取详情，由调用方按
@@ -165,7 +185,7 @@ export const lookupStructurePreparationTasks = async (
       .map(item => getTaskDetail(item.id, { silent: true, retry: 1 }))
   )
   return {
-    tasks: details.map(response => response.data as PreparationTaskSnapshot),
+    tasks: details.map(response => toPreparationTaskSnapshot(response.data)),
     truncated
   }
 }
@@ -175,5 +195,5 @@ export const fetchPreparationTaskDetail = async (
   taskId: string
 ): Promise<PreparationTaskSnapshot> => {
   const response = await getTaskDetail(taskId, { silent: true, retry: 1 })
-  return response.data as PreparationTaskSnapshot
+  return toPreparationTaskSnapshot(response.data)
 }

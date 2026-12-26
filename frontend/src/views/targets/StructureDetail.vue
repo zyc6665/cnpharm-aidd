@@ -8,12 +8,18 @@
       :project-id="projectId"
       :mismatch="mismatch"
       :ownership-unknown="ownershipUnknown && !contextError"
+      :ownership-unknown-reason="ownershipUnknownReason"
     />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.structure.title')" :subtitle="t('targets.structure.subtitle')">
       <template #actions>
-        <a-button :loading="loading" data-testid="structure-refresh-button" @click="load">
+        <a-button
+          :loading="loading"
+          :disabled="preparationSubmitting"
+          data-testid="structure-refresh-button"
+          @click="load"
+        >
           {{ t('targets.refresh') }}
         </a-button>
         <a-button
@@ -40,7 +46,7 @@
       data-testid="structure-detail-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.structure.backToTarget')"
       :to="backLink"
     />
@@ -55,7 +61,7 @@
         show-icon
         data-testid="structure-context-error"
         :message="t('targets.project.contextError')"
-        :description="t('targets.project.contextErrorHint')"
+        :description="contextErrorDescription"
       >
         <template #action>
           <router-link to="/workspace" data-testid="structure-context-verify-link">
@@ -64,22 +70,15 @@
         </template>
       </a-alert>
       <div class="structure-layout">
-        <section class="preview-column" data-testid="structure-preview">
-          <h2 class="section-title">{{ t('targets.structure.preview') }}</h2>
-          <StructureArtifactPreview
-            v-if="previewArtifact"
-            :artifact="previewArtifact"
-            role="receptor"
-            mode="protein"
-            :preferred-file-roles="previewFileRoles"
-          />
-          <AppEmptyState
-            v-else
-            :title="t('targets.structure.previewEmpty')"
-            description="结构预览读取该结构对应的 PDB 产物；如果刚提交预测，请等任务完成后再回到本页。"
-            size="compact"
-          />
-        </section>
+        <StructurePreviewPanel
+          ref="previewPanelRef"
+          :structure="structure"
+          :files="structureFiles"
+          :files-error="structureFilesError"
+          :files-loading="structureFilesLoading"
+          :ready="preparationState?.status === 'ready'"
+          @retry-files="handleRetryPreviewFiles"
+        />
 
         <aside class="info-column">
           <a-descriptions
@@ -126,33 +125,15 @@
             </a-descriptions-item>
           </a-descriptions>
 
-          <section class="preparation-section" data-testid="structure-preparation-section">
-            <h2 class="section-title">{{ t('targets.prepare.statusLabel') }}</h2>
-            <p
-              v-if="missingSourceFile"
-              class="preparation-blocker"
-              data-testid="structure-detail-missing-file"
-            >
-              {{ t('targets.prepare.missingFileHint') }}
-            </p>
-            <StructurePreparationStatus
-              :state="preparationState"
-              :loading="preparationLoading"
-              :project-id="projectId"
-              :structure-id="structure.id"
-              :show-result-link="false"
-              @recheck="handleRecheckPreparation"
-            />
-            <a
-              v-if="preparationState?.status === 'ready'"
-              href="#structure-preview"
-              class="preparation-result-link"
-              data-testid="structure-ready-view-result"
-              @click.prevent="viewPreparationResult"
-            >
-              {{ t('targets.prepare.viewResult') }}
-            </a>
-          </section>
+          <StructurePreparationPanel
+            :state="preparationState"
+            :loading="preparationLoading"
+            :project-id="projectId"
+            :structure-id="structure.id"
+            :missing-source-file="missingSourceFile"
+            @recheck="handleRecheckPreparation"
+            @view-result="viewPreparationResult"
+          />
 
           <section class="pocket-section" data-testid="structure-pockets">
             <div class="pocket-head">
@@ -210,15 +191,13 @@
   import AppErrorState from '@/components/common/AppErrorState.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
-  import StructureArtifactPreview from '@/components/artifacts/StructureArtifactPreview.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
-  import StructurePreparationStatus from '@/components/targets/StructurePreparationStatus.vue'
+  import StructurePreparationPanel from '@/components/targets/StructurePreparationPanel.vue'
+  import StructurePreviewPanel from '@/components/targets/StructurePreviewPanel.vue'
   import {
-    getProtein,
     getStructure,
-    getStructurePdbManifest,
-    getTarget
+    getStructurePdbManifest
   } from '@/api/targets'
   import { usePocketPrediction } from '@/composables/usePocketPrediction'
   import { useRequestSequence } from '@/composables/useRequestSequence'
@@ -234,8 +213,16 @@
     getPreparationBlocker,
     type StructurePreparationState
   } from '@/domain/targets/preparation'
+  import { resolveStructureOwnership } from '@/domain/targets/ownership'
   import { formatPocketScore, pocketScoreTone, sortPocketsByScore } from '@/domain/targets'
-  import { STRUCTURE_PREVIEW_FILE_ROLES, buildStructurePreviewArtifact, formatOptionalText, formatPlddtMean, formatSourceType, formatToolRef, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
+  import {
+    formatOptionalText,
+    formatPlddtMean,
+    formatSourceType,
+    formatToolRef,
+    plddtBand,
+    resolveTargetErrorMessage
+  } from '@/domain/targets/display'
   import type {
     PocketSummary,
     ProteinStructureDetail,
@@ -250,14 +237,22 @@
   const structureId = computed(() => String(route.params.structureId || ''))
   const structure = ref<ProteinStructureDetail | null>(null)
   const structureFiles = ref<StructureFileLink[]>([])
+  const structureFilesError = ref('')
+  const structureFilesLoading = ref(false)
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
   const contextError = ref(false)
+  const contextErrorDetail = ref('')
   const requests = useRequestSequence()
+  let loadedStructureId = ''
+  const previewPanelRef = ref<InstanceType<typeof StructurePreviewPanel> | null>(null)
+
   const {
     projectId,
     mismatch,
     ownershipUnknown,
+    ownershipUnknownReason,
     applyProject,
     markUnknown,
     reset: resetProject
@@ -290,6 +285,10 @@
       ? t('targets.prepare.retrySubmit')
       : t('targets.structure.prepare')
   )
+  const contextErrorDescription = computed(() => {
+    const hint = t('targets.project.contextErrorHint')
+    return contextErrorDetail.value ? `${hint} ${contextErrorDetail.value}` : hint
+  })
 
   // 与「上游接力条」共用同一套口袋预测提交逻辑。
   const { predicting: pocketSubmitting, predict: predictPocketsTask } = usePocketPrediction()
@@ -298,86 +297,98 @@
     sortPocketsByScore(structure.value?.pockets ?? [])
   )
 
-  const previewArtifact = computed(() => {
-    if (!structure.value) {
-      return null
-    }
-    return buildStructurePreviewArtifact(structure.value, structureFiles.value)
-  })
-
   const backTargetId = ref('')
   // 蛋白名单独留一份：详情里显示 UUID 对使用者没有意义，链接文字用名字、悬停看 id。
   const backProteinName = ref('')
 
-  const previewFileRoles = [...STRUCTURE_PREVIEW_FILE_ROLES]
-
-  async function loadFiles(id: string, requestSeq: number) {
+  async function fetchManifest(id: string, requestSeq: number): Promise<void> {
+    structureFilesLoading.value = true
     try {
       const response = await getStructurePdbManifest(id)
       if (!requests.isCurrent(requestSeq)) {
         return
       }
       structureFiles.value = response.data.files
-    } catch {
+      structureFilesError.value = ''
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
       structureFiles.value = []
+      structureFilesError.value = resolveTargetErrorMessage(
+        cause,
+        t('targets.structure.preparedResultManifestFailed')
+      )
+    } finally {
+      if (requests.isCurrent(requestSeq)) {
+        structureFilesLoading.value = false
+      }
     }
   }
 
   async function loadTargetContext(proteinId: string, requestSeq: number): Promise<void> {
-    try {
-      const proteinResponse = await getProtein(proteinId)
-      if (!requests.isCurrent(requestSeq)) {
-        return
-      }
-      const protein = proteinResponse.data
-      if (!protein.target_id) {
-        throw new Error('protein target missing')
-      }
-      const targetResponse = await getTarget(protein.target_id)
-      if (!requests.isCurrent(requestSeq)) {
-        return
-      }
-      backTargetId.value = targetResponse.data.id || protein.target_id
-      backProteinName.value = protein.name
-      // 通过蛋白 → 靶点 → 项目恢复归属；直接链接带了别的项目时按实际归属纠正。
-      applyProject(targetResponse.data.project_id)
-      contextError.value = false
-    } catch {
-      if (!requests.isCurrent(requestSeq)) {
-        return
-      }
+    const resolved = await resolveStructureOwnership(proteinId, {
+      incompleteReason: t('targets.project.ownerChainIncomplete'),
+      fallbackError: t('targets.project.contextError')
+    })
+    if (!requests.isCurrent(requestSeq)) {
+      return
+    }
+    if (!resolved.ok) {
       backTargetId.value = ''
       backProteinName.value = ''
       contextError.value = true
-      markUnknown()
+      contextErrorDetail.value = resolved.reason
+      markUnknown(resolved.reason)
+      return
     }
+    backTargetId.value = resolved.targetId
+    backProteinName.value = resolved.protein.name
+    // 通过蛋白 → 靶点 → 项目恢复归属；直接链接带了别的项目时按实际归属纠正。
+    const verifiedProjectId = applyProject(resolved.projectId)
+    if (!verifiedProjectId) {
+      contextError.value = true
+      contextErrorDetail.value = t('targets.project.ownerChainIncomplete')
+      markUnknown(contextErrorDetail.value)
+      return
+    }
+    contextError.value = false
+    contextErrorDetail.value = ''
   }
 
-  async function load() {
+  async function load(): Promise<void> {
     const requestedStructureId = structureId.value
     if (!requestedStructureId) {
       return
     }
+    // 准备提交在途时禁止刷新释放锁，避免旧页面/重复提交窗口。
+    if (preparationSubmitting.value) {
+      return
+    }
+    const sameResource = loadedStructureId === requestedStructureId
     const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     contextError.value = false
-    structure.value = null
-    structureFiles.value = []
-    backTargetId.value = ''
-    backProteinName.value = ''
-    resetProject()
+    contextErrorDetail.value = ''
+    if (!sameResource) {
+      structure.value = null
+      structureFiles.value = []
+      structureFilesError.value = ''
+      backTargetId.value = ''
+      backProteinName.value = ''
+      resetProject()
+    }
     try {
       const response = await getStructure(requestedStructureId)
       if (!requests.isCurrent(requestSeq)) {
         return
       }
       structure.value = response.data
+      loadedStructureId = requestedStructureId
       await Promise.all([
-        loadFiles(response.data.id, requestSeq),
+        fetchManifest(response.data.id, requestSeq),
         loadTargetContext(response.data.protein_id, requestSeq)
       ])
       if (!requests.isCurrent(requestSeq)) {
@@ -387,16 +398,20 @@
       if (structure.value) {
         void resolvePreparation(structure.value)
       }
-    } catch {
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       structure.value = null
       structureFiles.value = []
+      structureFilesError.value = ''
       backTargetId.value = ''
       backProteinName.value = ''
-      markUnknown()
+      loadedStructureId = ''
+      markUnknown(detail)
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false
@@ -404,7 +419,7 @@
     }
   }
 
-  async function handlePredictPockets() {
+  async function handlePredictPockets(): Promise<void> {
     if (!structure.value) {
       return
     }
@@ -416,14 +431,49 @@
     message.success(`${t('targets.structure.pocketsSubmitted')} (${taskId})`)
   }
 
-  function handleRecheckPreparation(): void {
-    if (!structure.value) {
+  /**
+   * 重新核实：同步重读最新结构（含 prepared 产物）、任务记录与预览文件清单，
+   * 不能拿旧结构对象只重查任务，否则回写稍迟的 success_without_artifact 永远无法恢复。
+   */
+  async function handleRecheckPreparation(): Promise<void> {
+    const currentStructure = structure.value
+    if (!currentStructure || preparationSubmitting.value) {
       return
     }
-    void resolvePreparation(structure.value)
+    const requestedId = currentStructure.id
+    const requestSeq = requests.next()
+    let freshStructure: ProteinStructureDetail
+    try {
+      const response = await getStructure(requestedId)
+      if (!requests.isCurrent(requestSeq) || structureId.value !== requestedId) {
+        return
+      }
+      freshStructure = response.data
+      structure.value = freshStructure
+    } catch (cause) {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      message.error(resolveTargetErrorMessage(cause, t('targets.loadFailed')))
+      return
+    }
+    await fetchManifest(freshStructure.id, requestSeq)
+    if (!requests.isCurrent(requestSeq) || structureId.value !== requestedId) {
+      return
+    }
+    await resolvePreparation(freshStructure, { forceTaskLookup: true })
   }
 
-  async function handlePrepare() {
+  async function handleRetryPreviewFiles(): Promise<void> {
+    const currentStructure = structure.value
+    if (!currentStructure) {
+      return
+    }
+    const requestSeq = requests.next()
+    await fetchManifest(currentStructure.id, requestSeq)
+  }
+
+  async function handlePrepare(): Promise<void> {
     const currentStructure = structure.value
     if (!currentStructure || preparationSubmitting.value) {
       return
@@ -456,6 +506,10 @@
       )
       return
     }
+    if (result.reason === 'submit_uncertain') {
+      message.warning(t('targets.prepare.hint.unknown'))
+      return
+    }
     if (result.reason === 'missing_structure_file') {
       message.warning(t('targets.prepare.missingFileHint'))
     } else if (result.reason === 'in_progress') {
@@ -468,10 +522,7 @@
   }
 
   function viewPreparationResult(): void {
-    const preview = document.querySelector('[data-testid="structure-preview"]') as HTMLElement | null
-    if (preview && typeof preview.scrollIntoView === 'function') {
-      preview.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
+    previewPanelRef.value?.showPreparedResult()
   }
 
   const backLink = computed(() =>
@@ -496,16 +547,6 @@
     padding: @spacing-xl @spacing-lg @spacing-xxl;
   }
 
-  .back-link {
-    display: inline-block;
-    margin-bottom: @spacing-lg;
-    color: @text-tertiary;
-
-    &:hover {
-      color: @accent-color;
-    }
-  }
-
   .context-alert {
     margin-bottom: @spacing-md;
   }
@@ -525,23 +566,6 @@
     color: @text-primary;
     font-size: @font-size-md;
     font-weight: @font-weight-semibold;
-  }
-
-  .preparation-section {
-    margin-top: @spacing-lg;
-
-    .preparation-blocker {
-      margin: 0 0 @spacing-xs;
-      color: @warning-color;
-      font-size: @font-size-xs;
-    }
-
-    .preparation-result-link {
-      display: inline-block;
-      margin-top: @spacing-xs;
-      color: @accent-color;
-      font-size: @font-size-xs;
-    }
   }
 
   .pocket-section {

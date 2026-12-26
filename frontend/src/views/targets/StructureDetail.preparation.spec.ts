@@ -65,11 +65,22 @@ const stubs = {
   AppErrorState: true,
   AppEmptyState: { template: '<div><slot /></div>' },
   SkeletonDetail: true,
-  StructureArtifactPreview: true,
+  StructureArtifactPreview: {
+    name: 'StructureArtifactPreview',
+    props: ['artifact', 'role', 'mode', 'preferredFileRoles'],
+    template: `<div
+      data-testid="preview-stub"
+      :data-roles="JSON.stringify(preferredFileRoles || [])"
+      :data-files="JSON.stringify(((artifact && artifact.latest_version && artifact.latest_version.files) || []).map(file => ({ id: file.file_id, role: file.role, url: file.download_url })))"
+    />`
+  },
   ResultDisclaimer: true,
   ADescriptions: { template: '<div><slot /></div>' },
   ADescriptionsItem: { template: '<div><slot /></div>' },
-  AAlert: { props: ['message'], template: '<div role="alert">{{ message }}</div>' },
+  AAlert: {
+    props: ['message', 'description'],
+    template: '<div role="alert">{{ message }} {{ description }}<slot name="action" /></div>'
+  },
   AButton: {
     props: ['disabled', 'loading', 'type', 'size'],
     emits: ['click'],
@@ -332,5 +343,199 @@ describe('StructureDetail 持久准备状态与任务入口 (U16)', () => {
     expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
       'ready'
     )
+  })
+
+  it('已就绪查看结果实际选中 prepared 文件，并保留查看原始结构入口', async () => {
+    await setupBackend({ prepared_urn: 'file:prep-file', prepared_file_id: 'prep-file' })
+    api.getStructurePdbManifest.mockResolvedValue({
+      data: {
+        files: [
+          { role: 'structure', file_id: 'raw-file', urn: 'file:raw-file', download_url: '/api/v1/files/raw-file/download' },
+          { role: 'prepared', file_id: 'prep-file', urn: 'file:prep-file', download_url: '/api/v1/files/prep-file/download' }
+        ]
+      }
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    // 默认预览仍是原始结构入口
+    const initialFiles = JSON.parse(wrapper.get('[data-testid="preview-stub"]').attributes('data-files') || '[]')
+    expect(initialFiles.map((file: { id: string }) => file.id)).toEqual(['raw-file', 'prep-file'])
+
+    await wrapper.get('[data-testid="structure-ready-view-result"]').trigger('click')
+    await flushPromises()
+
+    const preview = wrapper.get('[data-testid="preview-stub"]')
+    expect(JSON.parse(preview.attributes('data-roles') || '[]')).toEqual(['prepared'])
+    expect(JSON.parse(preview.attributes('data-files') || '[]')).toEqual([
+      {
+        id: 'prep-file',
+        role: 'prepared',
+        url: '/api/v1/files/prep-file/download'
+      }
+    ])
+
+    await wrapper.get('[data-testid="structure-view-source-preview"]').trigger('click')
+    await flushPromises()
+    const restored = JSON.parse(wrapper.get('[data-testid="preview-stub"]').attributes('data-files') || '[]')
+    expect(restored.map((file: { id: string }) => file.id)).toEqual(['raw-file', 'prep-file'])
+  })
+
+  it('已就绪但预览清单加载失败时明确提示失败并支持重试', async () => {
+    await setupBackend({ prepared_urn: 'file:prep-file', prepared_file_id: 'prep-file' })
+    api.getStructurePdbManifest
+      .mockRejectedValueOnce({ response: { data: { message: '清单服务异常' } } })
+      .mockResolvedValueOnce({
+        data: {
+          files: [
+            { role: 'prepared', file_id: 'prep-file', urn: 'file:prep-file', download_url: '/api/v1/files/prep-file/download' }
+          ]
+        }
+      })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="structure-ready-view-result"]').trigger('click')
+    await flushPromises()
+
+    const missing = wrapper.get('[data-testid="structure-prepared-result-missing"]')
+    expect(missing.text()).toContain('targets.structure.preparedResultManifestFailed')
+    expect(missing.text()).toContain('清单服务异常')
+    expect(wrapper.find('[data-testid="preview-stub"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="structure-prepared-result-retry"]').trigger('click')
+    await flushPromises()
+    expect(api.getStructurePdbManifest).toHaveBeenCalledTimes(2)
+    const preview = wrapper.get('[data-testid="preview-stub"]')
+    expect(JSON.parse(preview.attributes('data-roles') || '[]')).toEqual(['prepared'])
+    expect(JSON.parse(preview.attributes('data-files') || '[]')[0]).toMatchObject({
+      id: 'prep-file',
+      role: 'prepared'
+    })
+  })
+
+  it('已就绪但清单中没有 prepared 文件时提示缺失，可切回原始结构预览', async () => {
+    await setupBackend({ prepared_urn: 'file:prep-file', prepared_file_id: 'prep-file' })
+    api.getStructurePdbManifest.mockResolvedValue({
+      data: {
+        files: [
+          { role: 'structure', file_id: 'raw-file', urn: 'file:raw-file', download_url: '/api/v1/files/raw-file/download' }
+        ]
+      }
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="structure-ready-view-result"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-prepared-result-missing-reason"]').text()).toContain(
+      'targets.structure.preparedResultMissing'
+    )
+    expect(wrapper.find('[data-testid="preview-stub"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="structure-view-source-preview"]').trigger('click')
+    await flushPromises()
+    const restored = JSON.parse(wrapper.get('[data-testid="preview-stub"]').attributes('data-files') || '[]')
+    expect(restored[0]).toMatchObject({ id: 'raw-file', role: 'structure' })
+  })
+
+  it('准备提交在途时刷新被禁用，不会释放提交锁导致重复提交', async () => {
+    await setupBackend()
+    let resolvePrepare!: (value: unknown) => void
+    api.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolvePrepare = resolve })
+    )
+    const wrapper = renderDetail()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'idle'
+    )
+
+    await wrapper.get('[data-testid="prepare-structure-button"]').trigger('click')
+    await flushPromises()
+    expect(api.prepareStructure).toHaveBeenCalledTimes(1)
+    expect(api.getStructure).toHaveBeenCalledTimes(1)
+
+    const refreshButton = wrapper.get('[data-testid="structure-refresh-button"]')
+    expect(refreshButton.attributes('disabled')).toBeDefined()
+    await refreshButton.trigger('click')
+    await flushPromises()
+    expect(api.getStructure).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="prepare-structure-button"]').trigger('click')
+    await flushPromises()
+    expect(api.prepareStructure).toHaveBeenCalledTimes(1)
+
+    resolvePrepare({
+      data: { task_id: 'task-inflight', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'preparing'
+    )
+  })
+
+  it('重新核实会重读最新结构、任务记录与预览文件清单', async () => {
+    await setupBackend()
+    api.lookupStructurePreparationTasks.mockResolvedValue({
+      tasks: [task({ id: 'task-ok', status: 'success' })],
+      truncated: false
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'unknown'
+    )
+    expect(api.getStructure).toHaveBeenCalledTimes(1)
+    expect(api.getStructurePdbManifest).toHaveBeenCalledTimes(1)
+    expect(api.lookupStructurePreparationTasks).toHaveBeenCalledTimes(1)
+
+    // 只改变服务端结构字段，任务记录保持原 success 终态
+    api.getStructure.mockResolvedValue({
+      data: structure({ prepared_urn: 'file:prep-file', prepared_file_id: 'prep-file' })
+    })
+    api.getStructurePdbManifest.mockResolvedValue({
+      data: {
+        files: [
+          { role: 'structure', file_id: 'raw-file', urn: 'file:raw-file', download_url: '/api/v1/files/raw-file/download' },
+          { role: 'prepared', file_id: 'prep-file', urn: 'file:prep-file', download_url: '/api/v1/files/prep-file/download' }
+        ]
+      }
+    })
+
+    await wrapper.get('[data-testid="structure-preparation-recheck"]').trigger('click')
+    await flushPromises()
+
+    expect(api.getStructure).toHaveBeenCalledTimes(2)
+    expect(api.getStructurePdbManifest).toHaveBeenCalledTimes(2)
+    expect(api.lookupStructurePreparationTasks).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'ready'
+    )
+    expect(wrapper.get('[data-testid="structure-preparation-task-link"]').attributes('data-to')).toBe(
+      '/tasks/task-ok'
+    )
+
+    await wrapper.get('[data-testid="structure-ready-view-result"]').trigger('click')
+    await flushPromises()
+    const preview = wrapper.get('[data-testid="preview-stub"]')
+    expect(JSON.parse(preview.attributes('data-roles') || '[]')).toEqual(['prepared'])
+    expect(JSON.parse(preview.attributes('data-files') || '[]')[0]).toMatchObject({
+      id: 'prep-file',
+      role: 'prepared'
+    })
+  })
+
+  it('归属链失败时展示业务错误原因并清理不可信查询参数', async () => {
+    await setupBackend()
+    routeState.query = { project_id: 'project-wrong', file_id: 'file-old' }
+    api.getTarget.mockRejectedValue({ response: { data: { message: '无项目访问权限' } } })
+    replaceMock.mockClear()
+
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="structure-context-error"]').text()).toContain('无项目访问权限')
+    expect(replaceMock).toHaveBeenCalledWith({ path: '/structures/s-1', query: {} })
   })
 })

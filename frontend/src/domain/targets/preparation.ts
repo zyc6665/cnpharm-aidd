@@ -19,6 +19,13 @@ export const PREPARATION_KEYWORD_LENGTH = 8
 const PREPARING_STATUSES = new Set(['pending', 'queued', 'running'])
 const FAILED_STATUSES = new Set(['failure', 'timeout', 'canceled', 'rejected'])
 
+/**
+ * 任务详情在领域内的独立模型。
+ *
+ * 不直接暴露后端 `Task`：领域需要把运行时的未知状态保留为 string，并允许部分
+ * 字段缺失；接口边界由 `api/targets.ts` 的显式适配器从 `Task` 逐字段映射而来，
+ * 不再用 `as` 断言连接接口响应。
+ */
 export interface PreparationTaskSnapshot {
   id: string
   status: string
@@ -37,6 +44,7 @@ export type PreparationUnknownReason =
   | 'detail_incomplete'
   | 'success_without_artifact'
   | 'unrecognized_status'
+  | 'submit_uncertain'
 
 export type StructurePreparationState =
   | { status: 'ready'; taskId: string | null; taskStatus: string | null }
@@ -47,6 +55,8 @@ export type StructurePreparationState =
       reason: PreparationUnknownReason
       taskId: string | null
       taskStatus: string | null
+      /** 可公开的业务错误原因（查询失败时来自后端 message，不含传输技术细节）。 */
+      detail?: string
     }
   | { status: 'idle'; taskId: null }
 
@@ -204,6 +214,8 @@ export interface ResolvePreparationStateInput {
   /** 查询到的任务详情；`null` 表示任务查询本身失败。 */
   tasks: readonly PreparationTaskSnapshot[] | null
   lookupTruncated?: boolean
+  /** 任务查询失败时可公开的业务原因；仅用于 unknown.lookup_failed 展示。 */
+  lookupErrorDetail?: string
   /** 后端提交回执/刚查到的任务，可作为后端真值参与判定（非本地缓存）。 */
   knownTask?: PreparationTaskSnapshot | null
 }
@@ -232,7 +244,10 @@ export function resolvePreparationState(
   }
 
   if (input.tasks === null && !input.knownTask) {
-    return { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null }
+    const detail = input.lookupErrorDetail?.trim()
+    return detail
+      ? { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null, detail }
+      : { status: 'unknown', reason: 'lookup_failed', taskId: null, taskStatus: null }
   }
 
   if (latest) {

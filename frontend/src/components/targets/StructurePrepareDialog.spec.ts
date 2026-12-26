@@ -9,7 +9,8 @@ const api = vi.hoisted(() => ({
   getTarget: vi.fn(),
   listStructures: vi.fn(),
   lookupStructurePreparationTasks: vi.fn(),
-  prepareStructure: vi.fn()
+  prepareStructure: vi.fn(),
+  getStructure: vi.fn()
 }))
 const messageMock = vi.hoisted(() => ({
   success: vi.fn(),
@@ -95,6 +96,7 @@ function setupOneStructure(structureOverrides: Record<string, unknown> = {}) {
     data: { items: [structure('s-1', structureOverrides)] }
   })
   api.lookupStructurePreparationTasks.mockResolvedValue({ tasks: [], truncated: false })
+  api.getStructure.mockImplementation(async (structureId: string) => ({ data: structure(structureId) }))
   api.prepareStructure.mockResolvedValue({
     data: { task_id: 'task-prep-1', status: 'queued', queue_position: 1, priority: 'normal' }
   })
@@ -358,6 +360,42 @@ describe('StructurePrepareDialog (U15/U16)', () => {
     await retryButton.trigger('click')
     await flushPromises()
     expect(wrapper.findAll('[data-testid="prepare-structure-option"]')).toHaveLength(1)
+  })
+
+  it('重新核实同步重读最新结构与任务，恢复已就绪状态', async () => {
+    setupOneStructure()
+    api.lookupStructurePreparationTasks.mockResolvedValue({
+      tasks: [
+        {
+          id: 'task-success',
+          status: 'success',
+          created_at: '2026-01-01T09:00:00Z',
+          domain: { kind: 'structure_preparation', structure_id: 's-1' }
+        }
+      ],
+      truncated: false
+    })
+    const wrapper = renderDialog()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'unknown'
+    )
+    expect(api.lookupStructurePreparationTasks).toHaveBeenCalledTimes(1)
+
+    api.getStructure.mockResolvedValueOnce({
+      data: structure('s-1', { prepared_urn: 'file:prep', prepared_file_id: 'prep' })
+    })
+    await wrapper.get('[data-testid="structure-preparation-recheck"]').trigger('click')
+    await flushPromises()
+
+    expect(api.getStructure).toHaveBeenCalledWith('s-1')
+    expect(api.lookupStructurePreparationTasks).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'ready'
+    )
+    expect(wrapper.get('[data-testid="structure-preparation-task-link"]').attributes('data-to')).toBe(
+      '/tasks/task-success'
+    )
   })
 
   it('准备提交失败给出可读错误且保留可选状态', async () => {

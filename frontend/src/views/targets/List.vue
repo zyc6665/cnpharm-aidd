@@ -8,7 +8,9 @@
 
     <AppPageHeader :title="t('targets.list.title')" :subtitle="t('targets.list.subtitle')">
       <template #actions>
-        <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
+        <a-button :loading="loading" data-testid="targets-refresh-button" @click="refreshAll">
+          {{ t('targets.refresh') }}
+        </a-button>
         <a-button
           data-testid="open-structure-prepare-button"
           @click="prepareDialogOpen = true"
@@ -36,7 +38,7 @@
       data-testid="targets-list-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.backToProject')"
       :to="`/projects/${projectId}`"
     />
@@ -213,6 +215,7 @@
   import TargetCreateModal from '@/components/targets/TargetCreateModal.vue'
   import TargetStructurePanel from '@/components/targets/TargetStructurePanel.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
+  import { getStructure } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
     structurePreparationInjectionKey,
@@ -248,6 +251,9 @@
   const pageSize = ref(DEFAULT_PAGE_SIZE)
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
+  let recheckSequence = 0
+  const recheckTokens = new Map<string, number>()
   const createModalOpen = ref(false)
   const openWithProtein = ref(false)
   const prepareDialogOpen = ref(false)
@@ -326,6 +332,10 @@
       )
       return
     }
+    if (result.reason === 'submit_uncertain') {
+      message.warning(t('targets.prepare.hint.unknown'))
+      return
+    }
     if (result.reason === 'missing_structure_file') {
       message.warning(t('targets.prepare.missingFileHint'))
       return
@@ -343,11 +353,33 @@
     }
   }
 
-  function handleRecheckStructure(structure: ProteinStructureDetail): void {
-    if (preparationSubmittingIds.value[structure.id]) {
+  async function handleRecheckStructure(structure: ProteinStructureDetail): Promise<void> {
+    if (
+      preparationSubmittingIds.value[structure.id] ||
+      preparationLoadingIds.value[structure.id]
+    ) {
       return
     }
-    void resolvePreparation(structure)
+    const token = ++recheckSequence
+    recheckTokens.set(structure.id, token)
+    try {
+      const response = await getStructure(structure.id)
+      if (recheckTokens.get(structure.id) !== token) {
+        return
+      }
+      // 重新核实必须用最新结构字段（可能已有 prepared 产物）+ 最新任务记录。
+      await resolvePreparation(response.data, { forceTaskLookup: true })
+    } catch (cause) {
+      if (recheckTokens.get(structure.id) === token) {
+        message.error(resolveTargetErrorMessage(cause, t('targets.loadFailed')))
+      }
+    }
+  }
+
+  /** 顶部刷新：同时重读展开项的靶点结构与任务状态（在途提交由控制器跳过）。 */
+  function refreshAll(): void {
+    treeRefreshToken.value += 1
+    void load()
   }
 
   function handleOpenImportFromTree(proteinId: string): void {
@@ -394,6 +426,7 @@
     const requestedProjectId = projectId.value
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     try {
       const response = await listTargets(requestedProjectId, {
         page: page.value,
@@ -407,11 +440,12 @@
         item => !item.project_id || item.project_id === requestedProjectId
       )
       total.value = response.data.total
-    } catch {
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq) || requestedProjectId !== projectId.value) {
         return
       }
       loadError.value = true
+      loadErrorDetail.value = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       targets.value = []
       total.value = 0
     } finally {
@@ -507,6 +541,8 @@
       expandedKeys.value = []
       prepareDialogOpen.value = false
       importModalOpen.value = false
+      recheckSequence += 1
+      recheckTokens.clear()
       void load()
     },
     { immediate: true }

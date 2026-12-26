@@ -1,5 +1,7 @@
+import { flushPromises } from '@vue/test-utils'
 import { effectScope, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AUTH_CLEARED_EVENT } from '@/utils/auth-storage'
 import {
   buildKnownPreparationTask,
   resolvePreparationState,
@@ -50,13 +52,21 @@ function task(overrides: Partial<PreparationTaskSnapshot> = {}): PreparationTask
   }
 }
 
+const queuedSubmission = {
+  data: { task_id: 'task-new', status: 'queued', queue_position: 1, priority: 'normal' }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(res => { resolve = res })
+  return { promise, resolve }
+}
+
 describe('useStructurePreparation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     permission.lookupStructurePreparationTasks.mockResolvedValue({ tasks: [], truncated: false })
-    permission.prepareStructure.mockResolvedValue({
-      data: { task_id: 'task-new', status: 'queued', queue_position: 1, priority: 'normal' }
-    })
+    permission.prepareStructure.mockResolvedValue(queuedSubmission)
   })
 
   it('refresh 时从后端重新推导四类状态，不使用旧内存状态冒充真值', async () => {
@@ -91,11 +101,14 @@ describe('useStructurePreparation', () => {
       reason: 'success_without_artifact'
     })
 
-    permission.lookupStructurePreparationTasks.mockRejectedValueOnce(new Error('503'))
+    permission.lookupStructurePreparationTasks.mockRejectedValueOnce({
+      response: { data: { message: '任务查询服务不可用' } }
+    })
     await preparation.resolve(structure())
     expect(preparation.states.value['structure-1']).toMatchObject({
       status: 'unknown',
-      reason: 'lookup_failed'
+      reason: 'lookup_failed',
+      detail: '任务查询服务不可用'
     })
   })
 
@@ -122,25 +135,26 @@ describe('useStructurePreparation', () => {
     expect(permission.prepareStructure).not.toHaveBeenCalled()
   })
 
-  it('未准备时提交准备只发一次请求，连续点击防重，状态以提交回执为后端真值', async () => {
+  it('未准备时提交前复核任务并只发一次 prepare 请求，连续点击防重', async () => {
     const preparation = useStructurePreparation('project-1')
     await preparation.resolve(structure())
     expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+    permission.lookupStructurePreparationTasks.mockClear()
 
-    let resolvePrepare!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolvePrepare = resolve })
-    )
+    const pending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pending.promise)
     const first = preparation.submit(structure())
     const second = preparation.submit(structure())
     const third = preparation.submit(structure())
-    expect(permission.prepareStructure).toHaveBeenCalledTimes(1)
     expect(await second).toEqual({ ok: false, reason: 'busy' })
     expect(await third).toEqual({ ok: false, reason: 'busy' })
+    await flushPromises()
 
-    resolvePrepare({
-      data: { task_id: 'task-new', status: 'queued', queue_position: 1, priority: 'normal' }
-    })
+    // 提交前复核一次活动任务，确认仍为未准备后才发出一次准备请求。
+    expect(permission.lookupStructurePreparationTasks).toHaveBeenCalledTimes(1)
+    expect(permission.prepareStructure).toHaveBeenCalledTimes(1)
+
+    pending.resolve(queuedSubmission)
     const firstResult = await first
     expect(firstResult).toMatchObject({ ok: true, taskId: 'task-new' })
     expect(preparation.states.value['structure-1']).toMatchObject({
@@ -151,7 +165,43 @@ describe('useStructurePreparation', () => {
     expect(preparation.isSubmitting('structure-1')).toBe(false)
   })
 
-  it('失败后允许重试；缺少结构文件时准确拦截', async () => {
+  it('提交前复核发现其他页面/标签已排队时阻止重复提交', async () => {
+    const preparation = useStructurePreparation('project-1')
+    await preparation.resolve(structure())
+    permission.lookupStructurePreparationTasks.mockResolvedValueOnce({
+      tasks: [task({ id: 'task-other-tab', status: 'queued' })],
+      truncated: false
+    })
+
+    const result = await preparation.submit(structure())
+    expect(result).toEqual({ ok: false, reason: 'in_progress' })
+    expect(permission.prepareStructure).not.toHaveBeenCalled()
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-other-tab'
+    })
+  })
+
+  it('提交前复核失败时转入未知并阻断提交，不误发准备请求', async () => {
+    const preparation = useStructurePreparation('project-1')
+    await preparation.resolve(structure())
+    permission.lookupStructurePreparationTasks.mockRejectedValueOnce({
+      response: { data: { message: '任务列表暂不可用' } }
+    })
+
+    const result = await preparation.submit(structure())
+    expect(result).toEqual({ ok: false, reason: 'unknown' })
+    expect(permission.prepareStructure).not.toHaveBeenCalled()
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'unknown',
+      reason: 'lookup_failed',
+      detail: '任务列表暂不可用'
+    })
+    expect(await preparation.submit(structure())).toEqual({ ok: false, reason: 'unknown' })
+    expect(permission.prepareStructure).not.toHaveBeenCalled()
+  })
+
+  it('失败状态允许重试；缺少结构文件时准确拦截', async () => {
     const preparation = useStructurePreparation('project-1')
     permission.lookupStructurePreparationTasks.mockResolvedValueOnce({
       tasks: [task({ status: 'failure', error_message: 'boom' })],
@@ -171,29 +221,59 @@ describe('useStructurePreparation', () => {
     expect(permission.prepareStructure).not.toHaveBeenCalled()
   })
 
-  it('准备提交失败不伪造失败任务状态，返回 submit_failed', async () => {
+  it('服务端明确拒绝保持 submit_failed；超时无响应转入未知且禁止直接重复提交', async () => {
     const preparation = useStructurePreparation('project-1')
     await preparation.resolve(structure())
-    permission.prepareStructure.mockRejectedValueOnce(new Error('network'))
-    const result = await preparation.submit(structure())
-    expect(result).toMatchObject({ ok: false, reason: 'submit_failed' })
+    permission.prepareStructure.mockRejectedValueOnce({
+      response: { status: 500, data: { message: '缺少工具版本' } }
+    })
+    const failed = await preparation.submit(structure())
+    expect(failed).toMatchObject({ ok: false, reason: 'submit_failed' })
     expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+
+    permission.prepareStructure.mockRejectedValueOnce({
+      isAxiosError: true,
+      code: 'ECONNABORTED',
+      message: 'timeout of 30000ms exceeded'
+    })
+    const uncertain = await preparation.submit(structure())
+    expect(uncertain).toMatchObject({ ok: false, reason: 'submit_uncertain' })
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'unknown',
+      reason: 'submit_uncertain',
+      taskId: null
+    })
+
+    const retry = await preparation.submit(structure())
+    expect(retry).toEqual({ ok: false, reason: 'unknown' })
+    expect(permission.prepareStructure).toHaveBeenCalledTimes(2)
+
+    // 重新核实以任务记录为准：服务端已收到则转回进行中。
+    permission.lookupStructurePreparationTasks.mockResolvedValueOnce({
+      tasks: [task({ id: 'task-accepted', status: 'running' })],
+      truncated: false
+    })
+    await preparation.resolve(structure())
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-accepted'
+    })
   })
 
   it('同一结构的迟到查询不覆盖新结果', async () => {
     const preparation = useStructurePreparation('project-1')
-    let resolveFirst!: (value: unknown) => void
-    let resolveSecond!: (value: unknown) => void
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
     permission.lookupStructurePreparationTasks
-      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
-      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
 
-    const first = preparation.resolve(structure())
-    const second = preparation.resolve(structure())
-    resolveSecond({ tasks: [task({ status: 'failure', error_message: 'new' })], truncated: false })
-    await second
-    resolveFirst({ tasks: [task({ status: 'running' })], truncated: false })
-    await first
+    const oldQuery = preparation.resolve(structure())
+    const newQuery = preparation.resolve(structure())
+    second.resolve({ tasks: [task({ status: 'failure', error_message: 'new' })], truncated: false })
+    await newQuery
+    first.resolve({ tasks: [task({ status: 'running' })], truncated: false })
+    await oldQuery
 
     expect(preparation.states.value['structure-1']).toMatchObject({
       status: 'failed',
@@ -205,13 +285,11 @@ describe('useStructurePreparation', () => {
     const projectId = ref('project-1')
     const preparation = useStructurePreparation(projectId)
     await preparation.resolve(structure())
-    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
 
-    let resolveOld!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolveOld = resolve })
-    )
+    const oldPending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => oldPending.promise)
     const oldSubmit = preparation.submit(structure())
+    await flushPromises()
     expect(preparation.isSubmitting('structure-1')).toBe(true)
 
     projectId.value = 'project-2'
@@ -223,24 +301,19 @@ describe('useStructurePreparation', () => {
       truncated: false
     })
     await preparation.resolve(structure())
-    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
-
-    let resolveNew!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolveNew = resolve })
-    )
+    const newPending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => newPending.promise)
     const newSubmit = preparation.submit(structure())
+    await flushPromises()
     expect(permission.prepareStructure).toHaveBeenCalledTimes(2)
     expect(preparation.isSubmitting('structure-1')).toBe(true)
 
-    resolveOld({
-      data: { task_id: 'task-old-scope', status: 'queued', queue_position: 1, priority: 'normal' }
-    })
+    oldPending.resolve(queuedSubmission)
     expect(await oldSubmit).toEqual({ ok: false, reason: 'stale' })
     expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
     expect(preparation.isSubmitting('structure-1')).toBe(true)
 
-    resolveNew({
+    newPending.resolve({
       data: { task_id: 'task-new-scope', status: 'queued', queue_position: 1, priority: 'normal' }
     })
     expect(await newSubmit).toMatchObject({ ok: true, taskId: 'task-new-scope' })
@@ -256,19 +329,39 @@ describe('useStructurePreparation', () => {
     const preparation = useStructurePreparation(projectId)
     await preparation.resolve(structure())
 
-    let resolveOld!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolveOld = resolve })
-    )
-    const pending = preparation.submit(structure())
+    const pending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pending.promise)
+    const inFlight = preparation.submit(structure())
+    await flushPromises()
 
     projectId.value = ''
-    resolveOld({
+    pending.resolve({
       data: { task_id: 'task-logout', status: 'queued', queue_position: 1, priority: 'normal' }
     })
-    expect(await pending).toEqual({ ok: false, reason: 'stale' })
+    expect(await inFlight).toEqual({ ok: false, reason: 'stale' })
     expect(preparation.states.value).toEqual({})
     expect(preparation.submittingIds.value).toEqual({})
+  })
+
+  it('AUTH_CLEARED_EVENT 认证清理时作废在途回执并释放提交标记', async () => {
+    const preparation = useStructurePreparation('project-1')
+    await preparation.resolve(structure())
+
+    const pending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pending.promise)
+    const inFlight = preparation.submit(structure())
+    await flushPromises()
+    expect(preparation.isSubmitting('structure-1')).toBe(true)
+
+    window.dispatchEvent(new CustomEvent(AUTH_CLEARED_EVENT))
+    expect(preparation.states.value).toEqual({})
+    expect(preparation.submittingIds.value).toEqual({})
+
+    pending.resolve({
+      data: { task_id: 'task-auth-cleared', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await inFlight).toEqual({ ok: false, reason: 'stale' })
+    expect(preparation.states.value).toEqual({})
   })
 
   it('组件卸载（作用域销毁）后在途回执不写状态', async () => {
@@ -279,19 +372,17 @@ describe('useStructurePreparation', () => {
       preparation = useStructurePreparation(projectId)
     })
     await preparation.resolve(structure())
-    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
 
-    let resolveOld!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolveOld = resolve })
-    )
-    const pending = preparation.submit(structure())
+    const pending = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pending.promise)
+    const inFlight = preparation.submit(structure())
+    await flushPromises()
     scope.stop()
 
-    resolveOld({
+    pending.resolve({
       data: { task_id: 'task-unmounted', status: 'queued', queue_position: 1, priority: 'normal' }
     })
-    expect(await pending).toEqual({ ok: false, reason: 'stale' })
+    expect(await inFlight).toEqual({ ok: false, reason: 'stale' })
     expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
     expect(await preparation.submit(structure())).toEqual({ ok: false, reason: 'stale' })
   })
@@ -300,18 +391,19 @@ describe('useStructurePreparation', () => {
     const preparation = useStructurePreparation('project-1')
     await preparation.resolve(structure())
 
-    let resolveLookup!: (value: unknown) => void
-    permission.lookupStructurePreparationTasks.mockImplementationOnce(
-      () => new Promise(resolve => { resolveLookup = resolve })
-    )
-    const oldQuery = preparation.resolve(structure())
+    const oldLookup = deferred<unknown>()
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(() => oldLookup.promise)
+    const staleQuery = preparation.resolve(structure())
+    permission.lookupStructurePreparationTasks.mockResolvedValueOnce({
+      tasks: [],
+      truncated: false
+    })
 
-    let resolvePrepare!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolvePrepare = resolve })
-    )
+    const pendingPrepare = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pendingPrepare.promise)
     const pendingSubmit = preparation.submit(structure())
-    resolvePrepare({
+    await flushPromises()
+    pendingPrepare.resolve({
       data: { task_id: 'task-submitted', status: 'queued', queue_position: 1, priority: 'normal' }
     })
     expect(await pendingSubmit).toMatchObject({ ok: true, taskId: 'task-submitted' })
@@ -320,11 +412,11 @@ describe('useStructurePreparation', () => {
       taskId: 'task-submitted'
     })
 
-    resolveLookup({
+    oldLookup.resolve({
       tasks: [task({ id: 'task-stale-query', status: 'failure', error_message: '旧查询' })],
       truncated: false
     })
-    expect(await oldQuery).toMatchObject({ status: 'preparing', taskId: 'task-submitted' })
+    expect(await staleQuery).toMatchObject({ status: 'preparing', taskId: 'task-submitted' })
     expect(preparation.states.value['structure-1']).toMatchObject({
       status: 'preparing',
       taskId: 'task-submitted'
@@ -335,18 +427,15 @@ describe('useStructurePreparation', () => {
     const preparation = useStructurePreparation('project-1')
     await preparation.resolve(structure())
 
-    let resolvePrepare!: (value: unknown) => void
-    permission.prepareStructure.mockImplementationOnce(
-      () => new Promise(resolve => { resolvePrepare = resolve })
-    )
+    const pendingPrepare = deferred<typeof queuedSubmission>()
+    permission.prepareStructure.mockImplementationOnce(() => pendingPrepare.promise)
     const pendingSubmit = preparation.submit(structure())
+    await flushPromises()
 
-    let resolveLookup!: (value: unknown) => void
-    permission.lookupStructurePreparationTasks.mockImplementationOnce(
-      () => new Promise(resolve => { resolveLookup = resolve })
-    )
+    const newLookup = deferred<unknown>()
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(() => newLookup.promise)
     const newQuery = preparation.resolve(structure())
-    resolveLookup({
+    newLookup.resolve({
       tasks: [task({ id: 'task-new-query', status: 'running' })],
       truncated: false
     })
@@ -356,7 +445,7 @@ describe('useStructurePreparation', () => {
       taskId: 'task-new-query'
     })
 
-    resolvePrepare({
+    pendingPrepare.resolve({
       data: { task_id: 'task-old-receipt', status: 'queued', queue_position: 1, priority: 'normal' }
     })
     expect(await pendingSubmit).toEqual({ ok: false, reason: 'stale' })
@@ -369,13 +458,11 @@ describe('useStructurePreparation', () => {
   it('提交内部状态查询期间换项目：不写状态且不发准备请求', async () => {
     const projectId = ref('project-1')
     const preparation = useStructurePreparation(projectId)
-    let resolveLookup!: (value: unknown) => void
-    permission.lookupStructurePreparationTasks.mockImplementationOnce(
-      () => new Promise(resolve => { resolveLookup = resolve })
-    )
+    const lookup = deferred<unknown>()
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(() => lookup.promise)
     const pending = preparation.submit(structure())
     projectId.value = 'project-2'
-    resolveLookup({ tasks: [], truncated: false })
+    lookup.resolve({ tasks: [], truncated: false })
 
     expect(await pending).toEqual({ ok: false, reason: 'stale' })
     expect(permission.prepareStructure).not.toHaveBeenCalled()

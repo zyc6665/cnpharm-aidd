@@ -17,7 +17,7 @@
     </div>
 
     <div v-else-if="loadError" class="prepare-error" data-testid="prepare-dialog-load-error">
-      <span>{{ t('targets.prepare.loadFailed') }}</span>
+      <span>{{ loadErrorDetail || t('targets.prepare.loadFailed') }}</span>
       <a-button size="small" @click="loadInventory">{{ t('targets.prepare.retry') }}</a-button>
     </div>
 
@@ -136,6 +136,7 @@
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import StructurePreparationStatus from '@/components/targets/StructurePreparationStatus.vue'
+  import { getStructure } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
     structurePreparationInjectionKey,
@@ -184,9 +185,11 @@
   const inventory = ref<ProjectStructureInventory | null>(null)
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
   const selectedStructureId = ref('')
   const selectError = ref('')
   const submitError = ref('')
+  const recheckRequests = useRequestSequence()
 
   const selectedEntry = computed(() =>
     inventory.value?.entries.find(
@@ -270,6 +273,7 @@
     const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     selectError.value = ''
     submitError.value = ''
     try {
@@ -282,12 +286,13 @@
         result.entries.length === 1 ? result.entries[0]!.structure.id : ''
       // 不重置共享控制器：清空会丢掉列表侧在途提交的状态与令牌，反而放过重复提交。
       void resolveMany(result.entries.map(entry => entry.structure))
-    } catch {
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
       inventory.value = null
       loadError.value = true
+      loadErrorDetail.value = resolveTargetErrorMessage(cause, t('targets.prepare.loadFailed'))
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false
@@ -311,13 +316,33 @@
     submitError.value = ''
   }
 
-  function handleRecheck(structure: ProteinStructureDetail): void {
+  async function handleRecheck(structure: ProteinStructureDetail): Promise<void> {
     if (submitting.value) {
       return
     }
     selectError.value = ''
     submitError.value = ''
-    void resolve(structure)
+    const requestSeq = recheckRequests.next()
+    try {
+      const response = await getStructure(structure.id)
+      if (!recheckRequests.isCurrent(requestSeq)) {
+        return
+      }
+      const fresh = response.data
+      if (inventory.value) {
+        inventory.value = {
+          ...inventory.value,
+          entries: inventory.value.entries.map(entry =>
+            entry.structure.id === fresh.id ? { ...entry, structure: fresh } : entry
+          )
+        }
+      }
+      await resolve(fresh, { forceTaskLookup: true })
+    } catch (cause) {
+      if (recheckRequests.isCurrent(requestSeq)) {
+        message.error(resolveTargetErrorMessage(cause, t('targets.loadFailed')))
+      }
+    }
   }
 
   function handleCancel(): void {
@@ -384,6 +409,9 @@
       return
     }
     if (result.reason === 'busy' || result.reason === 'stale') {
+      return
+    }
+    if (result.reason === 'submit_uncertain') {
       return
     }
     const latestState = states.value[entry.structure.id]

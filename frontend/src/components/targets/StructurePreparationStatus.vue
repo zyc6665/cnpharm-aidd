@@ -113,7 +113,13 @@
       return ''
     }
     if (displayStatus.value === 'unknown' && props.state?.status === 'unknown') {
-      return `${t('targets.prepare.hint.unknown')} ${t(`targets.prepare.reason.${props.state.reason}`)}`
+      return [
+        t('targets.prepare.hint.unknown'),
+        t(`targets.prepare.reason.${props.state.reason}`),
+        props.state.detail ?? ''
+      ]
+        .filter(Boolean)
+        .join(' ')
     }
     return t(`targets.prepare.hint.${displayStatus.value}`)
   })
