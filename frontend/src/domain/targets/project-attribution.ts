@@ -96,6 +96,23 @@ export function buildTargetDetailPath(targetId: string, projectId = ''): string 
   return appendProjectQuery(`/targets/${encodeURIComponent(targetId)}`, projectId)
 }
 
+/** 深链：进入靶点详情并直接打开指定蛋白的结构导入弹窗。 */
+export function buildTargetImportPath(
+  targetId: string,
+  proteinId: string,
+  projectId = ''
+): string {
+  return appendProjectQuery(
+    `/targets/${encodeURIComponent(targetId)}?import=${encodeURIComponent(proteinId)}`,
+    projectId
+  )
+}
+
+/** 深链：进入靶点详情并直接打开新增蛋白弹窗。 */
+export function buildTargetAddProteinPath(targetId: string, projectId = ''): string {
+  return appendProjectQuery(`/targets/${encodeURIComponent(targetId)}?addProtein=1`, projectId)
+}
+
 export function buildProteinPredictPath(proteinId: string, projectId = ''): string {
   return appendProjectQuery(`/proteins/${encodeURIComponent(proteinId)}/predict`, projectId)
 }
