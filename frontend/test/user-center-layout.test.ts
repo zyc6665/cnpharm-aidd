@@ -50,3 +50,16 @@ test('收藏旧链保留为受保护路由，收藏迁至工具页签', () => {
   assert.equal(existsSync(resolve(rootDir, 'src/views/user/Favorites.vue')), true)
   assert.equal(toolsSource.includes('value="favorites"'), true)
 })
+
+test('退出接口超时或 5xx 时区分提示，不虚报退出成功；401 按退出处理', () => {
+  const shellSource = readSource('src/components/layout/AppShell.vue')
+  const userStoreSource = readSource('src/stores/user.ts')
+
+  // 只有服务端确认注销或 401 才提示成功；仅本地退出时用 warning 明确告知。
+  assert.equal(shellSource.includes('logoutFeedbackKey'), true)
+  assert.equal(shellSource.includes("outcome === 'local_only'"), true)
+  assert.equal(shellSource.includes('message.warning'), true)
+  assert.equal(shellSource.includes('message.success'), true)
+  assert.equal(userStoreSource.includes('classifyLogoutError'), true)
+  assert.equal(userStoreSource.includes('return outcome'), true)
+})

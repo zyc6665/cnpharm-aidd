@@ -1000,6 +1000,8 @@ export default {
     goLogin: 'Sign in now',
     loginSuccess: 'Login successful',
     logoutSuccess: 'Logout successful',
+    logoutLocalOnly:
+      'Signed out on this device, but the server could not be reached to revoke the session (timeout or server error). This browser may still hold valid credentials. Reopen the page later to confirm you are signed out, or contact an administrator to clear the session.',
     loginRequired: 'Please login first',
     ssoTitle: 'Single sign-on',
     ssoPortal: 'Sign in with unified portal',

@@ -998,6 +998,8 @@ export default {
     goLogin: '立即登录',
     loginSuccess: '登录成功',
     logoutSuccess: '退出成功',
+    logoutLocalOnly:
+      '已清除本机登录状态，但未能通知服务器注销会话（网络超时或服务异常），当前浏览器可能仍保留有效登录凭据。请稍后重新打开页面确认已退出，或联系管理员协助清理会话。',
     loginRequired: '请先登录',
     ssoTitle: '统一身份认证',
     ssoPortal: '统一认证门户登录',

@@ -70,8 +70,10 @@ export const refreshToken = (): Promise<ApiResponse<AuthTokens | { access_token?
 }
 
 // 登出（后端清除 Cookie）
+// 失败由 user store / AppShell 统一给出可理解提示（401 按已退出，超时或 5xx 提示会话可能仍有效），
+// 这里静默是为了避免再弹一条通用错误干扰用户判断。
 export const logout = (): Promise<ApiResponse<null>> => {
-  return post<null>('/auth/logout')
+  return post<null>('/auth/logout', undefined, { silent: true })
 }
 
 // 获取当前用户信息（Cookie 会话有效即可返回，无需前端持有 token）

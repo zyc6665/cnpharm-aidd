@@ -13,6 +13,7 @@ import {
 } from '@/api/auth'
 import { AUTH_CLEARED_EVENT, clearTokens } from '@/api/request'
 import { getCsrfToken } from '@/utils/cookies'
+import { classifyLogoutError, type LogoutOutcome } from '@/domain/auth/logout'
 
 export const useUserStore = defineStore('user', () => {
   // State：不再持有 access/refresh token，登录态以 Cookie 会话 + userInfo 为准
@@ -113,15 +114,19 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
-  const logout = async () => {
+  const logout = async (): Promise<LogoutOutcome> => {
+    let outcome: LogoutOutcome = 'completed'
     try {
       await apiLogout()
-    } catch {
-      // 忽略退出登录的错误（如 401），因为无论如何都要清除本地数据
+    } catch (error) {
+      // 401：会话已失效，按退出成功处理。
+      // 超时/网络中断/5xx：本地态仍要清，但服务端 Cookie 可能仍有效，不能虚报成功。
+      outcome = classifyLogoutError(error)
     } finally {
       clearTokens()
       clearLocalAuthState()
     }
+    return outcome
   }
 
   const fetchUserInfo = async () => {

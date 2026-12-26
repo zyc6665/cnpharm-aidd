@@ -198,6 +198,7 @@ import CommandPalette from '@/components/common/CommandPalette.vue'
 import DownloadTrayDrawer from '@/components/layout/DownloadTrayDrawer.vue'
 import SidebarProjectContext from '@/components/layout/SidebarProjectContext.vue'
 import { PLATFORM_NAME, PLATFORM_SHORT_NAME } from '@/config/brand'
+import { logoutFeedbackKey } from '@/domain/auth/logout'
 import { useDownloadHistory } from '@/utils/download-history'
 
 const { t } = useI18n()
@@ -283,8 +284,14 @@ function handleLogout() {
     okText: t('common.confirm'),
     cancelText: t('common.cancel'),
     onOk: async () => {
-      await userStore.logout()
-      message.success(t('auth.logoutSuccess'))
+      const outcome = await userStore.logout()
+      const feedbackKey = logoutFeedbackKey(outcome)
+      if (outcome === 'local_only') {
+        // 服务端未确认注销：本地已清，但 Cookie 可能仍有效，明确告知而不是报成功。
+        message.warning({ content: t(feedbackKey), duration: 6 })
+      } else {
+        message.success(t(feedbackKey))
+      }
       await router.push('/')
     },
   })
