@@ -7,7 +7,10 @@ import {
   formatProjectResourceTime,
   getProjectArtifactTypeLabel,
   getProjectOverviewStatCards,
-  resolveProjectArtifactFilterPreset
+  getProjectStatusLabelKey,
+  isProjectEmpty,
+  resolveProjectArtifactFilterPreset,
+  resolveProjectContinueEntry
 } from './overview'
 
 function artifact(overrides: Partial<TypedArtifact> = {}): TypedArtifact {
@@ -100,4 +103,97 @@ test('项目 Artifact 常用筛选预设映射到后端检索参数', () => {
 test('项目 Artifact 筛选预设可从 URL key 恢复', () => {
   assert.equal(resolveProjectArtifactFilterPreset('molp_pc').params?.metadata_model_name, 'MolP-PC')
   assert.equal(resolveProjectArtifactFilterPreset('missing').key, 'recent')
+})
+
+test('U09 状态标签统一映射为 i18n 键，未知值落到状态未知', () => {
+  assert.equal(getProjectStatusLabelKey('success'), 'projectWorkspace.status.success')
+  assert.equal(getProjectStatusLabelKey('ACTIVE'), 'projectWorkspace.status.active')
+  assert.equal(getProjectStatusLabelKey(' Running '), 'projectWorkspace.status.running')
+  assert.equal(getProjectStatusLabelKey('weird'), 'projectWorkspace.status.unknown')
+  assert.equal(getProjectStatusLabelKey(null), 'projectWorkspace.status.unknown')
+})
+
+test('U09 空项目判定与继续入口优先级', () => {
+  const baseCounts = {
+    artifacts: 0,
+    tasks: 0,
+    workflows: 0,
+    targets: 0,
+    structures: 0,
+    pockets: 0,
+    candidates: 0,
+    candidate_sets: 0
+  }
+  const project = {
+    id: 'project-1',
+    organization_id: 'organization-1',
+    created_by: 'user-1',
+    name: 'Empty',
+    status: 'active' as const,
+    model_policy: {},
+    data_policy: {},
+    role: 'owner' as const,
+    membership: { id: 'm-1', role: 'owner' as const },
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z'
+  }
+
+  const emptyOverview = {
+    project,
+    counts: baseCounts,
+    artifacts: [],
+    tasks: [],
+    workflows: []
+  }
+  assert.equal(isProjectEmpty(emptyOverview), true)
+  assert.equal(resolveProjectContinueEntry(emptyOverview), null)
+
+  const withTask = {
+    ...emptyOverview,
+    counts: { ...baseCounts, tasks: 1 },
+    tasks: [
+      {
+        id: 'task-1',
+        name: '口袋识别',
+        status: 'running' as const,
+        progress: 10,
+        tool_id: 'tool-1',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z'
+      }
+    ]
+  }
+  assert.equal(isProjectEmpty(withTask), false)
+  const taskEntry = resolveProjectContinueEntry(withTask)
+  assert.equal(taskEntry?.kind, 'task')
+  assert.equal(taskEntry?.to, '/projects/project-1/tasks/task-1')
+  assert.equal(taskEntry?.params?.name, '口袋识别')
+
+  const withArtifacts = {
+    ...emptyOverview,
+    counts: { ...baseCounts, artifacts: 2 },
+    artifacts: [artifact(), artifact({ id: 'artifact-2' })]
+  }
+  const artifactEntry = resolveProjectContinueEntry(withArtifacts)
+  assert.equal(artifactEntry?.kind, 'artifacts')
+  assert.equal(artifactEntry?.to, '/projects/project-1/results')
+  assert.equal(artifactEntry?.params?.count, 2)
+
+  const withWorkflow = {
+    ...emptyOverview,
+    counts: { ...baseCounts, workflows: 1 },
+    workflows: [
+      {
+        id: 'wf-1',
+        name: '流程',
+        status: 'draft',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z'
+      }
+    ]
+  }
+  assert.equal(resolveProjectContinueEntry(withWorkflow)?.kind, 'workflow')
+
+  const withTargets = { ...emptyOverview, counts: { ...baseCounts, targets: 1 } }
+  assert.equal(resolveProjectContinueEntry(withTargets)?.kind, 'targets')
 })

@@ -6,7 +6,10 @@ import {
   buildProjectDecisionsPath,
   buildProjectDesignPath,
   buildProjectFlowViewTabs,
+  buildProjectGuidedPath,
+  buildProjectStructurePreparePath,
   buildProjectTaskPath,
+  buildProjectToolShortcuts,
   buildProjectWorkflowPath,
   buildProjectWorkspaceNavItems,
   isProjectWorkspaceNavItemActive
@@ -65,6 +68,25 @@ test('二级视图切换覆盖数据与产物、候选与决策、单步工具�
     ]
   )
   assert.equal(buildProjectDecisionsPath('project-1'), '/projects/project-1/decisions')
+})
+
+test('U40 项目首页七个工具入口均带项目编号，结构准备与流程引导路径固定', () => {
+  const shortcuts = buildProjectToolShortcuts('project 1')
+  assert.equal(shortcuts.length, 7)
+  assert.deepEqual(
+    shortcuts.map(item => item.key),
+    ['structurePredict', 'pocketPredict', 'molecules', 'peptides', 'screen', 'predict', 'md']
+  )
+  for (const shortcut of shortcuts) {
+    assert.equal(shortcut.to.includes('project_id=project%201'), true, shortcut.to)
+  }
+  assert.equal(buildProjectStructurePreparePath('project 1'), '/projects/project%201/targets?prepare=1')
+  assert.equal(
+    buildProjectGuidedPath('project 1', 'structure'),
+    '/design?project_id=project%201&focus=structure'
+  )
+  // 没有项目编号时不生成入口，避免出现无归属的工具链接。
+  assert.deepEqual(buildProjectToolShortcuts(''), [])
 })
 
 test('项目任务路径编码 project_id，画布编排仍保留项目路由', () => {
