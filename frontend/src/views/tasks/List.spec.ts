@@ -306,4 +306,28 @@ describe('TaskCenter List 最近已完成筛选', () => {
     }))
     wrapper.unmount()
   })
+
+  it('最近已完成叠加设计任务筛选时，清除筛选保留设计任务筛选参数', async () => {
+    mocks.route.query = { type: 'design', view: 'recent_results' }
+    const wrapper = mountList()
+    await flushPromises()
+
+    expect(mocks.tasksStore.fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: 'recent_results',
+      tool_slugs: [...ALL_DESIGN_TOOL_SLUGS],
+    }))
+    expect(wrapper.find('[data-testid="tasks-recent-results-filter"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="tasks-recent-results-filter"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.router.replace).toHaveBeenCalledWith({ query: { type: 'design' } })
+    expect(mocks.tasksStore.fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: 'all',
+      page: 1,
+      tool_slugs: [...ALL_DESIGN_TOOL_SLUGS],
+    }))
+    expect(wrapper.find('[data-testid="tasks-recent-results-filter"]').exists()).toBe(false)
+    expect(wrapper.findComponent(ATabsStub).props('activeKey')).toBe('all')
+  })
 })
