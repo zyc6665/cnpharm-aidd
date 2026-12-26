@@ -1054,6 +1054,11 @@ export default {
       contextError: '暂时无法确认该资源的所属项目',
       contextErrorHint: '请刷新重试；确认归属前不会展示其他项目的数据。',
     },
+    createProject: {
+      createOnly: '仅创建项目',
+      createAndAddTarget: '创建并添加靶点',
+      createAndAddHint: '创建后直接进入靶点页，并展开首条蛋白录入表单。',
+    },
     list: {
       title: '靶点与结构',
       subtitle: '管理项目下的靶点、蛋白序列与结构',

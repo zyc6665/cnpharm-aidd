@@ -1057,6 +1057,11 @@ export default {
       contextError: 'Could not confirm which project owns this resource yet',
       contextErrorHint: 'Refresh and retry; no data from other projects is shown before ownership is confirmed.',
     },
+    createProject: {
+      createOnly: 'Create project only',
+      createAndAddTarget: 'Create and add target',
+      createAndAddHint: 'After creation, go straight to the targets page with the first protein form ready.',
+    },
     list: {
       title: 'Targets & Structures',
       subtitle: 'Manage targets, protein sequences and structures in this project',

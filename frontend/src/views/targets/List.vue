@@ -142,7 +142,7 @@
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue'
-  import { useRoute, useRouter } from 'vue-router'
+  import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
@@ -155,7 +155,10 @@
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
-  import { buildTargetDetailPath } from '@/domain/targets/project-attribution'
+  import {
+    buildTargetDetailPath,
+    normalizeQueryText
+  } from '@/domain/targets/project-attribution'
   import {
     formatOptionalText,
     formatTargetDateTime,
@@ -243,6 +246,24 @@
     createModalOpen.value = true
   }
 
+  /**
+   * 项目弹窗/项目首页的快捷入口 `/projects/:projectId/targets?prepare=1`：
+   * 直接展开「新建靶点 + 首条蛋白」表单；消费后从网址移除 prepare，
+   * 取消后刷新不会反复弹出，列表上的连续录入入口仍可继续添加。
+   */
+  function consumePrepareQuery(): boolean {
+    if (normalizeQueryText(route.query?.prepare) !== '1') {
+      return false
+    }
+    const nextQuery: Record<string, unknown> = { ...(route.query ?? {}) }
+    delete nextQuery.prepare
+    void router.replace({
+      path: route.path || `/projects/${projectId.value}/targets`,
+      query: nextQuery as LocationQueryRaw
+    })
+    return true
+  }
+
   /** 靶点已落库、蛋白可能还在保存：先刷新列表，取消后也能看到刚建的靶点。 */
   function handleTargetCreatedEarly() {
     void load()
@@ -289,6 +310,16 @@
     () => {
       page.value = 1
       void load()
+    },
+    { immediate: true }
+  )
+
+  watch(
+    () => normalizeQueryText(route.query?.prepare),
+    value => {
+      if (value === '1' && consumePrepareQuery()) {
+        openCreateModalWithProtein()
+      }
     },
     { immediate: true }
   )

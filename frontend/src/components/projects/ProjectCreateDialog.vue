@@ -3,12 +3,11 @@
     :open="open"
     :title="t('workspace.createProject')"
     :confirm-loading="submitting"
-    :ok-text="t('common.create')"
-    :cancel-text="t('common.cancel')"
-    @ok="submit"
+    :mask-closable="false"
+    @ok="submit('only')"
     @cancel="close"
   >
-    <a-form layout="vertical" @submit.prevent="submit">
+    <a-form layout="vertical" @submit.prevent="submit('only')">
       <a-form-item
         :label="t('workspace.project.name')"
         :validate-status="nameError ? 'error' : undefined"
@@ -19,6 +18,7 @@
           v-model:value="name"
           :maxlength="160"
           :placeholder="t('workspace.project.namePlaceholder')"
+          data-testid="project-name-input"
           @input="nameError = ''"
         />
       </a-form-item>
@@ -28,10 +28,41 @@
           :maxlength="20000"
           :rows="4"
           :placeholder="t('workspace.project.goalPlaceholder')"
+          data-testid="project-goal-input"
         />
       </a-form-item>
       <a-alert v-if="submitError" type="error" show-icon :message="submitError" />
+      <p class="create-hint" data-testid="project-create-hint">
+        {{ t('targets.createProject.createAndAddHint') }}
+      </p>
     </a-form>
+
+    <template #footer>
+      <a-button
+        data-testid="project-create-cancel"
+        :disabled="submitting"
+        @click="close"
+      >
+        {{ t('common.cancel') }}
+      </a-button>
+      <a-button
+        data-testid="project-create-only"
+        :loading="submitting && submitMode === 'only'"
+        :disabled="submitting && submitMode !== 'only'"
+        @click="submit('only')"
+      >
+        {{ t('targets.createProject.createOnly') }}
+      </a-button>
+      <a-button
+        type="primary"
+        data-testid="project-create-and-add-target"
+        :loading="submitting && submitMode === 'targets'"
+        :disabled="submitting && submitMode !== 'targets'"
+        @click="submit('targets')"
+      >
+        {{ t('targets.createProject.createAndAddTarget') }}
+      </a-button>
+    </template>
   </a-modal>
 </template>
 
@@ -41,10 +72,15 @@ import { useI18n } from 'vue-i18n'
 import { createProject } from '@/api/projects'
 import type { ResearchProject } from '@/types/projects'
 
+type CreateProjectMode = 'only' | 'targets'
+
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
+  // 兼容既有调用方：仅创建与「创建并添加靶点」都会先发出 created(project)。
   created: [project: ResearchProject]
+  // 连续录入入口：项目已创建，调用方可跳转 `/projects/:projectId/targets?prepare=1`。
+  'create-and-add-target': [project: ResearchProject]
 }>()
 
 const { t } = useI18n()
@@ -53,27 +89,40 @@ const goal = ref('')
 const nameError = ref('')
 const submitError = ref('')
 const submitting = ref(false)
+const submitMode = ref<CreateProjectMode | null>(null)
 
-watch(() => props.open, value => {
-  if (value) {
-    name.value = ''
-    goal.value = ''
-    nameError.value = ''
-    submitError.value = ''
+watch(
+  () => props.open,
+  value => {
+    if (value) {
+      name.value = ''
+      goal.value = ''
+      nameError.value = ''
+      submitError.value = ''
+      submitMode.value = null
+    }
   }
-})
+)
 
-const close = () => emit('update:open', false)
+const close = () => {
+  if (submitting.value) {
+    return
+  }
+  emit('update:open', false)
+}
 
-async function submit() {
+async function submit(mode: CreateProjectMode = 'only') {
+  if (submitting.value) {
+    return
+  }
   const normalizedName = name.value.trim()
   if (!normalizedName) {
     nameError.value = t('workspace.project.nameRequired')
     return
   }
-  if (submitting.value) return
 
   submitting.value = true
+  submitMode.value = mode
   submitError.value = ''
   try {
     const response = await createProject({
@@ -81,12 +130,25 @@ async function submit() {
       ...(goal.value.trim() ? { goal: goal.value.trim() } : {})
     })
     emit('created', response.data)
-    close()
+    if (mode === 'targets') {
+      emit('create-and-add-target', response.data)
+    }
+    emit('update:open', false)
   } catch {
     submitError.value = t('workspace.project.createFailed')
   } finally {
     submitting.value = false
+    submitMode.value = null
   }
 }
 </script>
 
+<style scoped lang="less">
+  @import '@/assets/styles/variables.less';
+
+  .create-hint {
+    margin: @spacing-sm 0 0;
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+</style>
