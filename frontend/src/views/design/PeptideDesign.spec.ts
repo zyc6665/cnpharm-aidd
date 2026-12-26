@@ -798,4 +798,73 @@ describe('PeptideDesign', () => {
     expect(hidden('peptide-upload-structure-name')).toBe(true)
     expect(blocked()).toBe(true)
   })
+
+  it('aborts leftover upload when project switches during upload and never submits to the new project', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+      { id: 'project-b', name: 'Project B', role: 'owner', status: 'active' }
+    ])
+    wrapper = mountPage()
+    await flushPromises()
+    await selectModel(POCKETXMOL)
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload('peptide-upload-structure', structureFile('a.pdb', 'ATOM      1  CA  ALA A   1 0.0 0.0 0.0\nEND\n'))
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await get('molecule-center-x').setValue('1')
+    await get('molecule-center-y').setValue('2')
+    await get('molecule-center-z').setValue('3')
+    await flushPromises()
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    mocks.upload.mockImplementation(
+      () => new Promise(resolve => { resolveUpload = resolve })
+    )
+    await submit().trigger('click')
+    await flushPromises()
+
+    // 上传途中切到 B（再切回 A 也应保持作废）：旧上传回执不能触发提交或跳转。
+    await (wrapper.vm as unknown as { handleProjectSelect: (id: string) => void }).handleProjectSelect('project-b')
+    await flushPromises()
+    await (wrapper.vm as unknown as { handleProjectSelect: (id: string) => void }).handleProjectSelect('project')
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(mocks.submit).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
+
+  it('ignores a stale submit response after switching project and back during the request', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+      { id: 'project-b', name: 'Project B', role: 'owner', status: 'active' }
+    ])
+    wrapper = mountPage()
+    await flushPromises()
+    await selectModel(POCKETXMOL)
+    await prepareStructuralInputs()
+    expect(blocked()).toBe(false)
+
+    let resolveSubmit: (value: { data: { id: string } }) => void = () => undefined
+    mocks.submit.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await submit().trigger('click')
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { handleProjectSelect: (id: string) => void; submitting: boolean }
+    vm.handleProjectSelect('project-b')
+    await flushPromises()
+    vm.handleProjectSelect('project')
+    await flushPromises()
+    resolveSubmit({ data: { id: 'task-stale' } })
+    await flushPromises()
+
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(vm.submitting).toBe(false)
+  })
 })
