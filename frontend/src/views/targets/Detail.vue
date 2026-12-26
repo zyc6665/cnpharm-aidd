@@ -159,7 +159,7 @@
 
 <script setup lang="ts">
   import { computed, reactive, ref, watch } from 'vue'
-  import { useRoute } from 'vue-router'
+  import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
   import { message } from 'ant-design-vue'
   import type { UploadFile } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -183,7 +183,9 @@
   import {
     buildProjectOverviewPath,
     buildProteinPredictPath,
-    buildStructureDetailPath
+    buildStructureDetailPath,
+    normalizeQueryText,
+    withProjectQuery
   } from '@/domain/targets/project-attribution'
   import {
     buildProteinCreatePayload,
@@ -201,6 +203,7 @@
   const SEQUENCE_PREVIEW_LENGTH = 120
 
   const route = useRoute()
+  const router = useRouter()
   const { t } = useI18n()
 
   const targetId = computed(() => String(route.params.targetId || ''))
@@ -334,6 +337,7 @@
       target.value = response.data
       // 以资源实际归属恢复项目；查询串里不一致的项目会被纠正并提示。
       applyProject(response.data.project_id)
+      consumeDeepLinkAction(response.data.proteins ?? [])
       await loadStructures(response.data.proteins ?? [], requestSeq)
     } catch {
       if (!requests.isCurrent(requestSeq)) {
@@ -452,6 +456,40 @@
       void load()
     }
   })
+
+  let consumedDeepLinkKey = ''
+
+  /**
+   * 结构准备弹窗/展开行深链：`?import=<proteinId>` 直接打开导入弹窗，
+   * `?addProtein=1` 直接打开新增蛋白弹窗；消费后从网址移除参数。
+   */
+  function consumeDeepLinkAction(proteins: ProteinDetail[]): void {
+    const importProteinId = normalizeQueryText(route.query?.import)
+    const addProtein = normalizeQueryText(route.query?.addProtein) === '1'
+    if (!importProteinId && !addProtein) {
+      return
+    }
+    const actionKey = `${targetId.value}:${importProteinId}:${addProtein ? '1' : '0'}`
+    if (consumedDeepLinkKey === actionKey) {
+      return
+    }
+    consumedDeepLinkKey = actionKey
+    const nextQuery = withProjectQuery(route.query, projectId.value)
+    delete nextQuery.import
+    delete nextQuery.addProtein
+    void router.replace({
+      path: route.path || `/targets/${targetId.value}`,
+      query: nextQuery as LocationQueryRaw
+    })
+    if (importProteinId) {
+      const protein = proteins.find(item => item.id === importProteinId)
+      if (protein) {
+        openImportModal(protein)
+      }
+      return
+    }
+    openProteinModal()
+  }
 
   watch(
     targetId,

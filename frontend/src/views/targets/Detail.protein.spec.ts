@@ -11,9 +11,12 @@ const routeState = reactive({
   query: {} as Record<string, unknown>
 })
 
+const replaceMock = vi.fn()
+const pushMock = vi.fn()
+
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() })
+  useRouter: () => ({ replace: replaceMock, push: pushMock })
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -44,6 +47,12 @@ const stubs = {
   AppBackLink: true,
   ResourceProjectBanner: true,
   ProjectWorkspaceNav: true,
+  StructureImportModal: {
+    name: 'StructureImportModal',
+    props: ['open', 'proteinId', 'projectId'],
+    emits: ['update:open', 'imported', 'completed'],
+    template: `<div data-testid="import-modal-stub" :data-open="String(Boolean(open))" :data-protein="proteinId" :data-project="projectId" />`
+  },
   AppPageHeader: {
     props: ['title'],
     template: '<div><span>{{ title }}</span><slot name="actions" /></div>'
@@ -112,6 +121,7 @@ function renderDetail() {
 describe('Detail 新增蛋白表单 (U11)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    routeState.query = {}
     apiMocks.getTarget.mockResolvedValue({
       data: {
         id: 't-1',
@@ -119,7 +129,9 @@ describe('Detail 新增蛋白表单 (U11)', () => {
         name: 'EGFR',
         target_type: 'PROTEIN',
         created_at: '2026-01-01T00:00:00',
-        proteins: []
+        proteins: [
+          { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD', seq_length: 300, current_version: 1 }
+        ]
       }
     })
     apiMocks.listStructures.mockResolvedValue({ data: { items: [] } })
@@ -202,6 +214,33 @@ describe('Detail 新增蛋白表单 (U11)', () => {
       source: 'IMPORT'
     })
     expect(wrapper.find('[data-testid="modal"]').exists()).toBe(false)
+  })
+
+  it('深链 ?import=<proteinId> 自动打开导入弹窗并移除查询参数', async () => {
+    routeState.query = { import: 'pr-1' }
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    const importModal = wrapper.findComponent({ name: 'StructureImportModal' })
+    expect(importModal.props('open')).toBe(true)
+    expect(importModal.props('proteinId')).toBe('pr-1')
+    expect(importModal.props('projectId')).toBe('project-1')
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { project_id: 'project-1' }
+    })
+  })
+
+  it('深链 ?addProtein=1 自动打开新增蛋白弹窗', async () => {
+    routeState.query = { addProtein: '1' }
+    const wrapper = renderDetail()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="protein-name-input"]').exists()).toBe(true)
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { project_id: 'project-1' }
+    })
   })
 
   it('连续点击保存只发一次创建请求', async () => {

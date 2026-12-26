@@ -79,6 +79,21 @@ export function formatToolRef(ref: ToolRef | null | undefined): string {
   return version || PLACEHOLDER
 }
 
+/** 结构版本展示：优先模型版本，其次工具版本，最后退到 sha256 前 8 位。 */
+export function formatStructureVersion(
+  structure: Pick<ProteinStructureDetail, 'model' | 'tool' | 'sha256'>
+): string {
+  const model = structure.model?.name ? formatToolRef(structure.model) : ''
+  if (model && model !== PLACEHOLDER) {
+    return model
+  }
+  const tool = formatToolRef(structure.tool)
+  if (tool !== PLACEHOLDER) {
+    return tool
+  }
+  return formatOptionalText(structure.sha256 ? structure.sha256.slice(0, 8) : null)
+}
+
 /** 按偏好角色挑一个可下载的结构文件；找不到返回 null。 */
 export function pickStructureFile(
   files: readonly StructureFileLink[],

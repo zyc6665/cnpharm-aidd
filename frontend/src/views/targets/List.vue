@@ -10,6 +10,12 @@
       <template #actions>
         <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
         <a-button
+          data-testid="open-structure-prepare-button"
+          @click="prepareDialogOpen = true"
+        >
+          {{ t('targets.prepare.toolEntry') }}
+        </a-button>
+        <a-button
           type="primary"
           data-testid="create-target-button"
           @click="openCreateModal"
@@ -63,7 +69,9 @@
           :data-source="targets"
           :loading="loading"
           :pagination="false"
+          :expanded-row-keys="expandedKeys"
           row-key="id"
+          @expand="handleTableExpand"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
@@ -89,31 +97,66 @@
               {{ formatTargetDateTime(record.created_at) }}
             </template>
             <template v-else-if="column.key === 'actions'">
-              <router-link :to="buildTargetDetailPath(record.id, projectId)">
-                <a-button type="link" size="small" data-testid="target-view-detail">
-                  {{ t('targets.viewDetail') }}
-                </a-button>
-              </router-link>
-              <a-popconfirm
-                :title="t('targets.list.deleteConfirm', { name: record.name })"
-                :description="t('targets.list.deleteConfirmContent')"
-                :ok-text="t('common.delete')"
-                :cancel-text="t('common.cancel')"
-                :ok-button-props="{ danger: true }"
-                :disabled="deletingId !== null"
-                @confirm="handleDelete(record)"
+              <a-button
+                type="link"
+                size="small"
+                data-testid="target-expand-button"
+                @click="toggleExpand(record)"
               >
-                <a-button
-                  type="link"
-                  size="small"
-                  danger
-                  :loading="deletingId === record.id"
-                  data-testid="target-delete-button"
-                >
-                  {{ t('common.delete') }}
+                {{ isExpanded(record.id) ? t('targets.tree.collapse') : t('targets.tree.expand') }}
+              </a-button>
+              <a-dropdown trigger="click">
+                <a-button size="small" data-testid="target-more-button">
+                  {{ t('targets.list.moreActions') }}
                 </a-button>
-              </a-popconfirm>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="detail">
+                      <router-link :to="buildTargetDetailPath(record.id, projectId)">
+                        {{ t('targets.viewDetail') }}
+                      </router-link>
+                    </a-menu-item>
+                    <a-menu-item key="delete">
+                      <a-popconfirm
+                        :title="t('targets.list.deleteConfirm', { name: record.name })"
+                        :description="t('targets.list.deleteConfirmContent')"
+                        :ok-text="t('common.delete')"
+                        :cancel-text="t('common.cancel')"
+                        :ok-button-props="{ danger: true }"
+                        :disabled="deletingId !== null"
+                        @confirm="handleDelete(record)"
+                      >
+                        <a-button
+                          type="link"
+                          size="small"
+                          danger
+                          :loading="deletingId === record.id"
+                          data-testid="target-delete-button"
+                        >
+                          {{ t('common.delete') }}
+                        </a-button>
+                      </a-popconfirm>
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </template>
+          </template>
+
+          <template #expandedRowRender="{ record }">
+            <TargetStructurePanel
+              :key="`${record.id}-${treeRefreshToken}`"
+              :project-id="projectId"
+              :target-id="record.id"
+              :preparation-states="preparationStates"
+              :preparation-loading-ids="preparationLoadingIds"
+              :preparation-submitting-ids="preparationSubmittingIds"
+              @structures-loaded="handleStructuresLoaded"
+              @prepare="handlePrepareStructure"
+              @recheck="handleRecheckStructure"
+              @import-structure="handleOpenImportFromTree"
+              @add-protein="handleAddProteinFromTree(record)"
+            />
           </template>
         </a-table>
 
@@ -137,6 +180,20 @@
       @target-created="handleTargetCreatedEarly"
       @created="handleTargetCreated"
     />
+
+    <StructurePrepareDialog
+      v-model:open="prepareDialogOpen"
+      :project-id="projectId"
+      @create-target="handlePrepareCreateTarget"
+    />
+
+    <StructureImportModal
+      v-model:open="importModalOpen"
+      :protein-id="importProteinId"
+      :project-id="projectId"
+      @imported="handleTreeImportDirty"
+      @completed="handleTreeImportCompleted"
+    />
   </main>
 </template>
 
@@ -151,11 +208,16 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import StructureImportModal from '@/components/targets/StructureImportModal.vue'
+  import StructurePrepareDialog from '@/components/targets/StructurePrepareDialog.vue'
   import TargetCreateModal from '@/components/targets/TargetCreateModal.vue'
+  import TargetStructurePanel from '@/components/targets/TargetStructurePanel.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useStructurePreparation } from '@/composables/useStructurePreparation'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
   import {
+    buildTargetAddProteinPath,
     buildTargetDetailPath,
     normalizeQueryText
   } from '@/domain/targets/project-attribution'
@@ -165,7 +227,7 @@
     formatTargetType,
     resolveTargetErrorMessage
   } from '@/domain/targets'
-  import type { ProteinDetail, TargetSummary } from '@/types/targets'
+  import type { ProteinDetail, ProteinStructureDetail, TargetSummary } from '@/types/targets'
 
   const DEFAULT_PAGE_SIZE = 20
 
@@ -185,7 +247,22 @@
   const loadError = ref(false)
   const createModalOpen = ref(false)
   const openWithProtein = ref(false)
+  const prepareDialogOpen = ref(false)
+  const importModalOpen = ref(false)
+  const importProteinId = ref('')
+  const importDirty = ref(false)
+  const treeRefreshToken = ref(0)
+  const expandedKeys = ref<string[]>([])
   const deletingId = ref<string | null>(null)
+
+  const {
+    states: preparationStates,
+    loadingIds: preparationLoadingIds,
+    submittingIds: preparationSubmittingIds,
+    resolve: resolvePreparation,
+    resolveMany: resolvePreparations,
+    submit: submitPreparation
+  } = useStructurePreparation(projectId)
 
   const columns = computed(() => [
     { title: t('targets.list.name'), key: 'name' },
@@ -193,8 +270,109 @@
     { title: t('targets.list.uniprot'), key: 'uniprot', width: 160 },
     { title: t('targets.list.gene'), key: 'gene', width: 140 },
     { title: t('targets.createdAt'), key: 'createdAt', width: 190 },
-    { title: t('targets.actions'), key: 'actions', width: 110 }
+    { title: t('targets.actions'), key: 'actions', width: 210 }
   ])
+
+  function isExpanded(targetId: string): boolean {
+    return expandedKeys.value.includes(targetId)
+  }
+
+  function toggleExpand(record: TargetSummary): void {
+    if (isExpanded(record.id)) {
+      expandedKeys.value = expandedKeys.value.filter(id => id !== record.id)
+    } else {
+      expandedKeys.value = [...expandedKeys.value, record.id]
+    }
+  }
+
+  function handleTableExpand(expanded: boolean, record: TargetSummary): void {
+    if (expanded) {
+      if (!isExpanded(record.id)) {
+        expandedKeys.value = [...expandedKeys.value, record.id]
+      }
+    } else {
+      expandedKeys.value = expandedKeys.value.filter(id => id !== record.id)
+    }
+  }
+
+  function handleStructuresLoaded(structures: ProteinStructureDetail[]): void {
+    void resolvePreparations(structures)
+  }
+
+  async function handlePrepareStructure(structure: ProteinStructureDetail): Promise<void> {
+    if (preparationSubmittingIds.value[structure.id]) {
+      return
+    }
+    const result = await submitPreparation(structure)
+    if (result.ok) {
+      message.success(t('targets.prepare.submitted'))
+      return
+    }
+    if (result.reason === 'busy') {
+      return
+    }
+    if (result.reason === 'submit_failed') {
+      message.error(
+        resolveTargetErrorMessage(result.error, t('targets.structure.prepareFailed'))
+      )
+      return
+    }
+    if (result.reason === 'missing_structure_file') {
+      message.warning(t('targets.prepare.missingFileHint'))
+      return
+    }
+    if (result.reason === 'already_ready') {
+      message.warning(t('targets.prepare.hint.ready'))
+      return
+    }
+    if (result.reason === 'in_progress') {
+      message.warning(t('targets.prepare.hint.preparing'))
+      return
+    }
+    if (result.reason === 'unknown') {
+      message.warning(t('targets.prepare.hint.unknown'))
+    }
+  }
+
+  function handleRecheckStructure(structure: ProteinStructureDetail): void {
+    void resolvePreparation(structure)
+  }
+
+  function handleOpenImportFromTree(proteinId: string): void {
+    importProteinId.value = proteinId
+    importDirty.value = false
+    importModalOpen.value = true
+  }
+
+  function handleTreeImportDirty(): void {
+    importDirty.value = true
+  }
+
+  function refreshAfterTreeImport(): void {
+    treeRefreshToken.value += 1
+    void load()
+  }
+
+  async function handleTreeImportCompleted(): Promise<void> {
+    importDirty.value = false
+    refreshAfterTreeImport()
+  }
+
+  function handleAddProteinFromTree(target: TargetSummary): void {
+    void router.push(buildTargetAddProteinPath(target.id, projectId.value))
+  }
+
+  function handlePrepareCreateTarget(): void {
+    openWithProtein.value = true
+    createModalOpen.value = true
+  }
+
+  watch(importModalOpen, open => {
+    if (!open && importDirty.value) {
+      importDirty.value = false
+      refreshAfterTreeImport()
+    }
+  })
 
   async function load() {
     if (!projectId.value) {
@@ -309,6 +487,9 @@
     projectId,
     () => {
       page.value = 1
+      expandedKeys.value = []
+      prepareDialogOpen.value = false
+      importModalOpen.value = false
       void load()
     },
     { immediate: true }
