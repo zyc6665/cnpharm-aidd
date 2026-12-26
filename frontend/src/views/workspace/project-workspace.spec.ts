@@ -4,6 +4,15 @@ import i18n from '@/locales'
 import WorkspaceView from './index.vue'
 import { archiveProject, deleteProject, listProjects, unarchiveProject } from '@/api/projects'
 import { getWorkspaceOverview } from '@/api/workspace'
+import type { ResearchProject } from '@/types/projects'
+import {
+  getActiveProjectList,
+  rememberActiveProject,
+  resetActiveProjectState
+} from '@/composables/useActiveProject'
+
+const routerPush = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
 
 vi.mock('@/api/projects', () => ({
   listProjects: vi.fn(),
@@ -15,7 +24,7 @@ vi.mock('@/api/projects', () => ({
 vi.mock('@/api/tasks', () => ({ getTaskCounts: vi.fn() }))
 vi.mock('@/api/workspace', () => ({ getWorkspaceOverview: vi.fn() }))
 
-const projects = [
+const projects: ResearchProject[] = [
   {
     id: 'project-1',
     organization_id: 'organization-1',
@@ -83,6 +92,13 @@ const overview = {
   frequent_tools: [{ id: 'tool-1', name: '不应显示的常用工具', slug: 'legacy', usage_count: 8 }]
 }
 
+const createdProject = {
+  ...projects[0]!,
+  id: 'project-new',
+  name: '新建抗肿瘤项目',
+  goal: ''
+}
+
 const stubs = {
   RouterLink: { props: ['to'], template: '<a><slot /></a>' },
   AButton: { template: '<button @click="$emit(\'click\')"><slot /></button>' },
@@ -98,6 +114,13 @@ const stubs = {
   ATextarea: { template: '<textarea />' },
   APopconfirm: {
     template: '<span @click="$emit(\'confirm\')"><slot /></span>'
+  },
+  ProjectCreateDialog: {
+    props: ['open'],
+    emits: ['created', 'create-and-add-target'],
+    data: () => ({ created: createdProject }),
+    template:
+      '<div><button data-testid="emit-created" @click="$emit(\'created\', created)">emit-created</button><button data-testid="emit-create-and-add-target" @click="$emit(\'create-and-add-target\', created)">emit-create-and-add-target</button></div>'
   },
   PlusOutlined: true,
   FolderOpenOutlined: true,
@@ -118,6 +141,7 @@ function renderWorkspace() {
 describe('Project workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetActiveProjectState()
     vi.mocked(listProjects).mockResolvedValue({ data: { items: projects } } as never)
     vi.mocked(getWorkspaceOverview).mockResolvedValue({ data: overview } as never)
     vi.mocked(archiveProject).mockResolvedValue({
@@ -229,5 +253,61 @@ describe('Project workspace', () => {
     expect(deleteProject).toHaveBeenCalledWith('project-1')
     expect(wrapper.text()).not.toContain('EGFR 口袋研究')
     expect(wrapper.text()).toContain('还没有研究项目')
+  })
+
+  it('U09 创建项目完成后立即写回共享项目列表并只导航一次进入新项目总览', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-created"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new')
+    const shared = getActiveProjectList()
+    expect(shared.some(project => project.id === 'project-new' && project.name === '新建抗肿瘤项目')).toBe(true)
+    expect(wrapper.text()).toContain('新建抗肿瘤项目')
+  })
+
+  it('U12 连续创建只导航一次到新项目靶点录入，并写回工作台与共享项目归属', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-create-and-add-target"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new/targets?create=with-protein')
+    const shared = getActiveProjectList()
+    expect(shared.some(project => project.id === 'project-new' && project.name === '新建抗肿瘤项目')).toBe(true)
+    expect(wrapper.text()).toContain('新建抗肿瘤项目')
+  })
+
+  it('U12 同一项目两个创建事件即使同时到达也仅导航一次', async () => {
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="emit-create-and-add-target"]').trigger('click')
+    await wrapper.find('[data-testid="emit-created"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith('/projects/project-new/targets?create=with-protein')
+  })
+
+  it('standards#7 归档后从共享选择列表移除，撤销归档后重新写回 active', async () => {
+    rememberActiveProject(projects[0]!)
+    const wrapper = renderWorkspace()
+    await flushPromises()
+
+    const archive = wrapper.findAll('button').find(button => button.text() === '归档')
+    await archive!.trigger('click')
+    await flushPromises()
+    expect(getActiveProjectList().some(project => project.id === 'project-1')).toBe(false)
+
+    const unarchive = wrapper.findAll('button').find(button => button.text() === '撤销归档')
+    await unarchive!.trigger('click')
+    await flushPromises()
+    expect(getActiveProjectList().find(project => project.id === 'project-1')?.status).toBe('active')
   })
 })

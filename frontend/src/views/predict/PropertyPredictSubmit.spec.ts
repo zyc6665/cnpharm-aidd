@@ -170,7 +170,7 @@ describe('PropertyPredictSubmit', () => {
     replaceMock.mockReset()
     pushMock.mockReset()
     listProjectsMock.mockResolvedValue({
-      data: { items: [{ id: 'p1', name: '演示项目' }, { id: 'proj-a', name: '项目 A' }, { id: 'proj-b', name: '项目 B' }] }
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }, { id: 'proj-a', name: '项目 A', role: 'owner', status: 'active' }, { id: 'proj-b', name: '项目 B', role: 'owner', status: 'active' }] }
     })
     getAllProjectArtifactsMock.mockReset()
     getAllProjectArtifactsMock.mockResolvedValue({
@@ -597,5 +597,197 @@ describe('PropertyPredictSubmit', () => {
     expect(wrapper.find('[data-testid="predict-affinity-msign-notice"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="predict-affinity-sdf-upload-hint"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('predict.submit.ligandSmiles')
+  })
+
+  it('missing required input shows an accurate hint per source and clears old files on source switch', async () => {
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
+      'predict.submit.needFile'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    // 在本地上传来源选好文件后切到手动输入再切回：旧文件必须已清除。
+    const file = new File(['smiles\nCCO\n'], 'molecules.csv', { type: 'text/csv' })
+    ;(wrapper.vm as unknown as { handleBeforeUpload: (f: File) => boolean }).handleBeforeUpload(file)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'smiles')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
+      'predict.submit.needSmiles'
+    )
+
+    groups[1]!.vm.$emit('update:value', 'upload')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
+      'predict.submit.needFile'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+  })
+
+  it('missing candidate set shows a dedicated hint and empty history still allows direct input', async () => {
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
+      'predict.submit.needCandidateSet'
+    )
+
+    groups[1]!.vm.$emit('update:value', 'smiles')
+    await flushPromises()
+    await wrapper.find('[data-testid="predict-submit-load-example"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('blocks submit when the project role is viewer or cannot be confirmed and recovers on retry', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'viewer', status: 'active' }] }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.runForbidden'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'runner', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="predict-submit-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-access"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('blocks submit with an unknown project role and does not rely on stage data', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: '演示项目', status: 'active' }] }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.projectUnknown'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+  })
+
+  it('clears local upload files when the project changes', async () => {
+    route.query = { project_id: 'proj-a', file_id: 'file-a', filename: 'a.csv' }
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-preuploaded"]').exists()).toBe(true)
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-preuploaded"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('aborts a deferred upload when project changes and never submits the old file to the new project', async () => {
+    route.query = { project_id: 'p1' }
+    listProjectsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'p1', name: '演示项目', role: 'owner', status: 'active' },
+          { id: 'proj-a', name: '项目 A', role: 'owner', status: 'active' },
+          { id: 'proj-b', name: '项目 B', role: 'owner', status: 'active' }
+        ]
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const file = new File(['smiles\nCCO\n'], 'molecules.csv', { type: 'text/csv' })
+    ;(wrapper.vm as unknown as { handleBeforeUpload: (f: File) => boolean }).handleBeforeUpload(file)
+    await flushPromises()
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    uploadFileMock.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
+
+  it('does not navigate with a stale submit receipt after switching project and back (A -> B -> A)', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    let resolveSubmit: (value: { id: string }) => void = () => undefined
+    submitToolTaskMock.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    route.query = { project_id: 'p1' }
+    await flushPromises()
+    resolveSubmit({ id: 'task-stale' })
+    await flushPromises()
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
+
+  it('blocks on 503 permission refresh, then follows viewer and recovers after retry back to owner', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    listProjectsMock.mockRejectedValueOnce({ response: { status: 503 } })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.projectUnknown'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    listProjectsMock.mockResolvedValueOnce({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'viewer', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="predict-submit-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.runForbidden'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    listProjectsMock.mockResolvedValueOnce({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="predict-submit-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-access"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
   })
 })

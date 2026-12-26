@@ -25,13 +25,16 @@
       <section v-if="!isStructuralMode" class="design-section" data-testid="peptide-section-project">
         <h3 class="design-section__title">{{ t('design.peptide.project') }}</h3>
         <a-select
-          v-model:value="projectId"
+          :value="projectId || undefined"
           :options="projectOptions"
+          :loading="projectAccessLoading"
           :placeholder="t('design.peptide.projectPlaceholder')"
           show-search
           option-filter-prop="label"
           :disabled="submitting"
           data-testid="peptide-project"
+          @update:value="handleProjectSelect"
+          @change="handleProjectSelect"
         />
       </section>
 
@@ -43,64 +46,66 @@
             <div class="source-field">
               <span class="source-label">{{ t('design.peptide.project') }}</span>
               <a-select
-                v-model:value="projectId"
+                :value="projectId || undefined"
                 class="source-control"
                 show-search
                 option-filter-prop="label"
                 :options="projectOptions"
+                :loading="projectAccessLoading"
                 :placeholder="t('design.peptide.projectPlaceholder')"
                 :disabled="submitting"
                 data-testid="peptide-project"
+                @update:value="handleProjectSelect"
+                @change="handleProjectSelect"
               />
             </div>
 
             <div class="input-block">
-              <div class="input-block__header">
-                <span class="source-label">{{ t('design.molecule.receptorSource') }}</span>
-                <a-radio-group
-                  v-model:value="sourceMode"
-                  size="small"
-                  button-style="solid"
-                  :disabled="submitting"
-                  data-testid="peptide-source-mode"
-                >
-                  <a-radio-button value="project">{{ t('design.molecule.sourceProject') }}</a-radio-button>
-                  <a-radio-button value="upload">{{ t('design.molecule.sourceUpload') }}</a-radio-button>
-                </a-radio-group>
-              </div>
-
-              <div v-if="sourceMode === 'project'" class="source-body">
-                <PocketPicker
-                  v-model="pocketSelection"
-                  :default-project-id="defaultProjectId"
-                  :project-id="projectId"
-                  :initial-target-id="initialTargetId"
-                  :initial-protein-id="initialProteinId"
-                  :initial-structure-id="initialStructureId"
-                  :initial-pocket-id="initialPocketId"
-                  hide-project-select
-                  :hide-pocket-select="activePocketMode !== 'project'"
-                  @structure-change="handleProjectStructureChange"
-                />
-              </div>
-
-              <div v-else class="source-body" data-testid="peptide-upload-source">
-                <div class="source-upload">
-                  <a-upload
-                    :show-upload-list="false"
-                    :before-upload="handleStructureFile"
-                    :disabled="submitting"
-                    accept=".pdb,.cif,.ent"
-                    data-testid="peptide-upload-structure"
-                  >
-                    <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
-                  </a-upload>
-                  <span v-if="structureFile" class="source-file" data-testid="peptide-upload-structure-name">
-                    {{ structureFile.name }}
-                  </span>
-                  <span v-else class="source-hint">{{ t('design.peptide.structureFileHint') }}</span>
-                </div>
-              </div>
+              <ToolInputSourceSelector
+                v-model="sourceMode"
+                :options="proteinSourceOptions"
+                :label="t('design.molecule.receptorSource')"
+                test-id="peptide-source-mode"
+                root-test-id="peptide-protein-source"
+                :disabled="submitting"
+                @change="handleProteinSourceChange"
+              >
+                <template #project>
+                  <div class="source-body">
+                    <PocketPicker
+                      v-model="pocketSelection"
+                      :default-project-id="defaultProjectId"
+                      :project-id="projectId"
+                      :initial-target-id="initialTargetId"
+                      :initial-protein-id="initialProteinId"
+                      :initial-structure-id="initialStructureId"
+                      :initial-pocket-id="initialPocketId"
+                      hide-project-select
+                      :hide-pocket-select="activePocketMode !== 'project'"
+                      @structure-change="handleProjectStructureChange"
+                    />
+                  </div>
+                </template>
+                <template #upload>
+                  <div class="source-body" data-testid="peptide-upload-source">
+                    <div class="source-upload">
+                      <a-upload
+                        :show-upload-list="false"
+                        :before-upload="handleStructureFile"
+                        :disabled="submitting"
+                        accept=".pdb,.cif,.ent"
+                        data-testid="peptide-upload-structure"
+                      >
+                        <a-button size="small" :disabled="submitting">{{ t('design.molecule.chooseFile') }}</a-button>
+                      </a-upload>
+                      <span v-if="structureFile" class="source-file" data-testid="peptide-upload-structure-name">
+                        {{ structureFile.name }}
+                      </span>
+                      <span v-else class="source-hint">{{ t('design.peptide.structureFileHint') }}</span>
+                    </div>
+                  </div>
+                </template>
+              </ToolInputSourceSelector>
             </div>
 
             <div class="input-block">
@@ -218,6 +223,16 @@
         />
       </section>
 
+      <ToolAccessNotice
+        v-if="accessBlockedReasonKey"
+        :reason-key="accessBlockedReasonKey"
+        :retryable="accessRetryable"
+        :retrying="resolving || projectAccessLoading"
+        test-id="peptide-access-notice"
+        retry-test-id="peptide-access-retry"
+        @retry="retryAccess"
+      />
+
       <div class="design-actions">
         <a-button
           type="primary"
@@ -248,9 +263,14 @@
     type PocketCoordinateState,
     type PocketDefineMode
   } from '@/components/design/PocketCoordinatePanel.vue'
+  import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
+  import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
   import { useParameterMemory } from '@/composables/useParameterMemory'
+  import { useOperationGuard } from '@/composables/useOperationGuard'
+  import { useProjectAccess } from '@/composables/useProjectAccess'
   import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { buildToolInputSourceOptions } from '@/domain/tools/input-sources'
   import {
     listDesignProjects,
     resolvePocketInputBinding,
@@ -266,7 +286,6 @@
     type ParameterValue,
     type ParameterValues
   } from '@/domain/tools/parameterSchema'
-  import type { ResearchProject } from '@/types/projects'
   import type {
     DesignPocketSelection,
     DesignStructureSelection,
@@ -288,10 +307,24 @@
   const submitting = ref(false)
   const toolError = ref(false)
   const resolvedTool = ref<ResolvedDesignTool | null>(null)
-  const projects = ref<ResearchProject[]>([])
   const projectId = ref(props.initialProjectId || queryString(route.query.project_id))
 
   const defaultProjectId = computed(() => props.initialProjectId || queryString(route.query.project_id))
+
+  /** 项目角色/状态以真实项目列表为准，不依赖阶段摘要。 */
+  const projectAccess = useProjectAccess({
+    projectId,
+    action: 'run',
+    loader: listDesignProjects
+  })
+  const projectAccessLoading = projectAccess.loading
+  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const submitGuard = useOperationGuard()
+
+  function cancelPendingSubmit(): void {
+    submitGuard.invalidate()
+    submitting.value = false
+  }
   const initialTargetId = computed(() => queryString(route.query.target_id))
   const initialProteinId = computed(() => queryString(route.query.protein_id))
   const initialStructureId = computed(() => queryString(route.query.structure_id))
@@ -436,6 +469,7 @@
   watch(
     sourceMode,
     (mode, prevMode) => {
+      if (mode !== prevMode) cancelPendingSubmit()
       if (mode === 'upload' && pocketDefineMode.value === 'project') {
         pocketDefineMode.value = 'ref_ligand'
       } else if (mode === 'project' && prevMode === 'upload') {
@@ -684,7 +718,86 @@
   })
 
   const projectOptions = computed(() =>
-    projects.value.map(project => ({ value: project.id, label: project.name }))
+    projectAccess.projects.value.map(project => ({ value: project.id, label: project.name }))
+  )
+
+  function clearProjectScopedInputs(): void {
+    cancelPendingSubmit()
+    structureFile.value = null
+    pocketSelection.value = null
+    projectStructure.value = null
+    peptidePdbUpload.value = null
+    pocketPanelRef.value?.reset()
+    pocketDefineMode.value = 'project'
+    sourceMode.value = 'project'
+  }
+
+  function syncProjectQuery(id: string): void {
+    const query: Record<string, unknown> = { ...route.query, project_id: id }
+    for (const key of ['target_id', 'protein_id', 'structure_id', 'pocket_id', 'center_x', 'center_y', 'center_z']) {
+      delete query[key]
+    }
+    const replace = router.replace
+    if (typeof replace !== 'function') return
+    try {
+      void Promise.resolve(replace.call(router, { query } as never)).catch(() => undefined)
+    } catch {
+      // 网址同步失败时保持页内选择，仍可继续操作。
+    }
+  }
+
+  function applyProjectSelection(nextId: string, options: { updateRoute: boolean }): void {
+    const id = nextId.trim()
+    if (!id) return
+    if (id === projectId.value) return
+    clearProjectScopedInputs()
+    projectId.value = id
+    if (options.updateRoute) syncProjectQuery(id)
+  }
+
+  function handleProjectSelect(value: unknown): void {
+    const id = typeof value === 'string' ? value.trim() : ''
+    if (!id) return
+    applyProjectSelection(id, { updateRoute: true })
+  }
+
+  function handleProteinSourceChange(next: string, previous: string): void {
+    if (next === previous) return
+    cancelPendingSubmit()
+    // 回到项目来源时清掉旧的本地上传文件，避免切回上传时复用旧文件。
+    if (next === 'project') structureFile.value = null
+  }
+
+  // 项目列表首次到达且尚未选择项目时，沿用既有行为默认选第一个项目，并把选择写回网址。
+  watch(
+    () => projectAccess.projects.value,
+    items => {
+      if (projectId.value || props.initialProjectId) return
+      const first = items[0]?.id
+      if (!first) return
+      projectId.value = first
+      syncProjectQuery(first)
+    },
+    { immediate: true }
+  )
+
+  // 侧栏切换 / 浏览器后退修改了网址：同步页内选择并清理旧项目输入。
+  watch(
+    () => route.query.project_id,
+    raw => {
+      if (props.initialProjectId) return
+      const nextId = queryString(raw)
+      if (nextId === projectId.value) return
+      if (!nextId) {
+        const fallback = projectAccess.projects.value[0]?.id ?? ''
+        clearProjectScopedInputs()
+        projectId.value = fallback
+        if (fallback) syncProjectQuery(fallback)
+        return
+      }
+      clearProjectScopedInputs()
+      projectId.value = nextId
+    }
   )
 
   const sequenceLength = computed(() =>
@@ -753,8 +866,38 @@
     return keys
   })
 
+  const toolStatus = computed<'ready' | 'pending' | 'unavailable'>(() => {
+    if (resolvedTool.value) return 'ready'
+    if (resolving.value) return 'pending'
+    if (toolError.value) return 'unavailable'
+    return 'pending'
+  })
+
+  const accessBlockedReasonKey = computed(() => {
+    const accessStatus = projectAccess.status.value
+    if (accessStatus === 'forbidden' || accessStatus === 'unknown' || accessStatus === 'pending') {
+      return projectAccess.blockedReasonKey.value
+    }
+    if (accessStatus === 'missing') return projectAccess.blockedReasonKey.value
+    if (toolStatus.value === 'unavailable') return 'tools.access.toolUnavailable'
+    if (toolStatus.value === 'pending' && !resolvedTool.value) return 'tools.access.toolUnknown'
+    return ''
+  })
+  const accessRetryable = computed(
+    () =>
+      projectAccess.retryable.value ||
+      toolStatus.value !== 'ready' ||
+      projectAccess.status.value === 'missing'
+  )
+
+  async function retryAccess(): Promise<void> {
+    if (!projectAccess.allowed.value) await projectAccess.retry()
+    if (toolStatus.value !== 'ready') await loadTool()
+  }
+
   const canSubmit = computed(() => {
-    if (!resolvedTool.value || !projectId.value) return false
+    if (!resolvedTool.value || toolStatus.value !== 'ready' || !projectId.value) return false
+    if (!projectAccess.allowed.value) return false
     if (!isStructuralMode.value) {
       return (
         sequenceLength.value >= 4 &&
@@ -771,17 +914,6 @@
         parameterErrors.value.length === 0
     )
   })
-
-  async function loadProjects(): Promise<void> {
-    try {
-      projects.value = await listDesignProjects()
-      if (!projectId.value && projects.value.length > 0) {
-        projectId.value = projects.value[0]?.id ?? ''
-      }
-    } catch {
-      projects.value = []
-    }
-  }
 
   const loadSequence = useRequestSequence()
 
@@ -848,8 +980,14 @@
 
   async function handleSubmit(): Promise<void> {
     if (submitting.value) return
-    if (!resolvedTool.value) {
-      message.warning(t('design.peptide.toolMissing'))
+    if (toolStatus.value !== 'ready' || !resolvedTool.value) {
+      message.warning(
+        t(toolStatus.value === 'unavailable' ? 'tools.access.toolUnavailable' : 'tools.access.toolUnknown')
+      )
+      return
+    }
+    if (!projectAccess.allowed.value) {
+      message.warning(t(projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'))
       return
     }
     const invalid = validate()
@@ -858,18 +996,27 @@
       return
     }
 
+    // 提交前快照：项目、工具版本、来源、文件与参数都固化在本次操作里；
+    // 上传/提交期间切项目或切来源会作废旧令牌，旧回执不再发请求、写状态或跳转。
+    const opId = submitGuard.begin()
+    const projectSnapshot = projectId.value
+    const toolIdSnapshot = resolvedTool.value.tool.id
+    const toolVersionIdSnapshot = resolvedTool.value.version.id
+    const structuralModeSnapshot = isStructuralMode.value
     submitting.value = true
     try {
-      if (!isStructuralMode.value) {
+      if (!structuralModeSnapshot) {
         const normalized = normalizeParameters(peptideSchema.value, form.params)
         parameterMemory.persist(normalized)
+        if (!submitGuard.isCurrent(opId)) return
         const response = await submitDesignTask({
           name: t('design.peptide.taskName'),
-          projectId: projectId.value,
-          toolId: resolvedTool.value.tool.id,
-          toolVersionId: resolvedTool.value.version.id,
+          projectId: projectSnapshot,
+          toolId: toolIdSnapshot,
+          toolVersionId: toolVersionIdSnapshot,
           params: normalized
         })
+        if (!submitGuard.isCurrent(opId)) return
         message.success(t('design.peptide.submitted'))
         await router.push({ name: 'GenerationResults', params: { id: response.data.id } })
         return
@@ -877,7 +1024,6 @@
 
       const center = activeCenter.value
       const normalized = normalizeParameters(peptideSchema.value, effectiveParams.value)
-      parameterMemory.persist(normalized)
       const params: Record<string, string | number | boolean> = { ...normalized }
       if (hasCenter.value && center) {
         const cx = Number(center.x)
@@ -890,80 +1036,103 @@
         }
       }
 
-      let proteinPdbFileId =
+      const sourceModeSnapshot = sourceMode.value
+      const structureFileSnapshot = structureFile.value
+      const pocketStructureFileId =
         pocketSelection.value?.structureFileId ??
         activeProjectStructure.value?.structureFileId ??
         ''
-      if (sourceMode.value === 'upload' && structureFile.value) {
-        proteinPdbFileId = (await uploadFile(structureFile.value)).data.id
-        if (projectId.value) {
+      const pocketModeSnapshot = activePocketMode.value
+      const pocketIdSnapshot =
+        pocketModeSnapshot === 'project' ? pocketSelection.value?.pocketId ?? '' : ''
+      const peptidePdbSnapshot = peptidePdbModeActive.value ? peptidePdbUpload.value : null
+      const pocketFileSnapshot =
+        pocketModeSnapshot === 'pocket_file' ? pocketPanelState.value.pocketFile : null
+      const refLigandSnapshot =
+        pocketModeSnapshot === 'ref_ligand' ? refLigandUpload.value : null
+      const supportsPocketSnapshot = supportsInputSlot('pocket')
+      const supportsRefLigandSnapshot = supportsInputSlot('ref_ligand')
+
+      parameterMemory.persist(normalized)
+      if (!submitGuard.isCurrent(opId)) return
+
+      let proteinPdbFileId = pocketStructureFileId
+      if (sourceModeSnapshot === 'upload' && structureFileSnapshot) {
+        const uploaded = await uploadFile(structureFileSnapshot)
+        if (!submitGuard.isCurrent(opId)) return
+        proteinPdbFileId = uploaded.data.id
+        if (projectSnapshot) {
           void Promise.resolve(
-            uploadProjectArtifact(projectId.value, {
-              file: structureFile.value,
+            uploadProjectArtifact(projectSnapshot, {
+              file: structureFileSnapshot,
               artifact_type: 'protein_structure',
               semantic_type: 'protein_structure',
               standard_type: 'protein_structure',
               standard_version: 1
             })
           ).catch(() => {
-            message.warning(t('design.molecule.archiveStructureFailed'))
+            if (submitGuard.isCurrent(opId)) message.warning(t('design.molecule.archiveStructureFailed'))
           })
         }
       }
 
-      const peptidePdbFileId =
-        peptidePdbModeActive.value && peptidePdbUpload.value
-          ? (await uploadFile(peptidePdbUpload.value)).data.id
-          : ''
-      const pocketFileId =
-        activePocketMode.value === 'pocket_file' &&
-        pocketPanelState.value.pocketFile &&
-        supportsInputSlot('pocket')
-          ? (await uploadFile(pocketPanelState.value.pocketFile)).data.id
-          : ''
-      const refLigandFileId =
-        activePocketMode.value === 'ref_ligand' &&
-        refLigandUpload.value &&
-        supportsInputSlot('ref_ligand')
-          ? (await uploadFile(refLigandUpload.value)).data.id
-          : ''
+      let peptidePdbFileId = ''
+      if (peptidePdbSnapshot) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(peptidePdbSnapshot)
+        if (!submitGuard.isCurrent(opId)) return
+        peptidePdbFileId = uploaded.data.id
+      }
+
+      let pocketFileId = ''
+      if (pocketFileSnapshot && supportsPocketSnapshot) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(pocketFileSnapshot)
+        if (!submitGuard.isCurrent(opId)) return
+        pocketFileId = uploaded.data.id
+      }
+
+      let refLigandFileId = ''
+      if (refLigandSnapshot && supportsRefLigandSnapshot) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(refLigandSnapshot)
+        if (!submitGuard.isCurrent(opId)) return
+        refLigandFileId = uploaded.data.id
+      }
 
       const standardInputUploads: Record<string, string> = {}
       if (proteinPdbFileId) standardInputUploads.protein_pdb = proteinPdbFileId
-      if (pocketFileId && supportsInputSlot('pocket')) standardInputUploads.pocket = pocketFileId
-      if (refLigandFileId && supportsInputSlot('ref_ligand')) {
+      if (pocketFileId && supportsPocketSnapshot) standardInputUploads.pocket = pocketFileId
+      if (refLigandFileId && supportsRefLigandSnapshot) {
         standardInputUploads.ref_ligand = refLigandFileId
       }
       if (peptidePdbFileId) standardInputUploads.peptide_pdb = peptidePdbFileId
 
       const inputBindings: Record<string, string> = {}
-      if (
-        activePocketMode.value === 'project' &&
-        pocketSelection.value?.pocketId &&
-        supportsInputSlot('pocket')
-      ) {
-        const binding = await resolvePocketInputBinding(
-          projectId.value,
-          pocketSelection.value.pocketId
-        )
+      if (pocketModeSnapshot === 'project' && pocketIdSnapshot && supportsPocketSnapshot) {
+        if (!submitGuard.isCurrent(opId)) return
+        const binding = await resolvePocketInputBinding(projectSnapshot, pocketIdSnapshot)
+        if (!submitGuard.isCurrent(opId)) return
         if (binding.pocket) inputBindings.pocket = binding.pocket
       }
 
+      if (!submitGuard.isCurrent(opId)) return
       const response = await submitDesignTask({
         name: t('design.peptide.structuralTaskName'),
-        projectId: projectId.value,
-        toolId: resolvedTool.value.tool.id,
-        toolVersionId: resolvedTool.value.version.id,
+        projectId: projectSnapshot,
+        toolId: toolIdSnapshot,
+        toolVersionId: toolVersionIdSnapshot,
         params,
         standardInputUploads,
         ...(Object.keys(inputBindings).length ? { inputBindings } : {})
       })
+      if (!submitGuard.isCurrent(opId)) return
       message.success(t('design.peptide.submittedStructural'))
       await router.push({ name: 'GenerationResults', params: { id: response.data.id } })
     } catch {
-      message.error(t('design.peptide.failed'))
+      if (submitGuard.isCurrent(opId)) message.error(t('design.peptide.failed'))
     } finally {
-      submitting.value = false
+      if (submitGuard.isCurrent(opId)) submitting.value = false
     }
   }
 
@@ -980,11 +1149,11 @@
   )
 
   onMounted(() => {
-    void loadProjects()
     void loadModels().then(() => loadTool())
   })
 
   watch(selectedSlug, () => {
+    cancelPendingSubmit()
     void loadTool()
   })
 </script>

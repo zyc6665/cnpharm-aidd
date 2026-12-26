@@ -10,13 +10,14 @@
         <h1 class="hero-title">{{ t('home.hero.title') }}</h1>
         <p class="hero-subtitle">{{ t('home.hero.description') }}</p>
         <div class="hero-actions">
-          <a-button type="primary" size="large" @click="$router.push('/login')">
+          <a-button type="primary" size="large" data-testid="home-login-cta" @click="$router.push('/login')">
             {{ t('home.hero.cta') }}
           </a-button>
           <a-button size="large" class="btn-ghost" @click="$router.push('/tools')">
             {{ t('home.hero.secondary') }}
           </a-button>
         </div>
+        <p class="hero-login-hint">{{ t('home.hero.loginHint') }}</p>
       </div>
 
       <!-- 产品预览面板（真实组件渲染，非 CSS mockup） -->
@@ -255,6 +256,13 @@ const values = [
   gap: @spacing-md;
   justify-content: center;
   flex-wrap: wrap;
+}
+
+.hero-login-hint {
+  margin: @spacing-md 0 0;
+  color: @text-secondary;
+  font-size: @font-size-sm;
+  line-height: @line-height-base;
 }
 
 .btn-ghost {

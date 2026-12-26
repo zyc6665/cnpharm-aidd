@@ -3,6 +3,7 @@ import type { UploadFile } from 'ant-design-vue'
 import { describe, expect, it } from 'vitest'
 import type { TypedArtifact } from '@/types/artifacts'
 import StandardArtifactInputs from './StandardArtifactInputs.vue'
+import ToolInputSourceSelector from './ToolInputSourceSelector.vue'
 import i18n from '@/locales'
 
 function makeArtifact(overrides: Partial<TypedArtifact> = {}): TypedArtifact {
@@ -175,5 +176,40 @@ describe('StandardArtifactInputs', () => {
     expect(file?.name).toBe('mol-1.sdf')
     expect(file?.status).toBe('done')
     expect(file?.originFileObj).toBeInstanceOf(File)
+  })
+
+  it('only shows supported sources and clears the previous source inputs on switch', async () => {
+    const wrapper = mount(StandardArtifactInputs, {
+      props: {
+        slots: [{ name: 'molecules', type: 'molecule_table@1', required: true }],
+        currentProjectId: 'project-1',
+        projectArtifacts: [makeArtifact()],
+        loading: false,
+        selectedArtifacts: { molecules: makeArtifact() },
+        uploadLists: { molecules: [] },
+        toolId: 'tool-1',
+        toolSlug: 'molp-pc',
+      },
+      global: { plugins: [i18n], stubs },
+    })
+    expect(wrapper.find('.artifact-select').exists()).toBe(true)
+    expect(wrapper.find('.artifact-picker').exists()).toBe(false)
+
+    const selector = wrapper.getComponent(ToolInputSourceSelector)
+    selector.vm.$emit('update:modelValue', 'upload')
+    selector.vm.$emit('change', 'upload', 'project')
+    await wrapper.vm.$nextTick()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('select-artifact')).toContainEqual(['molecules', undefined])
+    expect(wrapper.find('.artifact-picker').exists()).toBe(true)
+    expect(wrapper.find('.artifact-select').exists()).toBe(false)
+
+    selector.vm.$emit('update:modelValue', 'project')
+    selector.vm.$emit('change', 'project', 'upload')
+    await wrapper.vm.$nextTick()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('update-upload-list')).toContainEqual(['molecules', []])
+    expect(wrapper.emitted('clear-example')).toContainEqual(['molecules'])
   })
 })

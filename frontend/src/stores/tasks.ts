@@ -37,21 +37,35 @@ export const useTasksStore = defineStore('tasks', () => {
   const total = ref(0)
   const viewCounts = ref<TaskViewCounts>({ ...EMPTY_TASK_VIEW_COUNTS })
   let taskDetailRequestId = 0
+  // 列表与计数各自维护请求序号：只接纳最新一次请求的响应与完成标记。
+  // 并发/乱序返回时（如翻页请求未返回就清除筛选），旧筛选的响应不能覆盖
+  // 新筛选的列表、总数、视图计数、loading 与 loadError。
+  let taskListRequestId = 0
+  let taskCountsRequestId = 0
 
   // Actions
   const fetchTasks = async (params?: TaskListParams) => {
+    const requestId = ++taskListRequestId
     loading.value = true
     loadError.value = false
     try {
       const res = await getTaskList(params)
+      if (requestId !== taskListRequestId) {
+        // 过期列表响应：数据仍返回给调用方，但不改写当前筛选的 store 状态。
+        return res.data
+      }
       tasks.value = normalizeTaskSummaries(res.data.items)
       total.value = res.data.total
       return res.data
     } catch (error) {
-      loadError.value = true
+      if (requestId === taskListRequestId) {
+        loadError.value = true
+      }
       throw error
     } finally {
-      loading.value = false
+      if (requestId === taskListRequestId) {
+        loading.value = false
+      }
     }
   }
 
@@ -61,6 +75,7 @@ export const useTasksStore = defineStore('tasks', () => {
       'view' | 'tool_id' | 'keyword' | 'project_id' | 'created_from' | 'created_to'
     >
   ) => {
+    const requestId = ++taskListRequestId
     loading.value = true
     try {
       const firstPage = await getTaskList({
@@ -80,7 +95,16 @@ export const useTasksStore = defineStore('tasks', () => {
         allItems.push(...res.data.items)
       }
 
-      tasks.value = normalizeTaskSummaries(allItems)
+      const normalizedItems = normalizeTaskSummaries(allItems)
+      if (requestId !== taskListRequestId) {
+        return {
+          ...firstPage.data,
+          items: normalizedItems,
+          page: 1,
+          page_size: allItems.length
+        }
+      }
+      tasks.value = normalizedItems
       total.value = firstPage.data.total
       return {
         ...firstPage.data,
@@ -89,12 +113,19 @@ export const useTasksStore = defineStore('tasks', () => {
         page_size: allItems.length
       }
     } finally {
-      loading.value = false
+      if (requestId === taskListRequestId) {
+        loading.value = false
+      }
     }
   }
 
   const fetchTaskCounts = async (params?: TaskCountQueryParams) => {
+    const requestId = ++taskCountsRequestId
     const res = await getTaskCounts(params)
+    if (requestId !== taskCountsRequestId) {
+      // 过期计数响应：忽略其覆盖，继续返回当前已接纳的计数。
+      return viewCounts.value
+    }
     viewCounts.value = { ...EMPTY_TASK_VIEW_COUNTS, ...res.data }
     return viewCounts.value
   }

@@ -57,13 +57,15 @@ test('任务列表标签页映射到后端系统视图', () => {
   assert.equal(taskSystemViewForTab('running'), 'running')
   assert.equal(taskSystemViewForTab('history'), 'history')
   assert.equal(taskSystemViewForTab('needs_attention'), 'needs_attention')
+  assert.equal(taskSystemViewForTab('recent_results'), 'recent_results')
 })
 
 test('任务列表从 URL view 参数恢复标签页', () => {
   assert.equal(taskListTabFromQueryParam('needs_attention'), 'needs_attention')
   assert.equal(taskListTabFromQueryParam(['history']), 'history')
-  assert.equal(taskListTabFromQueryParam('recent_results'), 'all')
+  assert.equal(taskListTabFromQueryParam('recent_results'), 'recent_results')
   assert.equal(taskListTabFromQueryParam(' ', 'running'), 'running')
+  assert.equal(taskListTabFromQueryParam('unknown_view'), 'all')
 })
 
 test('任务列表空态文案 key 由标签页决定', () => {
@@ -71,6 +73,7 @@ test('任务列表空态文案 key 由标签页决定', () => {
   assert.equal(getTaskListEmptyTextKey('running'), 'tasks.noRunningTasks')
   assert.equal(getTaskListEmptyTextKey('needs_attention'), 'tasks.noAttentionTasks')
   assert.equal(getTaskListEmptyTextKey('history'), 'tasks.noHistoryTasks')
+  assert.equal(getTaskListEmptyTextKey('recent_results'), 'tasks.noRecentResults')
 })
 
 test('任务列表生成 workflow/node 筛选上下文摘要', () => {
@@ -145,6 +148,48 @@ test('任务视图计数请求参数复用筛选条件但不携带分页和视�
   )
 })
 
+test('最近已完成标签页与工作台卡片同口径：只保留成功任务', () => {
+  assert.deepEqual(
+    filterTasksForTab(tasks, 'recent_results').map(item => item.id),
+    ['task-success']
+  )
+})
+
+test('最近已完成筛选请求使用 recent_results 视图并保留分页与其他筛选', () => {
+  assert.deepEqual(
+    buildTaskListQueryParams({
+      tab: 'recent_results',
+      page: 2,
+      pageSize: 10,
+      projectId: 'project-1',
+      toolSlugs: ['boltz2-structure-prediction'],
+      keyword: '  示例  ',
+    }),
+    {
+      view: 'recent_results',
+      page: 2,
+      page_size: 10,
+      project_id: 'project-1',
+      tool_slugs: ['boltz2-structure-prediction'],
+      keyword: '示例',
+    }
+  )
+
+  assert.deepEqual(
+    buildTaskCountQueryParams({
+      tab: 'recent_results',
+      page: 2,
+      pageSize: 10,
+      projectId: 'project-1',
+      toolSlugs: ['boltz2-structure-prediction'],
+    }),
+    {
+      project_id: 'project-1',
+      tool_slugs: ['boltz2-structure-prediction'],
+    }
+  )
+})
+
 test('任务列表关键字过滤覆盖名称、工具名和任务 ID', () => {
   assert.deepEqual(
     filterTasksByKeyword(tasks, 'dock').map(item => item.id),
@@ -200,7 +245,30 @@ test('任务列表视图模型集中处理展示任务、运行中监控和计�
     running: 2,
     attention: 1,
     history: 3,
+    recent_results: 0,
   })
+})
+
+test('最近已完成视图模型的计数与展示任务使用同一成功口径', () => {
+  const viewModel = buildTaskListViewModel({
+    tasks,
+    tab: 'recent_results',
+    keyword: '',
+    counts: {
+      all: 5,
+      running: 2,
+      needs_attention: 1,
+      history: 3,
+      recent_results: 1,
+    },
+  })
+
+  assert.deepEqual(
+    viewModel.displayTasks.map(item => item.id),
+    ['task-success']
+  )
+  assert.equal(viewModel.counts.recent_results, 1)
+  assert.equal(viewModel.hasDisplayItems, true)
 })
 
 test('任务列表视图模型按标签页和关键字过滤后返回空态', () => {

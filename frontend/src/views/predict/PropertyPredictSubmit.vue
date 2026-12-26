@@ -13,10 +13,18 @@ import { getTarget, listStructures, listTargets } from '@/api/targets'
 import ModelSelect from '@/components/design/ModelSelect.vue'
 import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
 import Smiles2DCell from '@/components/tasks/Smiles2DCell.vue'
+import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
+import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
 import { resolveModelFamily } from '@/domain/design/modelFamilies'
 import { useModelOptions } from '@/composables/useModelOptions'
 import { useParameterMemory } from '@/composables/useParameterMemory'
+import { useOperationGuard } from '@/composables/useOperationGuard'
+import { useProjectAccess } from '@/composables/useProjectAccess'
 import { useRequestSequence } from '@/composables/useRequestSequence'
+import {
+  buildToolInputSourceOptions,
+  toolSourceOption
+} from '@/domain/tools/input-sources'
 import { saveBlobAsFile } from '@/utils/protected-file-access'
 import { buildInlineSmilesFile as makeInlineSmilesFile, parseInlineSmiles } from '@/domain/molecules/submission-smiles'
 import {
@@ -33,7 +41,6 @@ import {
 import type { PredictTaskGroup } from '@/types/predict'
 import type { TypedArtifact } from '@/types/artifacts'
 import type { CandidateSet } from '@/types/compounds'
-import type { ResearchProject } from '@/types/projects'
 import type { ProteinDetail, ProteinStructureDetail, TargetSummary } from '@/types/targets'
 
 const props = withDefaults(
@@ -64,10 +71,33 @@ const projectId = computed(() => {
   return typeof paramId === 'string' ? paramId : ''
 })
 
-const projects = ref<ResearchProject[]>([])
-const projectOptions = computed(() => projects.value.map(item => ({ label: item.name, value: item.id })))
+const projectAccess = useProjectAccess({
+  projectId,
+  action: 'run',
+  loader: async () => (await listProjects()).data.items ?? []
+})
+const projectAccessLoading = projectAccess.loading
+const projectOptions = computed(() =>
+  projectAccess.projects.value.map(item => ({ label: item.name, value: item.id }))
+)
 const projectName = computed(
-  () => projects.value.find(item => item.id === projectId.value)?.name ?? ''
+  () => projectAccess.projects.value.find(item => item.id === projectId.value)?.name ?? ''
+)
+
+/** 分子来源（ADMET / RDKit 描述符）：本地上传 / 历史候选集 / 手动输入；值沿用既有取值。 */
+const moleculeSourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload', { testId: 'predict-submit-source-upload' }),
+    toolSourceOption('history', 'candidate', { testId: 'predict-submit-source-candidate' }),
+    toolSourceOption('manual', 'smiles', { testId: 'predict-submit-source-smiles' })
+  ])
+)
+/** 亲和力输入来源：本地上传 / 项目数据（靶点结构与项目候选集/产物）。 */
+const affinitySourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload', { testId: 'predict-affinity-source-upload' }),
+    toolSourceOption('project', 'project', { testId: 'predict-affinity-source-project' })
+  ])
 )
 
 const source = ref<'upload' | 'candidate' | 'smiles'>('upload')
@@ -269,8 +299,41 @@ const ligandFieldsNeeded = computed(() => {
   return fields.includes('ligand_sdf') || fields.includes('ligand_smiles')
 })
 
+/** 当前预测类型对应的工具解析结果（权限/可用性以公开工具列表返回为准）。 */
+const activeSelectedOption = computed(() =>
+  predictType.value === 'property'
+    ? propertySelected.value
+    : predictType.value === 'affinity'
+      ? affinitySelected.value
+      : admetSelected.value
+)
+const modelLoadings = computed(() => modelLoading.value || affinityLoading.value || propertyLoading.value)
+const toolStatus = computed<'ready' | 'pending' | 'unavailable'>(() => {
+  if (activeSelectedOption.value) return 'ready'
+  return modelLoadings.value ? 'pending' : 'unavailable'
+})
+const submitBlockedReasonKey = computed(() => {
+  const accessStatus = projectAccess.status.value
+  if (accessStatus !== 'allowed') {
+    return projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+  }
+  if (toolStatus.value === 'unavailable') return 'tools.access.toolUnavailable'
+  if (toolStatus.value === 'pending') return 'tools.access.toolUnknown'
+  return ''
+})
+const submitAccessRetryable = computed(
+  () => !projectAccess.allowed.value || toolStatus.value !== 'ready'
+)
+async function retrySubmitAccess(): Promise<void> {
+  if (!projectAccess.allowed.value) await projectAccess.retry()
+  if (toolStatus.value !== 'ready') {
+    await Promise.all([loadModels(), loadAffinityModels(), loadPropertyModels()])
+  }
+}
+
 const affinityCanSubmit = computed(() => {
   if (submitting.value || !projectId.value) return false
+  if (!projectAccess.allowed.value || toolStatus.value !== 'ready') return false
   const fields = affinityInputFields.value
   if (affinitySource.value === 'project') {
     if (fields.includes('protein_pdb') && !selectedStructureFileId.value) return false
@@ -293,6 +356,9 @@ const affinityCanSubmit = computed(() => {
   }
   return validateParameters(affinitySchema.value, effectiveAffinityParams.value).length === 0
 })
+
+watch(affinitySource, () => cancelPendingSubmit(), { flush: 'sync' })
+watch(predictType, () => cancelPendingSubmit(), { flush: 'sync' })
 
 watch(
   admetSchema,
@@ -328,16 +394,55 @@ watch(affinitySlug, () => {
   }
 })
 
+/** 亲和力来源切换：清空旧来源的文件与项目选择，避免切回旧来源或提交时带上旧数据。 */
+function handleAffinitySourceChange(next: string, previous: string): void {
+  if (next === previous) return
+  cancelPendingSubmit()
+  if (next === 'upload') {
+    selectedTargetId.value = ''
+    selectedProteinId.value = ''
+    selectedStructureId.value = ''
+    affinityCandidateSetId.value = ''
+    affinityLigandArtifactId.value = ''
+    targets.value = []
+    proteins.value = []
+    structures.value = []
+  } else {
+    proteinPdbFile.value = null
+    proteinPdbName.value = ''
+    ligandSdfFile.value = null
+    ligandSdfName.value = ''
+    ligandSmilesFile.value = null
+    ligandSmilesName.value = ''
+  }
+}
+
 watch(
   projectId,
   (id, oldId) => {
     if (oldId && id !== oldId) {
+      // 换项目：作废在途提交并清掉旧项目的本地上传文件、上游文件与项目产物选择。
+      cancelPendingSubmit()
+      requestTrackers.preview.invalidate()
+      smilesFile.value = null
+      smilesFileName.value = ''
+      filePreview.value = []
+      proteinPdbFile.value = null
+      proteinPdbName.value = ''
+      ligandSdfFile.value = null
+      ligandSdfName.value = ''
+      ligandSmilesFile.value = null
+      ligandSmilesName.value = ''
       preuploadedFileId.value = ''
       preuploadedFilename.value = ''
       candidateSetId.value = ''
       affinityCandidateSetId.value = ''
       affinityLigandArtifactId.value = ''
+      selectedTargetId.value = ''
+      selectedProteinId.value = ''
+      selectedStructureId.value = ''
       source.value = 'upload'
+      affinitySource.value = 'upload'
       // The URL replacement may not have completed yet; mark this project's stale query as handled.
       appliedHandoffKey = getHandoffKey()
     }
@@ -379,6 +484,12 @@ watch(selectedProteinId, id => {
 
 const submitting = ref(false)
 const formError = ref('')
+const submitGuard = useOperationGuard()
+
+function cancelPendingSubmit(): void {
+  submitGuard.invalidate()
+  submitting.value = false
+}
 
 const groupOptions = computed(() =>
   PREDICT_TASK_GROUPS.map(group => ({
@@ -397,11 +508,18 @@ function extractSmiles(raw: string): string[] {
 
 watch(source, nextSource => {
   if (applyingHandoff) return
+  cancelPendingSubmit()
   if (nextSource !== 'upload') {
+    // 离开本地上传：清掉旧文件与预览，切回上传时不会复用旧文件。
+    requestTrackers.preview.invalidate()
+    smilesFile.value = null
+    smilesFileName.value = ''
+    filePreview.value = []
     preuploadedFileId.value = ''
     preuploadedFilename.value = ''
   }
   if (nextSource !== 'candidate') candidateSetId.value = ''
+  if (nextSource !== 'smiles') inlineSmiles.value = ''
   const query = { ...route.query }
   delete query.file_id
   delete query.filename
@@ -511,11 +629,14 @@ function applyQueryHandoff(): void {
 }
 
 const canSubmit = computed(() => {
-  if (predictType.value === 'affinity') {
-    return affinityCanSubmit.value
-  }
   if (submitting.value || !projectId.value) {
     return false
+  }
+  if (!projectAccess.allowed.value || toolStatus.value !== 'ready') {
+    return false
+  }
+  if (predictType.value === 'affinity') {
+    return affinityCanSubmit.value
   }
   const schema = predictType.value === 'property' ? propertySchema.value : admetSchema.value
   const params = predictType.value === 'property' ? propertyParams.value : admetParams.value
@@ -529,6 +650,46 @@ const canSubmit = computed(() => {
     return previewMolecules.value.length > 0
   }
   return Boolean(candidateSetId.value && candidateSets.value.some(item => item.id === candidateSetId.value))
+})
+
+/** 缺必填项时给出准确原因（提交按钮禁用时用户仍知道差什么）。 */
+const submitMissingHint = computed(() => {
+  if (!projectId.value || submitBlockedReasonKey.value) return ''
+  if (predictType.value === 'affinity') {
+    const fields = affinityInputFields.value
+    if (affinitySource.value === 'project') {
+      if (fields.includes('protein_pdb') && !selectedStructureFileId.value) {
+        return t('predict.submit.needStructure')
+      }
+      if (requires3dLigandSdf.value) {
+        return affinityLigandArtifactId.value ? '' : t('predict.submit.needLigandArtifact')
+      }
+      if (ligandFieldsNeeded.value && !affinityCandidateSetId.value) {
+        return t('predict.submit.needCandidateSet')
+      }
+      return ''
+    }
+    if (fields.includes('protein_pdb') && !proteinPdbFile.value) {
+      return t('predict.submit.needProteinPdb')
+    }
+    if (requires3dLigandSdf.value) {
+      return ligandSdfFile.value ? '' : t('predict.submit.needLigandFile')
+    }
+    if (ligandFieldsNeeded.value) {
+      const hasLigand =
+        (fields.includes('ligand_sdf') && Boolean(ligandSdfFile.value)) ||
+        (fields.includes('ligand_smiles') && Boolean(ligandSmilesFile.value))
+      if (!hasLigand) return t('predict.submit.needLigandFile')
+    }
+    return ''
+  }
+  if (source.value === 'upload') {
+    return smilesFile.value || preuploadedFileId.value ? '' : t('predict.submit.needFile')
+  }
+  if (source.value === 'candidate') {
+    return candidateSetId.value ? '' : t('predict.submit.needCandidateSet')
+  }
+  return previewMolecules.value.length ? '' : t('predict.submit.needSmiles')
 })
 
 function buildStructureLabel(structure: ProteinStructureDetail): string {
@@ -603,6 +764,10 @@ function handleLigandSmilesUpload(file: File): boolean {
 
 async function handleAffinitySubmit(): Promise<void> {
   formError.value = ''
+  if (submitBlockedReasonKey.value) {
+    formError.value = t(submitBlockedReasonKey.value)
+    return
+  }
   const snapshot = {
     projectId: projectId.value,
     source: affinitySource.value,
@@ -638,6 +803,7 @@ async function handleAffinitySubmit(): Promise<void> {
       return
     }
   }
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
     const standardInputUploads: Record<string, string> = {}
@@ -647,23 +813,35 @@ async function handleAffinitySubmit(): Promise<void> {
       if (snapshot.requires3dLigandSdf) {
         inputBindings.ligand_sdf = snapshot.ligandArtifactId
       } else if (fields.has('ligand_smiles')) {
+        if (!submitGuard.isCurrent(opId)) return
         const exported = await exportCandidateSet(snapshot.candidateSetId)
+        if (!submitGuard.isCurrent(opId)) return
         if (!exported.data.file_id) throw new Error(t('predict.submit.uploadFailed'))
         standardInputUploads.ligand_smiles = exported.data.file_id
       }
     } else {
       if (fields.has('protein_pdb') && snapshot.proteinPdbFile) {
-        standardInputUploads.protein_pdb = (await uploadFile(snapshot.proteinPdbFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.proteinPdbFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.protein_pdb = uploaded.data.id
       }
       if (fields.has('ligand_sdf') && snapshot.ligandSdfFile) {
-        standardInputUploads.ligand_sdf = (await uploadFile(snapshot.ligandSdfFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.ligandSdfFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.ligand_sdf = uploaded.data.id
       }
       if (!snapshot.requires3dLigandSdf && fields.has('ligand_smiles') && snapshot.ligandSmilesFile) {
-        standardInputUploads.ligand_smiles = (await uploadFile(snapshot.ligandSmilesFile)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadFile(snapshot.ligandSmilesFile)
+        if (!submitGuard.isCurrent(opId)) return
+        standardInputUploads.ligand_smiles = uploaded.data.id
       }
     }
     const normalizedAffinity = normalizeParameters(snapshot.schema, snapshot.params)
     affinityMemory.persist(normalizedAffinity)
+    if (!submitGuard.isCurrent(opId)) return
     const task = await submitToolTask({
       toolSlug: snapshot.toolSlug,
       projectId: snapshot.projectId,
@@ -672,20 +850,15 @@ async function handleAffinitySubmit(): Promise<void> {
       ...(Object.keys(inputBindings).length ? { inputBindings } : {}),
       standardInputUploads
     })
+    if (!submitGuard.isCurrent(opId)) return
     message.success(t('predict.submit.success'))
     await router.push(`/tasks/${task.id}`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    }
   } finally {
-    submitting.value = false
-  }
-}
-
-async function loadProjects(): Promise<void> {
-  try {
-    projects.value = (await listProjects()).data.items
-  } catch {
-    projects.value = []
+    if (submitGuard.isCurrent(opId)) submitting.value = false
   }
 }
 
@@ -802,6 +975,10 @@ async function resolveMoleculesFileId(snapshot: {
 }
 
 async function handleSubmit(): Promise<void> {
+  if (submitBlockedReasonKey.value) {
+    formError.value = t(submitBlockedReasonKey.value)
+    return
+  }
   if (predictType.value === 'affinity') {
     await handleAffinitySubmit()
     return
@@ -837,15 +1014,19 @@ async function handleSubmit(): Promise<void> {
   }
   if (validateParameters(snapshot.schema, snapshot.params).length > 0) return
 
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
+    if (!submitGuard.isCurrent(opId)) return
     const fileId = await resolveMoleculesFileId(snapshot)
+    if (!submitGuard.isCurrent(opId)) return
     const normalizedParams = normalizeParameters(snapshot.schema, snapshot.params)
     if (isProperty) {
       propertyMemory.persist(normalizedParams)
     } else {
       admetMemory.persist(normalizedParams)
     }
+    if (!submitGuard.isCurrent(opId)) return
     const task = await submitToolTask({
       toolSlug: snapshot.toolSlug,
       projectId: snapshot.projectId,
@@ -855,19 +1036,21 @@ async function handleSubmit(): Promise<void> {
       params: normalizedParams,
       standardInputUploads: isProperty ? { molecules: fileId } : { smiles_csv: fileId }
     })
+    if (!submitGuard.isCurrent(opId)) return
     message.success(t('predict.submit.success'))
     await router.push(`/tasks/${task.id}/predictions`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('predict.submit.submitFailed')
+    }
   } finally {
-    submitting.value = false
+    if (submitGuard.isCurrent(opId)) submitting.value = false
   }
 }
 
 watch(() => route.query, applyQueryHandoff)
 onMounted(() => {
   applyQueryHandoff()
-  void loadProjects()
   void loadModels()
   void loadAffinityModels()
   void loadPropertyModels()
@@ -898,6 +1081,7 @@ onMounted(() => {
         show-search
         option-filter-prop="label"
         :options="projectOptions"
+        :loading="projectAccessLoading"
         :placeholder="t('predict.submit.projectPlaceholder')"
         data-testid="predict-submit-project"
         @change="handleProjectChange"
@@ -953,19 +1137,15 @@ onMounted(() => {
     </a-card>
 
     <a-card v-if="predictType === 'admet' || predictType === 'property'" class="predict-submit__card" :title="t('predict.submit.source')">
-      <a-radio-group v-model:value="source" button-style="solid">
-        <a-radio-button value="upload" data-testid="predict-submit-source-upload">
-          {{ t('predict.submit.sourceUpload') }}
-        </a-radio-button>
-        <a-radio-button value="candidate" data-testid="predict-submit-source-candidate">
-          {{ t('predict.submit.sourceCandidateSet') }}
-        </a-radio-button>
-        <a-radio-button value="smiles" data-testid="predict-submit-source-smiles">
-          {{ t('predict.submit.sourceSmiles') }}
-        </a-radio-button>
-      </a-radio-group>
-
-      <div v-if="source === 'upload'" class="predict-submit__block">
+      <ToolInputSourceSelector
+        v-model="source"
+        :options="moleculeSourceOptions"
+        test-id="predict-submit-source"
+        root-test-id="predict-submit-source-selector"
+        :disabled="submitting"
+      >
+        <template #upload>
+      <div class="predict-submit__block">
         <a-upload
           :before-upload="handleBeforeUpload"
           :max-count="1"
@@ -1006,8 +1186,10 @@ onMounted(() => {
           <p class="predict-submit__hint">{{ t('predict.submit.preuploadedHint') }}</p>
         </template>
       </div>
+        </template>
 
-      <div v-else-if="source === 'candidate'" class="predict-submit__block">
+        <template #candidate>
+      <div class="predict-submit__block" data-testid="predict-submit-candidate-block">
         <a-select
           v-model:value="candidateSetId"
           style="width: 100%; max-width: 320px"
@@ -1017,8 +1199,10 @@ onMounted(() => {
         />
         <p v-if="!projectId" class="predict-submit__hint">{{ t('predict.submit.needProject') }}</p>
       </div>
+        </template>
 
-      <div v-else class="predict-submit__block">
+        <template #smiles>
+      <div class="predict-submit__block">
         <a-textarea
           v-model:value="inlineSmiles"
           class="predict-submit__smiles-input"
@@ -1036,6 +1220,8 @@ onMounted(() => {
         </div>
         <p class="predict-submit__hint">{{ t('predict.submit.smilesHint') }}</p>
       </div>
+        </template>
+      </ToolInputSourceSelector>
 
       <div v-if="showLivePreview" class="predict-submit__preview" data-testid="predict-submit-preview">
         <div class="predict-submit__preview-head">
@@ -1097,16 +1283,15 @@ onMounted(() => {
         :message="t('predict.submit.msign3dNotice')"
         data-testid="predict-affinity-msign-notice"
       />
-      <a-radio-group v-model:value="affinitySource" button-style="solid">
-        <a-radio-button value="upload" data-testid="predict-affinity-source-upload">
-          {{ t('predict.submit.affinitySourceUpload') }}
-        </a-radio-button>
-        <a-radio-button value="project" data-testid="predict-affinity-source-project">
-          {{ t('predict.submit.affinitySourceProject') }}
-        </a-radio-button>
-      </a-radio-group>
-
-      <template v-if="affinitySource === 'upload'">
+      <ToolInputSourceSelector
+        v-model="affinitySource"
+        :options="affinitySourceOptions"
+        test-id="predict-affinity-source"
+        root-test-id="predict-affinity-source-selector"
+        :disabled="submitting"
+        @change="handleAffinitySourceChange"
+      >
+        <template #upload>
         <div v-if="affinityInputFields.includes('protein_pdb')" class="predict-submit__block">
           <p class="predict-submit__hint">{{ t('predict.submit.proteinPdb') }}</p>
           <a-upload :before-upload="handleProteinUpload" :max-count="1" accept=".pdb,.cif,.ent" :file-list="[]">
@@ -1131,9 +1316,9 @@ onMounted(() => {
           </a-upload>
           <p v-if="ligandSmilesName" class="predict-submit__selected">{{ ligandSmilesName }}</p>
         </div>
-      </template>
+        </template>
 
-      <template v-else>
+        <template #project>
         <p v-if="!projectId" class="predict-submit__hint">{{ t('predict.submit.needProject') }}</p>
         <template v-if="affinityInputFields.includes('protein_pdb') || usesProjectSequence">
           <div class="predict-submit__block">
@@ -1202,12 +1387,25 @@ onMounted(() => {
           />
           <p class="predict-submit__hint">{{ t('predict.submit.candidateSetExportHint') }}</p>
         </div>
-      </template>
+        </template>
+      </ToolInputSourceSelector>
 
       <p class="predict-submit__hint">{{ t('predict.submit.affinityHint') }}</p>
     </a-card>
 
     <div class="predict-submit__footer">
+      <ToolAccessNotice
+        v-if="submitBlockedReasonKey"
+        :reason-key="submitBlockedReasonKey"
+        :retryable="submitAccessRetryable"
+        :retrying="projectAccessLoading || modelLoadings"
+        test-id="predict-submit-access"
+        retry-test-id="predict-submit-access-retry"
+        @retry="retrySubmitAccess"
+      />
+      <p v-if="submitMissingHint" class="predict-submit__hint" data-testid="predict-submit-missing-hint">
+        {{ submitMissingHint }}
+      </p>
       <a-alert v-if="formError" type="error" show-icon :message="formError" data-testid="predict-submit-error" />
       <a-button
         type="primary"

@@ -403,7 +403,25 @@ async function handlePocketFile(file: File): Promise<boolean> {
   return false
 }
 
-defineExpose({ setCoordinates, clearCoordinates: clearManualCenter, setPocketFileState })
+function reset(): void {
+  refLigandSequence.invalidate()
+  pocketSequence.invalidate()
+  parsedRefLigandFile = null
+  refLigandFile.value = null
+  refLigandUpload.value = null
+  refLigandCenter.value = null
+  refLigandBoxSize.value = null
+  refLigandAtomCount.value = null
+  refLigandParsing.value = false
+  parsedPocketFile = null
+  pocketFile.value = null
+  pocketCenter.value = null
+  pocketBoxSize.value = null
+  pocketParsing.value = false
+  clearManualCenter()
+}
+
+defineExpose({ setCoordinates, clearCoordinates: clearManualCenter, setPocketFileState, reset })
 </script>
 
 <style scoped lang="less">

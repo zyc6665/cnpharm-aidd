@@ -58,7 +58,7 @@ import {
   ExperimentOutlined,
   ApartmentOutlined,
   DashboardOutlined,
-  SettingOutlined,
+  HeartOutlined,
   BulbOutlined,
   PlusOutlined,
   DeploymentUnitOutlined,
@@ -170,11 +170,12 @@ const items = computed<PaletteItem[]>(() => {
       group: t('command.group.actions'),
     },
     {
-      id: 'action-settings',
-      label: t('user.settings'),
-      icon: SettingOutlined,
-      action: () => router.push('/user/settings'),
-      group: t('command.group.actions'),
+      // 账户资料 / 自助设置已随统一身份下线；工具收藏是个人页仅保留的入口。
+      id: 'nav-favorites',
+      label: t('nav.favorites'),
+      icon: HeartOutlined,
+      action: () => router.push('/user/favorites'),
+      group: t('command.group.navigate'),
     },
     {
       id: 'action-toggle-theme',

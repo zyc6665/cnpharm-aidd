@@ -36,3 +36,17 @@ test('AuthShell 应提供品牌视觉区和表单卡片区', () => {
   assert.equal(source.includes('auth-shell__card'), true)
   assert.equal(source.includes('<slot />'), true)
 })
+
+test('AuthShell 品牌区应跟随主题 token，避免浅色主题下深底深字', () => {
+  const source = readSource('src/components/auth/AuthShell.vue')
+
+  // 背景、标题、说明与局部底色必须走主题变量，不能再硬编码暗色渐变/半透明白。
+  assert.equal(source.includes('@bg-body'), true)
+  assert.equal(source.includes('@bg-surface'), true)
+  assert.equal(source.includes('@text-primary'), true)
+  assert.equal(source.includes('@text-secondary'), true)
+  assert.equal(source.includes('#07080f'), false)
+  assert.equal(source.includes('rgba(255, 255, 255, 0.08)'), false)
+  assert.equal(source.includes('rgba(203, 213, 225'), false)
+  assert.equal(source.includes('rgba(148, 163, 184'), false)
+})

@@ -114,16 +114,18 @@
           <span v-if="!collapsed" class="nav-label">{{ t('common.theme') }}</span>
         </button>
 
-        <router-link
-          to="/user/settings"
-          class="nav-item"
-          :class="{ active: isActive(['settings']) }"
-          :aria-label="t('user.settings')"
-          :title="collapsed ? t('user.settings') : undefined"
+        <button
+          v-if="isLoggedIn"
+          type="button"
+          class="nav-item nav-item-btn"
+          data-testid="sidebar-logout"
+          :aria-label="t('nav.logout')"
+          :title="collapsed ? t('nav.logout') : undefined"
+          @click="handleLogout"
         >
-          <SettingOutlined class="nav-icon" />
-          <span v-if="!collapsed" class="nav-label">{{ t('user.settings') }}</span>
-        </router-link>
+          <LogoutOutlined class="nav-icon" />
+          <span v-if="!collapsed" class="nav-label">{{ t('nav.logout') }}</span>
+        </button>
 
         <!-- 用户区 -->
         <div v-if="isLoggedIn" class="sidebar-user">
@@ -176,14 +178,15 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { message, Modal } from 'ant-design-vue'
 import {
   HomeOutlined,
   AppstoreOutlined,
   ExperimentOutlined,
   DashboardOutlined,
-  SettingOutlined,
+  LogoutOutlined,
   BulbOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -195,10 +198,12 @@ import CommandPalette from '@/components/common/CommandPalette.vue'
 import DownloadTrayDrawer from '@/components/layout/DownloadTrayDrawer.vue'
 import SidebarProjectContext from '@/components/layout/SidebarProjectContext.vue'
 import { PLATFORM_NAME, PLATFORM_SHORT_NAME } from '@/config/brand'
+import { logoutFeedbackKey } from '@/domain/auth/logout'
 import { useDownloadHistory } from '@/utils/download-history'
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const userStore = useUserStore()
 const appStore = useAppStore()
 const { records: downloadRecords, errorCount: downloadErrorCount } = useDownloadHistory()
@@ -267,6 +272,29 @@ function isActive(paths: string[]): boolean {
 // ── 主题切换 ──
 function toggleTheme() {
   appStore.toggleTheme()
+}
+
+// ── 退出登录 ──
+// 账号资料与自助设置随统一身份下线后，退出入口收在侧栏底部；
+// 退出只清理本应用会话并回到首页，不会也不应尝试注销集团门户会话。
+function handleLogout() {
+  Modal.confirm({
+    title: t('user.logoutConfirm'),
+    content: t('user.logoutConfirmContent'),
+    okText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    onOk: async () => {
+      const outcome = await userStore.logout()
+      const feedbackKey = logoutFeedbackKey(outcome)
+      if (outcome === 'local_only') {
+        // 服务端未确认注销：本地已清，但 Cookie 可能仍有效，明确告知而不是报成功。
+        message.warning({ content: t(feedbackKey), duration: 6 })
+      } else {
+        message.success(t(feedbackKey))
+      }
+      await router.push('/')
+    },
+  })
 }
 
 const HOVER_SUPPRESS_MS = 350

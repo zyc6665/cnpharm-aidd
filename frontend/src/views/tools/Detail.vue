@@ -26,7 +26,7 @@
               </div>
 
               <div
-                v-if="userStore.isLoggedIn && hasArtifactInputs"
+                v-if="userStore.isLoggedIn && (hasArtifactInputs || Boolean(currentProjectId))"
                 class="tool-project-context"
                 data-testid="tool-project-context"
               >
@@ -69,6 +69,16 @@
                 </div>
               </div>
 
+              <ToolAccessNotice
+                v-if="submitBlockedReasonKey"
+                :reason-key="submitBlockedReasonKey"
+                :retryable="projectAccessRetryable"
+                :retrying="projectsLoading"
+                test-id="tool-project-access"
+                retry-test-id="tool-project-access-retry"
+                @retry="retryProjectAccess"
+              />
+
               <ToolExamplePanel
                 v-if="showExamplePanel"
                 :example="example"
@@ -77,7 +87,7 @@
                 @use-example="handleUseExample"
               />
 
-              <a-form ref="formRef" :model="formState" layout="vertical" @finish="handleSubmit">
+              <a-form ref="formRef" :model="formState" layout="vertical" @finish="onRunSubmit">
                 <a-form-item :label="t('tasks.name')">
                   <a-input
                     v-model:value="taskName"
@@ -133,8 +143,14 @@
 
                 <ToolRunFormActions
                   :submitting="submitting"
-                  :can-submit="canSubmit"
-                  :disabled-reason="userStore.isAuthenticated ? undefined : t('auth.loginRequired')"
+                  :can-submit="canSubmitAll"
+                  :disabled-reason="
+                    !userStore.isAuthenticated
+                      ? t('auth.loginRequired')
+                      : submitBlockedReasonKey
+                        ? t(submitBlockedReasonKey)
+                        : undefined
+                  "
                   :login-required="!userStore.isAuthenticated"
                   @login="handleLogin"
                   @reset="resetForm"
@@ -177,6 +193,7 @@
   import ToolDetailModals from '@/components/tools/ToolDetailModals.vue'
   import ToolRunInputForm from '@/components/tools/ToolRunInputForm.vue'
   import ToolRunFormActions from '@/components/tools/ToolRunFormActions.vue'
+  import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import ToolExamplePanel from '@/components/tools/ToolExamplePanel.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import { useToolsStore, useTasksStore, useUserStore } from '@/stores'
@@ -195,7 +212,8 @@
   import { useToolDetailRunForm } from '@/composables/useToolDetailRunForm'
   import { useToolDetailStandardArtifacts } from '@/composables/useToolDetailStandardArtifacts'
   import { useToolDetailSubmission } from '@/composables/useToolDetailSubmission'
-  import { useActiveProject } from '@/composables/useActiveProject'
+  import { useProjectAccess } from '@/composables/useProjectAccess'
+  import { listProjects } from '@/api/projects'
   import {
     getToolFileAccept,
     getToolRequestErrorMessage,
@@ -209,13 +227,35 @@
   const toolsStore = useToolsStore()
   const tasksStore = useTasksStore()
   const userStore = useUserStore()
-  const {
-    loading: projectsLoading,
-    loadFailed: projectsError,
-    projectOptions,
-    ensureProjects,
-    refresh: refreshProjects,
-  } = useActiveProject()
+  const currentProjectId = computed(() => {
+    const raw = route.query.project_id ?? route.query.projectId ?? route.params.projectId
+    const value = Array.isArray(raw) ? raw[0] : raw
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+  })
+  /** 工具目录允许不带项目直开；带 project_id 时必须按真实项目角色确认能否提交。 */
+  const projectAccess = useProjectAccess({
+    projectId: computed(() => currentProjectId.value ?? ''),
+    action: 'run',
+    required: false,
+    loader: async () => (await listProjects()).data.items ?? []
+  })
+  const projectsLoading = projectAccess.loading
+  const projectsError = projectAccess.loadFailed
+  const projectOptions = computed(() =>
+    projectAccess.projects.value.map(project => ({ label: project.name, value: project.id }))
+  )
+  const refreshProjects = (): void => {
+    void projectAccess.retry()
+  }
+  const submitBlockedReasonKey = computed(() =>
+    projectAccess.allowed.value
+      ? ''
+      : projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+  )
+  const projectAccessRetryable = computed(() => projectAccess.retryable.value)
+  async function retryProjectAccess(): Promise<void> {
+    await projectAccess.retry()
+  }
 
   const formRef = ref<FormInstance>()
   const loading = ref(false)
@@ -265,6 +305,7 @@
     canSubmit,
     initializeFromSurface,
     reset: resetRunForm,
+    clearInputFiles,
     selectStandardArtifact,
     updateStandardInputFileList,
     handleFileListChange,
@@ -361,14 +402,13 @@
     labels: presentationLabels,
   })
 
-  const currentProjectId = computed(() => {
-    const raw = route.query.project_id ?? route.query.projectId ?? route.params.projectId
-    const value = Array.isArray(raw) ? raw[0] : raw
-    return typeof value === 'string' && value.trim() ? value.trim() : undefined
-  })
-
   function handleProjectContextChange(value: unknown) {
     const projectId = typeof value === 'string' && value.trim() ? value.trim() : undefined
+    if ((projectId ?? undefined) !== currentProjectId.value) {
+      // 换项目：作废在途提交并清掉旧项目选中的文件/产物。
+      cancelRunSubmit()
+      clearInputFiles()
+    }
     const query = { ...route.query }
     // `projectId` 是旧链接（/tools/:id?projectId=）的驼峰别名；新链接统一写 `project_id`。
     delete query.projectId
@@ -379,14 +419,6 @@
     }
     void router.replace({ query })
   }
-
-  watch(
-    () => userStore.isLoggedIn,
-    isLoggedIn => {
-      if (isLoggedIn) void ensureProjects()
-    },
-    { immediate: true }
-  )
 
   const {
     standardProjectArtifacts,
@@ -416,7 +448,7 @@
     }
   })
 
-  const { submitting, handleSubmit } = useToolDetailSubmission({
+  const { submitting, handleSubmit, cancel: cancelRunSubmit } = useToolDetailSubmission({
     isLoggedIn: computed(() => userStore.isLoggedIn),
     toolId: computed(() => tool.value?.id),
     taskName,
@@ -453,7 +485,53 @@
       message.success(t('tasks.created'))
       router.push(`/tasks/${task.id}`)
     },
+    getSnapshot: buildSubmissionSnapshot,
   })
+
+  /** 提交关键输入快照：切项目、切来源/文件后快照变化，旧提交不得继续发请求或跳转。 */
+  function buildSubmissionSnapshot(): string {
+    const listSig = (record: Record<string, Array<{ uid?: string; name?: string }> | undefined>) =>
+      Object.keys(record)
+        .sort()
+        .map(key => [key, (record[key] ?? []).map(item => `${item.uid ?? ''}:${item.name ?? ''}`)])
+    return JSON.stringify({
+      projectId: currentProjectId.value ?? '',
+      toolId: tool.value?.id ?? '',
+      versionId: tool.value?.current_version?.id ?? tool.value?.current_version_id ?? '',
+      taskName: taskName.value,
+      formState,
+      fileList: listSig(fileList),
+      selectedArtifacts: Object.keys(selectedArtifacts)
+        .sort()
+        .map(key => [key, selectedArtifacts[key]?.id ?? '', selectedArtifacts[key]?.artifact_version_id ?? '']),
+      standardSlots: standardInputSlots.value.map(slot => [slot.name, slot.type, Boolean(slot.required)]),
+      selectedStandardArtifacts: Object.keys(selectedStandardArtifacts)
+        .sort()
+        .map(key => [key, selectedStandardArtifacts[key]?.latest_version?.id ?? '']),
+      standardInputFileList: listSig(standardInputFileList),
+      exampleFiles: Object.keys(exampleFiles)
+        .sort()
+        .map(key => [key, exampleFiles[key]?.id ?? '']),
+      convertedFiles: Object.keys(convertedFiles)
+        .sort()
+        .map(key => [key, convertedFiles[key]?.id ?? '']),
+      executorType: executorType.value ?? ''
+    })
+  }
+
+  const canSubmitAll = computed(() => canSubmit.value && projectAccess.allowed.value)
+
+  function onRunSubmit(): void {
+    if (!tool.value) {
+      message.error(t('tools.access.toolUnavailable'))
+      return
+    }
+    if (submitBlockedReasonKey.value) {
+      message.warning(t(submitBlockedReasonKey.value))
+      return
+    }
+    void handleSubmit()
+  }
 
   const requiredFieldMessage = (title: string) => `${title} ${t('common.required')}`
   const minLengthMessage = (min: number) => t('validation.minLength', { min })
@@ -478,6 +556,7 @@
   }
 
   const resetForm = () => {
+    cancelRunSubmit()
     formRef.value?.resetFields()
     resetRunForm()
   }
@@ -502,6 +581,7 @@
       }
 
       loading.value = true
+      cancelRunSubmit()
       toolsStore.clearCurrentTool()
       resetRunForm()
       example.value = null
@@ -527,16 +607,16 @@
 
   watch(currentProjectId, (nextProjectId, previousProjectId) => {
     if (!tool.value) return
-    // 项目切换后，上一个项目选中的产物版本不能跟着提交到新项目。
+    // 项目切换后，作废在途提交并清掉上一个项目选中的产物/文件，避免跟着提交到新项目。
     if (nextProjectId !== previousProjectId) {
-      Object.keys(selectedStandardArtifacts).forEach(slotName => {
-        selectedStandardArtifacts[slotName] = undefined
-      })
+      cancelRunSubmit()
+      clearInputFiles()
     }
     void loadStandardProjectArtifacts()
   })
 
   onBeforeUnmount(() => {
+    cancelRunSubmit()
     detailLoadId += 1
     toolsStore.clearCurrentTool()
   })

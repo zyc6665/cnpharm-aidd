@@ -7,6 +7,7 @@ import {
   formatPlddtMean,
   plddtBand,
   formatSourceType,
+  formatStructureVersion,
   formatTargetType,
   formatPocketCenter,
   formatTargetDateTime,
@@ -222,6 +223,31 @@ test('resolveTargetErrorMessage 优先取后端 message，其次 Error.message�
   assert.equal(resolveTargetErrorMessage({ response: { data: { message: '   ' } } }, '提交失败'), '提交失败')
 })
 
+test('resolveTargetErrorMessage 支持 detail 业务原因，传输类错误不泄露技术消息', () => {
+  assert.equal(
+    resolveTargetErrorMessage({ response: { data: { detail: '无项目访问权限' } } }, '兜底'),
+    '无项目访问权限',
+  )
+  assert.equal(
+    resolveTargetErrorMessage({ response: { data: { detail: [{ msg: '字段错误原因' }] } } }, '兜底'),
+    '字段错误原因',
+  )
+  assert.equal(
+    resolveTargetErrorMessage(
+      { isAxiosError: true, code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' },
+      '加载失败',
+    ),
+    '加载失败',
+  )
+  assert.equal(
+    resolveTargetErrorMessage(
+      { response: { status: 500, data: {} }, message: 'Request failed with status code 500' },
+      '加载失败',
+    ),
+    '加载失败',
+  )
+})
+
 test('formatSourceType 把结构来源枚举翻成中文，未知值原样透出', () => {
   assert.equal(formatSourceType('PREDICTED'), '预测')
   assert.equal(formatSourceType('IMPORTED'), '导入')
@@ -229,6 +255,19 @@ test('formatSourceType 把结构来源枚举翻成中文，未知值原样透出
   // 未知枚举宁可露出原始值，也不要吞成 '-' 让人以为是空数据
   assert.equal(formatSourceType('SYNTHETIC'), 'SYNTHETIC')
   assert.equal(formatSourceType(null), '-')
+})
+
+test('formatSourceType 传入 translator 时使用双语键，未知值仍原样透出', () => {
+  const translations: Record<string, string> = {
+    'targets.structure.sourcePredicted': 'Predicted',
+    'targets.structure.sourceImported': 'Imported',
+    'targets.structure.sourcePrepared': 'Prepared',
+  }
+  const translate = (key: string) => translations[key] ?? key
+  assert.equal(formatSourceType('PREDICTED', translate), 'Predicted')
+  assert.equal(formatSourceType('IMPORTED', translate), 'Imported')
+  assert.equal(formatSourceType('PREPARED', translate), 'Prepared')
+  assert.equal(formatSourceType('SYNTHETIC', translate), 'SYNTHETIC')
 })
 
 test('formatTargetType 把靶点类型枚举翻成中文', () => {
@@ -254,4 +293,60 @@ test('pLDDT 数字本身仍保留两位小数，档位只是补充文字', () =>
   assert.equal(formatPlddtMean(87.3456), '87.35')
   assert.equal(formatPlddtMean(87.3449), '87.34')
   assert.equal(formatPlddtMean(null), '-')
+})
+
+
+test('formatStructureVersion 按有效版本字段选择，缺版本时回退摘要或未知', () => {
+  const base = { sha256: 'abcdef1234567890' }
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'Boltz-2', version: '2.0' },
+      tool: { name: 'prep', version: 'v9' }
+    }),
+    'Boltz-2 2.0'
+  )
+  // 模型名相同但版本为空时，按工具版本区分
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: 'prep-tool', version: 'v1' }
+    }),
+    'prep-tool v1'
+  )
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: 'prep-tool', version: 'v2' }
+    }),
+    'prep-tool v2'
+  )
+  // 只有模型版本、没有名称也保留版本
+  assert.equal(
+    formatStructureVersion({
+      ...base,
+      model: { name: null, version: '3.1' },
+      tool: { name: null, version: null }
+    }),
+    '3.1'
+  )
+  // 无版本时回退明确标记的摘要
+  assert.equal(
+    formatStructureVersion({
+      sha256: 'abcdef1234567890',
+      model: { name: 'SharedModel', version: null },
+      tool: { name: null, version: null }
+    }),
+    'SharedModel · sha256:abcdef12'
+  )
+  assert.equal(
+    formatStructureVersion({
+      sha256: null,
+      model: { name: 'SharedModel', version: null },
+      tool: { name: null, version: null }
+    }, key => (key === 'targets.prepare.versionUnknown' ? 'Unknown version' : key)),
+    'SharedModel · Unknown version'
+  )
 })

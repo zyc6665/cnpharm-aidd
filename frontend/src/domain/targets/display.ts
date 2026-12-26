@@ -79,6 +79,40 @@ export function formatToolRef(ref: ToolRef | null | undefined): string {
   return version || PLACEHOLDER
 }
 
+/**
+ * 结构版本展示：按“有效版本字段”而不是“名称是否存在”选择。
+ *
+ * 1. 模型版本非空 → 模型名 + 模型版本；
+ * 2. 否则工具版本非空 → 工具名 + 工具版本（同一模型名、不同工具版本时可区分）；
+ * 3. 都没有版本时回退到明确标记的摘要 `sha256:<前8位>`，或明确“未知版本”。
+ */
+export function formatStructureVersion(
+  structure: Pick<ProteinStructureDetail, 'model' | 'tool' | 'sha256'>,
+  translate?: (key: string) => string
+): string {
+  const modelVersion = structure.model?.version?.trim() ?? ''
+  if (modelVersion) {
+    return formatToolRef(structure.model)
+  }
+  const toolVersion = structure.tool?.version?.trim() ?? ''
+  if (toolVersion) {
+    return formatToolRef(structure.tool)
+  }
+  const modelName = structure.model?.name?.trim() ?? ''
+  const toolName = structure.tool?.name?.trim() ?? ''
+  const fallbackName = modelName || toolName
+  const digest = structure.sha256?.trim() ?? ''
+  const unknownLabel = translate ? translate('targets.prepare.versionUnknown') : '未知版本'
+  if (digest) {
+    const digestLabel = `sha256:${digest.slice(0, 8)}`
+    return fallbackName ? `${fallbackName} · ${digestLabel}` : digestLabel
+  }
+  if (fallbackName) {
+    return `${fallbackName} · ${unknownLabel}`
+  }
+  return unknownLabel
+}
+
 /** 按偏好角色挑一个可下载的结构文件；找不到返回 null。 */
 export function pickStructureFile(
   files: readonly StructureFileLink[],
@@ -115,16 +149,30 @@ function structureFileName(structureId: string, role: string): string {
  * 后端 `GET /structures/{id}/pdb` 只返回 `{role, file_id, urn, download_url}`，
  * 不含文件名，因此这里按角色推断扩展名（structure/prepared → .pdb，pdbqt → .pdbqt）。
  */
+export interface StructurePreviewBuildOptions {
+  /** 允许的预览角色；默认 structure → prepared → pdbqt。 */
+  roles?: readonly string[]
+  /** 严格只接受指定角色（例如“查看准备结果”必须命中 prepared，不回退原始结构）。 */
+  strict?: boolean
+}
+
 export function buildStructurePreviewArtifact(
   structure: ProteinStructureDetail,
-  files: readonly StructureFileLink[]
+  files: readonly StructureFileLink[],
+  options: StructurePreviewBuildOptions = {}
 ): TypedArtifact | null {
-  const primary = pickStructureFile(files)
+  const roles = options.roles ?? STRUCTURE_PREVIEW_FILE_ROLES
+  const primary = options.strict
+    ? files.find(file => roles.includes(file.role) && Boolean(file.download_url)) ?? null
+    : pickStructureFile(files, roles)
   if (!primary) {
     return null
   }
 
-  const versionFiles: ArtifactVersionFile[] = files.map((file, index) => ({
+  const selectedFiles = options.strict
+    ? files.filter(file => file.file_id === primary.file_id)
+    : files
+  const versionFiles: ArtifactVersionFile[] = selectedFiles.map((file, index) => ({
     id: file.file_id,
     role: file.role,
     file_id: file.file_id,
@@ -165,6 +213,7 @@ export function buildStructurePreviewArtifact(
  *
  * 后端枚举是 `PREDICTED` / `IMPORTED` / `PREPARED`，直接印在页面上就是内部术语。
  * 这里翻成中文，未知值原样透出——宁可露出原始枚举，也不要吞成「-」让人以为是空数据。
+ * 传入 translator 时使用双语词条（目标页接入 t），未传时保持既有中文口径。
  */
 const STRUCTURE_SOURCE_LABELS: Record<string, string> = {
   PREDICTED: '预测',
@@ -172,9 +221,22 @@ const STRUCTURE_SOURCE_LABELS: Record<string, string> = {
   PREPARED: '预处理',
 }
 
-export function formatSourceType(value: string | null | undefined): string {
+const STRUCTURE_SOURCE_KEYS: Record<string, string> = {
+  PREDICTED: 'targets.structure.sourcePredicted',
+  IMPORTED: 'targets.structure.sourceImported',
+  PREPARED: 'targets.structure.sourcePrepared',
+}
+
+export function formatSourceType(
+  value: string | null | undefined,
+  translate?: (key: string) => string
+): string {
   if (!value) {
     return PLACEHOLDER
+  }
+  const sourceKey = STRUCTURE_SOURCE_KEYS[value]
+  if (sourceKey && translate) {
+    return translate(sourceKey)
   }
   return STRUCTURE_SOURCE_LABELS[value] ?? value
 }
@@ -198,23 +260,62 @@ export function formatTargetType(value: string | null | undefined): string {
   return TARGET_TYPE_LABELS[value] ?? value
 }
 
+type ErrorLike = {
+  response?: { data?: { message?: unknown; detail?: unknown } }
+  message?: unknown
+  code?: unknown
+  isAxiosError?: unknown
+  request?: unknown
+  config?: unknown
+}
+
+function extractBackendMessage(cause: unknown): string {
+  const data = (cause as ErrorLike | null | undefined)?.response?.data
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  if (typeof data.message === 'string' && data.message.trim()) {
+    return data.message.trim()
+  }
+  const detail = data.detail
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim()
+  }
+  if (Array.isArray(detail)) {
+    const first = detail.find(item => item && typeof item === 'object' && 'msg' in item) as
+      | { msg?: unknown }
+      | undefined
+    if (first && typeof first.msg === 'string' && first.msg.trim()) {
+      return first.msg.trim()
+    }
+  }
+  return ''
+}
+
 /**
  * 从请求异常里取用户可读的错误文案。
  *
- * 与 `domain/tools/detail-file-inputs.ts` 的 `getToolRequestErrorMessage` 同构：
- * axios 的原始 message 是 `Request failed with status code 400`，没有任何信息量；
- * 后端 `ApiResponse.message` 才是真正的业务原因（如「蛋白缺少序列，无法提交结构预测」）。
+ * 优先使用后端业务 message/detail；只有非传输类错误（普通 Error/对象）才回退
+ * 到自身 message；axios 超时/网络错误等技术消息一律使用本地兜底，避免泄露
+ * `timeout of 30000ms exceeded` / `Request failed with status code 500`。
  */
 export function resolveTargetErrorMessage(cause: unknown, fallback: string): string {
-  const responseMessage = (cause as { response?: { data?: { message?: unknown } } })?.response?.data
-    ?.message
-  if (typeof responseMessage === 'string' && responseMessage.trim()) {
-    return responseMessage.trim()
+  const backendMessage = extractBackendMessage(cause)
+  if (backendMessage) {
+    return backendMessage
   }
 
-  const message = (cause as { message?: unknown })?.message
-  if (typeof message === 'string' && message.trim()) {
-    return message.trim()
+  const record = cause as ErrorLike | null | undefined
+  const isTransportError = Boolean(
+    record &&
+      typeof record === 'object' &&
+      (record.isAxiosError || record.code || record.request || record.config || record.response)
+  )
+  if (!isTransportError) {
+    const message = record?.message
+    if (typeof message === 'string' && message.trim()) {
+      return message.trim()
+    }
   }
 
   return fallback

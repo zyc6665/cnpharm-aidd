@@ -38,6 +38,16 @@ describe('useWorkflowCanvas', () => {
     expect(source.match(/deriveArtifactSlotsFromToolContract\(tool\.contract\)/g) ?? []).toHaveLength(1)
   })
 
+  it('画布预设下拉应提供自由画布并全部显示本地化名称', () => {
+    const canvas = mountCanvasHarness()
+    const options = canvas.canvasPresetOptions.value
+
+    expect(options[0]).toEqual({ value: 'free-canvas', label: '自由画布' })
+    expect(options.some(option => option.value === 'free-canvas')).toBe(true)
+    expect(options.every(option => !option.label.startsWith('workflow.'))).toBe(true)
+    expect(options.map(option => option.label)).not.toContain('free-canvas')
+  })
+
   it('does not expose unused graph lookup helpers', () => {
     const source = readFileSync(resolve('src/composables/useWorkflowCanvas.ts'), 'utf8')
 

@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import i18n from '@/locales'
 import ProjectOverview from './Overview.vue'
 import { getProjectOverview } from '@/api/projects'
 import { getProjectArtifacts } from '@/api/artifacts'
+import { resetActiveProjectState } from '@/composables/useActiveProject'
 
 const routerReplace = vi.fn()
 let routeQuery: Record<string, string | undefined> = {}
@@ -93,6 +95,7 @@ const overview = {
 function renderOverview() {
   return mount(ProjectOverview, {
     global: {
+      plugins: [i18n],
       stubs: {
         ProjectWorkspaceNav: true,
         RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
@@ -108,6 +111,7 @@ function renderOverview() {
 describe('ProjectOverview', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetActiveProjectState()
     routeQuery = {}
     vi.mocked(getProjectOverview).mockResolvedValue({ data: overview } as never)
     vi.mocked(getProjectArtifacts).mockResolvedValue({
@@ -232,5 +236,144 @@ describe('ProjectOverview', () => {
       page: 1,
       page_size: 20
     })
+  })
+
+  it('U09/U40 已有项目优先展示继续入口，七个工具入口均带项目编号', async () => {
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const continueEntry = wrapper.find('[data-testid="project-continue-entry"]')
+    expect(continueEntry.exists()).toBe(true)
+    expect(continueEntry.text()).toContain('继续最近任务：项目口袋识别')
+    expect(continueEntry.attributes('href')).toBe('/projects/project-1/tasks/task-1')
+
+    const shortcuts = wrapper.findAll('[data-testid^="project-tool-"]')
+    expect(shortcuts.length).toBe(7)
+    for (const shortcut of shortcuts) {
+      expect(shortcut.attributes('href')).toContain('project_id=project-1')
+    }
+
+    // 结构准备链接交给靶点列表页按 prepare=1 接收。
+    expect(wrapper.find('[data-testid="project-structure-prepare"]').attributes('href')).toBe(
+      '/projects/project-1/targets?prepare=1'
+    )
+    // 保留已有的工作流与项目设置入口，并提供可选流程引导入口。
+    expect(wrapper.find('[data-testid="project-workflow-entry"]').attributes('href')).toBe(
+      '/projects/project-1/workflow'
+    )
+    expect(
+      wrapper.findAll('a').some(link => link.text().includes('项目设置'))
+    ).toBe(true)
+    expect(wrapper.find('[data-testid="project-guided-entry"]').attributes('href')).toBe(
+      '/design?project_id=project-1&focus=structure'
+    )
+    // 状态原始值改为中文展示。
+    expect(wrapper.text()).not.toContain('running')
+    expect(wrapper.text()).toContain('运行中')
+    expect(wrapper.text()).not.toContain('draft')
+    expect(wrapper.text()).toContain('草稿')
+  })
+
+  it('U09 空项目展示直接选工具和可选靶点录入，不摆零值统计卡', async () => {
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: {
+          artifacts: 0,
+          tasks: 0,
+          workflows: 0,
+          targets: 0,
+          structures: 0,
+          pockets: 0,
+          candidates: 0,
+          candidate_sets: 0
+        },
+        artifacts: [],
+        tasks: [],
+        workflows: []
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({ data: { items: [] } } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="project-continue-entry"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('从哪里开始')
+    expect(wrapper.find('[data-testid="project-start-hint"]').text()).toContain('直接选工具')
+    expect(wrapper.findAll('[data-testid^="project-tool-"]').length).toBe(7)
+    expect(wrapper.find('[data-testid="project-targets-entry"]').attributes('href')).toBe(
+      '/projects/project-1/targets'
+    )
+    expect(wrapper.find('[data-testid="project-overview-stats"]').exists()).toBe(false)
+  })
+
+  it('spec#4 仅有产出物时继续入口回到总览实际产出物清单，点击后能看到已有两项产物', async () => {
+    const secondArtifact = { ...overview.artifacts[0]!, id: 'artifact-2', name: 'EGFR structure B' }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: {
+          artifacts: 2,
+          tasks: 0,
+          workflows: 0,
+          targets: 0,
+          structures: 0,
+          pockets: 0,
+          candidates: 0,
+          candidate_sets: 0
+        },
+        artifacts: [overview.artifacts[0]!, secondArtifact],
+        tasks: [],
+        workflows: []
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [overview.artifacts[0]!, secondArtifact] }
+    } as never)
+    routeQuery = { artifact_filter: 'recent' }
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const entry = wrapper.find('[data-testid="project-continue-entry"]')
+    expect(entry.attributes('href')).toBe(
+      '/projects/project-1?artifact_filter=recent#project-artifacts'
+    )
+    expect(entry.attributes('href')).not.toContain('/results')
+    expect(wrapper.text()).toContain('EGFR pocket')
+    expect(wrapper.text()).toContain('EGFR structure B')
+    expect(getProjectArtifacts).toHaveBeenCalledWith('project-1', {
+      page: 1,
+      page_size: 20
+    })
+  })
+
+  it('standards#4 最近任务存在时保留独立产出物入口，rejected 任务显示已拒绝而非未知', async () => {
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, targets: 1, structures: 0, pockets: 0, candidates: 0, candidate_sets: 0 },
+        tasks: [
+          { ...overview.tasks[0]!, id: 'task-rejected', name: '准入被拒任务', status: 'rejected' },
+          { ...overview.tasks[0]!, id: 'task-queued', name: '排队任务', status: 'queued', tool_name: 'Boltz2' }
+        ]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: overview.artifacts }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已拒绝')
+    expect(wrapper.text()).toContain('排队中')
+    expect(wrapper.text()).not.toContain('状态未知')
+    const artifactsLink = wrapper.find('[data-testid="project-artifacts-entry"]')
+    expect(artifactsLink.exists()).toBe(true)
+    expect(artifactsLink.attributes('href')).toBe(
+      '/projects/project-1?artifact_filter=recent#project-artifacts'
+    )
   })
 })

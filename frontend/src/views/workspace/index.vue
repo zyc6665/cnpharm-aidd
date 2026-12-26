@@ -199,6 +199,7 @@
     <ProjectCreateDialog
       v-model:open="createDialogOpen"
       @created="handleProjectCreated"
+      @create-and-add-target="handleProjectCreateAndAddTarget"
     />
 
     <WorkspaceArtifactPreview
@@ -235,6 +236,11 @@ import ProjectCreateDialog from '@/components/projects/ProjectCreateDialog.vue'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
 import ProjectList from '@/components/projects/ProjectList.vue'
 import WorkspaceArtifactPreview from '@/components/workspace/WorkspaceArtifactPreview.vue'
+import {
+  forgetActiveProject,
+  patchActiveProject,
+  rememberActiveProject
+} from '@/composables/useActiveProject'
 import {
   buildRecentWorkspaceArtifactRows,
   formatWorkspaceFileSize,
@@ -378,9 +384,30 @@ function openArtifactPreview(row: RecentWorkspaceArtifactRow) {
   previewOpen.value = true
 }
 
-function handleProjectCreated(project: ResearchProject) {
+const navigatedCreatedProjectIds = new Set<string>()
+
+/** 两个创建完成事件共用的写回逻辑：同步工作台列表与侧栏/页内共享项目列表。 */
+function syncCreatedProject(project: ResearchProject) {
   projects.value = [project, ...projects.value.filter(item => item.id !== project.id)]
-  void router.push(`/projects/${project.id}`)
+  // 先写回共享项目列表：跳转后侧栏切换器与页内项目选择器立刻显示项目名。
+  rememberActiveProject(project)
+}
+
+function navigateAfterProjectCreated(project: ResearchProject, path: string) {
+  syncCreatedProject(project)
+  // 两个事件互斥；即使误同时触发同一项目也只导航一次，目标以先到的事件为准。
+  if (navigatedCreatedProjectIds.has(project.id)) return
+  navigatedCreatedProjectIds.add(project.id)
+  void router.push(path)
+}
+
+function handleProjectCreated(project: ResearchProject) {
+  navigateAfterProjectCreated(project, `/projects/${project.id}`)
+}
+
+/** U12 连续创建：同一次创建只跳一次，直接落到新项目的首条蛋白/靶点录入流程。 */
+function handleProjectCreateAndAddTarget(project: ResearchProject) {
+  navigateAfterProjectCreated(project, `/projects/${project.id}/targets?create=with-protein`)
 }
 
 async function handleProjectArchive(projectId: string) {
@@ -392,6 +419,7 @@ async function handleProjectArchive(projectId: string) {
   )
   try {
     await archiveProjectApi(projectId)
+    patchActiveProject(projectId, { status: 'archived' })
     message.success(t('workspace.project.archiveSuccess'))
   } catch {
     projects.value = previousProjects
@@ -404,8 +432,13 @@ async function handleProjectUnarchive(projectId: string) {
   projects.value = projects.value.map(project =>
     project.id === projectId ? { ...project, status: 'active' } : project
   )
+  const restoredProject = projects.value.find(project => project.id === projectId)
   try {
     await unarchiveProjectApi(projectId)
+    // 归档时共享选择列表已收紧移除该项，恢复后重新写回并保持项目归属。
+    if (restoredProject) {
+      rememberActiveProject({ ...restoredProject, status: 'active' }, { markCreated: false })
+    }
     message.success(t('workspace.project.unarchiveSuccess'))
   } catch {
     projects.value = previousProjects
@@ -418,6 +451,7 @@ async function handleProjectDelete(projectId: string) {
   projects.value = projects.value.filter(project => project.id !== projectId)
   try {
     await deleteProjectApi(projectId)
+    forgetActiveProject(projectId)
     message.success(t('workspace.project.deleteSuccess'))
   } catch {
     projects.value = previousProjects

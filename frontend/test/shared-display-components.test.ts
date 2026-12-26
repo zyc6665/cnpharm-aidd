@@ -73,7 +73,6 @@ describe('共用显示组件', () => {
       'views/results/ResultDetail.vue',
       'views/admin/Tasks.vue',
       'views/admin/Users.vue',
-      'views/user/Profile.vue',
       'components/artifacts/CompoundSetArtifact.vue',
       'components/artifacts/DatasetArtifact.vue',
     ]

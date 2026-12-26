@@ -9,6 +9,8 @@ import { getAllProjectArtifacts } from '@/api/artifacts'
 import { submitToolTask } from '@/api/screening'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
 import ToolRunInputForm from '@/components/tools/ToolRunInputForm.vue'
+import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
+import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
 import FragmentSketchModal from '@/components/design/FragmentSketchModal.vue'
 import MoleculeInlineFragmentCard from '@/components/design/MoleculeInlineFragmentCard.vue'
 import PocketCoordinatePanel, {
@@ -19,6 +21,9 @@ import PocketCoordinatePanel, {
 import { resolveToolchainSlug } from '@/domain/tools/toolchain'
 import { useModelOptions } from '@/composables/useModelOptions'
 import { useParameterMemory } from '@/composables/useParameterMemory'
+import { useOperationGuard } from '@/composables/useOperationGuard'
+import { useProjectAccess } from '@/composables/useProjectAccess'
+import { buildToolInputSourceOptions, toolSourceOption } from '@/domain/tools/input-sources'
 import { applyToolExample, getToolExample } from '@/api/tools'
 import { flattenExampleParams } from '@/domain/tools/detail-schema'
 import { hasApplicableToolExample } from '@/domain/tools/example-applicability'
@@ -70,8 +75,14 @@ const props = withDefaults(defineProps<{ projectIdOverride?: string }>(), { proj
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const submitGuard = useOperationGuard()
+
+function cancelPendingSubmit(): void {
+  submitGuard.invalidate()
+  if (submitting.value) submitting.value = false
+}
 const initialToolSlug = resolveToolchainSlug(typeof route.query.tool === 'string' ? route.query.tool : '')
-const { options: modelOptions, selectedSlug, selectedOption, load: loadModels } = useModelOptions('docking', {
+const { options: modelOptions, selectedSlug, selectedOption, loading: modelLoading, load: loadModels } = useModelOptions('docking', {
   defaultSlug: VINA_TOOL_SLUG,
   includeSlugs: [LDDM_GENERATION_TOOL_SLUG, GNINA_TOOL_SLUG, TOOLCHAIN_VINA_TOOL_SLUG],
   initialSlug: initialToolSlug,
@@ -205,12 +216,62 @@ const projectId = computed(() => {
   return typeof paramId === 'string' ? paramId : ''
 })
 
-/** 上传到当前项目：带上 project_id，避免后端按项目归属校验时报 422。 */
+const projectAccess = useProjectAccess({
+  projectId,
+  action: 'run',
+  required: false,
+  loader: async () => (await listProjects()).data.items ?? []
+})
+
+/** 当前项目是否无写入项目文件的权限（带 project_id 上传需要 editor/owner）。 */
+const projectFileWriteBlockedReasonKey = computed(() =>
+  projectId.value ? projectAccess.uploadWriteBlockedReasonKey.value : ''
+)
+const projectFileUploadBlocked = computed(() => Boolean(projectFileWriteBlockedReasonKey.value))
+const uploadWriteRetryable = projectAccess.uploadWriteRetryable
+async function retryWriteAccess(): Promise<void> {
+  await projectAccess.retry()
+}
+
+/**
+ * 上传到当前项目：带上 project_id，避免后端按项目归属校验时报 422。
+ * 角色不足/未知时在发请求前就地拦截，不等后端 403；未带项目（个人私有上传）保持原样。
+ */
 function uploadScreenFile(file: File, project = projectId.value) {
+  if (project && projectFileWriteBlockedReasonKey.value) {
+    return Promise.reject(new Error(t(projectFileWriteBlockedReasonKey.value)))
+  }
   return project ? uploadFile(file, { project_id: project }) : uploadFile(file)
 }
-const projects = ref<ResearchProject[]>([])
+const projects = projectAccess.projects
+const projectAccessLoading = projectAccess.loading
 const projectOptions = computed(() => projects.value.map(item => ({ label: item.name, value: item.id })))
+const receptorSourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload'),
+    toolSourceOption('history', 'artifact'),
+    toolSourceOption('project', 'project')
+  ])
+)
+const ligandSourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload'),
+    toolSourceOption('history', 'candidate'),
+    toolSourceOption('manual', 'inline')
+  ])
+)
+const projectArtifactSourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload'),
+    toolSourceOption('history', 'project')
+  ])
+)
+const templateDockLigandSourceOptions = computed(() =>
+  buildToolInputSourceOptions([
+    toolSourceOption('upload', 'upload'),
+    ...(dockingEngine.value === 'gnina' ? [toolSourceOption('history', 'project')] : [])
+  ])
+)
 const receptorSource = ref<'upload' | 'artifact' | 'project'>('upload')
 const selectedReceptorArtifactId = ref('')
 const ligandSource = ref<'upload' | 'candidate' | 'inline'>('upload')
@@ -349,6 +410,43 @@ async function loadProjectArtifacts(): Promise<void> {
   }
 }
 
+/** 清除旧项目作用域的文件、产物选择与旧异步回填，避免甲项目输入被带入乙项目。 */
+function resetProjectScopedScreenInputs(): void {
+  cancelPendingSubmit()
+  receptorSequence.next()
+  receptorFile.value = null
+  receptorName.value = ''
+  parsedReceptorFile = null
+  detectedHetatm.value = null
+  dockHetatmCoordsApplied.value = false
+  preuploadedLigandFileId.value = ''
+  preuploadedLigandFilename.value = ''
+  preuploadedReceptorFileId.value = ''
+  resetReceptorHandoffState()
+  preuploadedCenter.value = null
+  clearLigands()
+  clearTemplateLigand()
+  clearVinaPocket()
+  resetDockLigandInputs()
+  dockPocketPanelRef.value?.reset()
+  vinaPocketOptions.value = []
+  selectedTargetId.value = ''
+  selectedProteinId.value = ''
+  selectedStructureId.value = ''
+  candidateSetId.value = ''
+  selectedReceptorArtifactId.value = ''
+  selectedTemplateArtifactId.value = ''
+  selectedPocketArtifactId.value = ''
+  selectedSingleLigandArtifactId.value = ''
+  proteins.value = []
+  structures.value = []
+  pendingPocketHandoff = null
+  targetHandoffSequence.invalidate()
+  for (const key of Object.keys(toolchainVinaUploads)) delete toolchainVinaUploads[key]
+  for (const key of Object.keys(toolchainVinaArtifacts)) delete toolchainVinaArtifacts[key]
+  for (const key of Object.keys(toolchainExampleFiles)) delete toolchainExampleFiles[key]
+}
+
 function handleProjectChange(value: unknown): void {
   const next = typeof value === 'string' ? value : ''
   const query = { ...route.query }
@@ -367,37 +465,15 @@ function handleProjectChange(value: unknown): void {
   if (next) query.project_id = next
   else delete query.project_id
   if (next !== projectId.value) {
-    preuploadedLigandFileId.value = ''
-    preuploadedLigandFilename.value = ''
-    preuploadedReceptorFileId.value = ''
-    resetReceptorHandoffState()
-    preuploadedCenter.value = null
-    candidateSetId.value = ''
-    selectedReceptorArtifactId.value = ''
-    selectedTemplateArtifactId.value = ''
-    selectedPocketArtifactId.value = ''
-    selectedSingleLigandArtifactId.value = ''
+    resetProjectScopedScreenInputs()
     ligandSource.value = 'upload'
     appliedHandoffKey = `${String(query.candidate_set_id ?? '')}|${String(query.file_id ?? '')}|${String(
       query.filename ?? ''
     )}|${next}`
     appliedTargetHandoffKey = `${next}|||||`
     appliedReceptorHandoffKey = `${next}||||||||`
-    pendingPocketHandoff = null
-    targetHandoffSequence.invalidate()
-    clearVinaPocket()
-    vinaPocketOptions.value = []
-    dockPocketPanelRef.value?.clearCoordinates()
   }
   void router.replace({ query })
-}
-
-async function loadProjects(): Promise<void> {
-  try {
-    projects.value = (await listProjects()).data.items
-  } catch {
-    projects.value = []
-  }
 }
 
 async function loadTargets(): Promise<void> {
@@ -418,20 +494,10 @@ watch(
   projectId,
   (id, oldId) => {
     if (oldId && id !== oldId) {
-      preuploadedLigandFileId.value = ''
-      preuploadedLigandFilename.value = ''
-      preuploadedReceptorFileId.value = ''
-      resetReceptorHandoffState()
-      preuploadedCenter.value = null
-      candidateSetId.value = ''
+      resetProjectScopedScreenInputs()
       ligandSource.value = 'upload'
       appliedHandoffKey = getHandoffKey()
       appliedReceptorHandoffKey = ''
-      pendingPocketHandoff = null
-      targetHandoffSequence.invalidate()
-      clearVinaPocket()
-      vinaPocketOptions.value = []
-      dockPocketPanelRef.value?.clearCoordinates()
     }
     selectedTargetId.value = ''
     selectedProteinId.value = ''
@@ -711,7 +777,6 @@ onMounted(() => {
   applyQueryHandoff()
   applyReceptorQueryHandoff()
   void applyTargetQueryHandoff()
-  void loadProjects()
 })
 
 const receptorFile = ref<File | null>(null)
@@ -730,8 +795,15 @@ watch(receptorSource, (mode, prevMode) => {
     resetReceptorHandoffState()
     if (mode !== 'upload') preuploadedCenter.value = null
   }
-  if (mode === 'project' && prevMode === 'upload') {
+  if (mode !== 'upload') {
+    // 离开本地上传：清掉旧上传文件与共晶配体嗅探结果，切回上传时不会复用旧文件。
+    receptorSequence.next()
+    receptorFile.value = null
+    receptorName.value = ''
+    parsedReceptorFile = null
     detectedHetatm.value = null
+  }
+  if (mode === 'project' && prevMode === 'upload') {
     if (dockHetatmCoordsApplied.value) {
       dockHetatmCoordsApplied.value = false
       dockPocketPanelRef.value?.clearCoordinates()
@@ -867,12 +939,7 @@ const dockSketchOpen = ref(false)
 const dockLigandSequence = useRequestSequence()
 let parsedDockLigandFile: File | null = null
 
-watch(singleLigandSource, source => {
-  if (source === 'upload') {
-    selectedSingleLigandArtifactId.value = ''
-    return
-  }
-  clearLigands()
+function resetDockLigandInputs(): void {
   dockLigandSequence.next()
   dockLigandFile.value = null
   dockLigandUpload.value = null
@@ -883,6 +950,15 @@ watch(singleLigandSource, source => {
   dockLigandParsing.value = false
   dockAtomsToDock.value = ''
   parsedDockLigandFile = null
+}
+
+watch(singleLigandSource, source => {
+  if (source === 'upload') {
+    selectedSingleLigandArtifactId.value = ''
+    return
+  }
+  clearLigands()
+  resetDockLigandInputs()
 })
 
 const dockPocketPanelRef = ref<InstanceType<typeof PocketCoordinatePanel> | null>(null)
@@ -1126,6 +1202,13 @@ function handleToolchainVinaUploads(slotName: string, files: UploadFile[]): void
 const submitting = ref(false)
 const formError = ref('')
 
+// 切来源、切工作流/引擎/模型都视作上下文变化，作废在途提交。
+watch(
+  [receptorSource, ligandSource, singleLigandSource, templateLigandSource, pocketSource, workflowMode, dockingEngine, selectedSlug],
+  () => cancelPendingSubmit(),
+  { flush: 'sync' }
+)
+
 const pageSubtitle = computed(() => {
   if (isToolchainVinaDock.value) return t('screening.config.toolchainVinaSubtitle')
   return dockingEngine.value === 'gnina' ? t('screening.config.subtitleGnina') : t('screening.config.subtitle')
@@ -1164,8 +1247,90 @@ const submitLabel = computed(() => {
   return t('screening.config.submit')
 })
 
+/**
+ * 当前表单状态下的提交路径是否需要把文件上传到项目（带 project_id）。
+ * 复用已有项目产物/候选集/上游 file_id 不需要 write；切换来源后自动重算。
+ */
+const projectUploadRequired = computed(() => {
+  if (!projectId.value) return false
+  if (isToolchainVinaDock.value) {
+    if (!toolchainVinaRegistered.value) return false
+    return toolchainVinaSlots.value.some(slot =>
+      Boolean(toolchainVinaUploads[slot.name]?.length) &&
+      !toolchainVinaArtifacts[slot.name] &&
+      !toolchainExampleFiles[slot.name]?.id
+    )
+  }
+  if (isLddmDock.value) {
+    const inputSlots = selectedOption?.value?.inputSlots ?? []
+    const ligandArtifactId =
+      singleLigandSource.value === 'project' ? selectedSingleLigandArtifactId.value : ''
+    const receptorUpload = receptorSource.value === 'upload' && !preuploadedReceptorFileId.value
+    const ligandUpload = !ligandArtifactId && !preuploadedLigandFileId.value
+    const refLigandUpload =
+      dockPocketState.value.mode === 'ref_ligand' &&
+      inputSlots.includes('ref_ligand') &&
+      Boolean(dockPocketState.value.refLigandUpload)
+    const pocketUpload =
+      dockPocketState.value.mode === 'pocket_file' &&
+      inputSlots.includes('pocket') &&
+      Boolean(dockPocketState.value.pocketFile)
+    return receptorUpload || ligandUpload || refLigandUpload || pocketUpload
+  }
+  const receptorUpload = receptorSource.value === 'upload' && !preuploadedReceptorFileId.value
+  const singleLigandArtifactId =
+    isSingleVina.value && singleLigandSource.value === 'project'
+      ? selectedSingleLigandArtifactId.value
+      : ''
+  let ligandUpload = false
+  if (!singleLigandArtifactId && !preuploadedLigandFileId.value) {
+    if (isSingleVina.value) ligandUpload = true
+    else if (ligandSource.value === 'inline' || ligandSource.value === 'upload') ligandUpload = true
+  }
+  // Vina 即使只填中心坐标也会合成 pocket_center.pdb 上传到项目；GNINA 只走 params 坐标。
+  const pocketUpload = dockingEngine.value === 'gnina' ? false : Boolean(vinaPocketInput())
+  const templateUpload = isTemplateDock.value
+    ? templateLigandSource.value === 'upload' && !selectedTemplateArtifactId.value
+    : Boolean(templateLigandFile.value)
+  return receptorUpload || ligandUpload || pocketUpload || templateUpload
+})
+const projectUploadBlockedReasonKey = computed(() =>
+  projectUploadRequired.value && projectFileUploadBlocked.value
+    ? projectFileWriteBlockedReasonKey.value
+    : ''
+)
+
+const toolStatus = computed<'ready' | 'pending' | 'unavailable'>(() => {
+  if (modelOptions.value.some(option => option.slug === effectiveToolSlug.value)) return 'ready'
+  if (modelLoading.value) return 'pending'
+  return 'unavailable'
+})
+const submitBlockedReasonKey = computed(() => {
+  if (!projectAccess.allowed.value) {
+    return projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+  }
+  if (toolStatus.value === 'unavailable') return 'tools.access.toolUnavailable'
+  if (toolStatus.value === 'pending') return 'tools.access.toolUnknown'
+  if (projectUploadBlockedReasonKey.value) return projectUploadBlockedReasonKey.value
+  return ''
+})
+const submitAccessRetryable = computed(
+  () =>
+    !projectAccess.allowed.value ||
+    Boolean(projectUploadBlockedReasonKey.value) ||
+    toolStatus.value !== 'ready'
+)
+async function retryAccess(): Promise<void> {
+  if (!projectAccess.allowed.value || projectUploadBlockedReasonKey.value) {
+    await projectAccess.retry()
+  }
+  if (toolStatus.value !== 'ready') await loadModels()
+}
+
 const canSubmit = computed(() => {
   if (submitting.value) return false
+  if (!projectAccess.allowed.value || toolStatus.value !== 'ready') return false
+  if (projectUploadBlockedReasonKey.value) return false
   if (isToolchainVinaDock.value) return toolchainVinaReady.value
   if (!isLddmDock.value && dockingEngine.value === 'gnina' && !gninaRegistered.value) return false
   if (isTemplateDock.value && (!hasReferenceLigand.value || !templateParamsValid.value)) return false
@@ -1215,11 +1380,63 @@ const canSubmit = computed(() => {
   return inputReady && (!isSingleVina.value || (ligandCount.value === 1 && ligandFiles.value.length === 1 && ligandFormat.value === 'sdf'))
 })
 
+const submitMissingHint = computed(() => {
+  if (!canSubmit.value && !submitBlockedReasonKey.value) {
+    if (isToolchainVinaDock.value && toolchainVinaRegistered.value) {
+      const missing = toolchainVinaMissingSlots.value
+      if (missing.length) {
+        return t('tasks.missingInputs', { inputs: missing.map(slot => slot.title || slot.name).join(', ') })
+      }
+      return ''
+    }
+    const receptorReady =
+      receptorSource.value === 'project'
+        ? Boolean(selectedStructureFileId.value)
+        : receptorSource.value === 'artifact'
+          ? Boolean(selectedReceptorArtifactId.value)
+          : Boolean(receptorFile.value || preuploadedReceptorFileId.value)
+    if (!receptorReady && !receptorHandoffChecking.value && !receptorHandoffUnavailable.value) {
+      return t('screening.config.needReceptor')
+    }
+    if (!receptorReady) return ''
+    if (isLddmDock.value) {
+      const hasLigand = Boolean(
+        dockLigandUpload.value ||
+          dockLigandFile.value ||
+          preuploadedLigandFileId.value ||
+          (singleLigandSource.value === 'project' && selectedSingleLigandArtifactId.value)
+      )
+      return hasLigand ? '' : t('screening.config.dockNeedLigand')
+    }
+    if (ligandSource.value === 'upload' && !preuploadedLigandFileId.value && ligandFiles.value.length === 0) {
+      return t('screening.config.needLigands')
+    }
+    if (ligandSource.value === 'candidate' && !candidateSetId.value) {
+      return t('screening.config.needLigands')
+    }
+    if (isSingleVina.value && singleLigandSource.value === 'project' && !selectedSingleLigandArtifactId.value) {
+      return t('screening.config.needLigands')
+    }
+    if (!isLddmDock.value && !vinaPocketReady.value) {
+      if (isSingleVina.value) return t('screening.config.singleVinaPocketRequired')
+      if (dockingEngine.value === 'gnina' && !gninaCenterReady.value) {
+        return t('screening.config.gninaDockCenterRequired')
+      }
+      if (pocketSource.value === 'upload' && !pocketFile.value) return t('screening.config.vinaPocketCenterHint')
+    }
+  }
+  return ''
+})
+
 function fileStem(name: string): string {
   return name.replace(/\.[^.]+$/, '')
 }
 
 async function handleReceptorUpload(file: File): Promise<boolean> {
+  if (projectFileUploadBlocked.value) {
+    message.warning(t(projectFileWriteBlockedReasonKey.value))
+    return false
+  }
   const seq = receptorSequence.next()
   preuploadedReceptorFileId.value = ''
   resetReceptorHandoffState()
@@ -1246,6 +1463,10 @@ async function handleReceptorUpload(file: File): Promise<boolean> {
 }
 
 function handlePocketUpload(file: File): boolean {
+  if (projectFileUploadBlocked.value) {
+    message.warning(t(projectFileWriteBlockedReasonKey.value))
+    return false
+  }
   preuploadedCenter.value = null
   clearVinaPocket()
   const seq = pocketUploadSequence.next()
@@ -1268,6 +1489,10 @@ function handlePocketUpload(file: File): boolean {
 }
 
 async function handleDockLigandUpload(file: File): Promise<boolean> {
+  if (projectFileUploadBlocked.value) {
+    message.warning(t(projectFileWriteBlockedReasonKey.value))
+    return false
+  }
   const seq = dockLigandSequence.next()
   dockLigandFile.value = file
   parsedDockLigandFile = file
@@ -1340,6 +1565,10 @@ function detectFormat(name: string): 'sdf' | 'csv' | '' {
 }
 
 async function handleLigandUpload(file: File): Promise<boolean> {
+  if (projectFileUploadBlocked.value) {
+    message.warning(t(projectFileWriteBlockedReasonKey.value))
+    return false
+  }
   const format = detectFormat(file.name)
   if (!format) { ligandError.value = t('screening.config.onlySdfOrCsv'); return false }
   if (isSingleVina.value && format !== 'sdf') { ligandError.value = t('screening.config.singleVinaOnlySdf'); return false }
@@ -1440,6 +1669,10 @@ watch([dockingEngine, selectedSlug], () => {
 })
 
 function handleTemplateLigandUpload(file: File): boolean {
+  if (projectFileUploadBlocked.value) {
+    message.warning(t(projectFileWriteBlockedReasonKey.value))
+    return false
+  }
   templateLigandFile.value = file
   templateLigandName.value = file.name
   return false
@@ -1599,11 +1832,13 @@ async function submitToolchainVina(): Promise<void> {
     file: toolchainVinaUploads[slot.name]?.[0]?.originFileObj as File | undefined
   }))
 
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
     const inputBindings: Record<string, string> = {}
     const uploads: Record<string, string> = {}
     for (const slot of slotPlan) {
+      if (!submitGuard.isCurrent(opId)) return
       if (slot.artifactId) {
         inputBindings[slot.name] = slot.artifactId
         continue
@@ -1611,9 +1846,12 @@ async function submitToolchainVina(): Promise<void> {
       if (slot.exampleId) {
         uploads[slot.name] = slot.exampleId
       } else if (slot.file) {
-        uploads[slot.name] = (await uploadScreenFile(slot.file, snapshotProjectId ?? '')).data.id
+        const uploaded = await uploadScreenFile(slot.file, snapshotProjectId ?? '')
+        if (!submitGuard.isCurrent(opId)) return
+        uploads[slot.name] = uploaded.data.id
       }
     }
+    if (!submitGuard.isCurrent(opId)) return
     const task = await submitToolTask({
       toolSlug: TOOLCHAIN_VINA_TOOL_SLUG,
       projectId: snapshotProjectId,
@@ -1622,17 +1860,24 @@ async function submitToolchainVina(): Promise<void> {
       inputBindings,
       standardInputUploads: uploads
     })
+    if (!submitGuard.isCurrent(opId)) return
     message.success(t('screening.config.success'))
     await router.push(`/tasks/${task.id}/result`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+    }
   } finally {
-    submitting.value = false
+    if (submitGuard.isCurrent(opId)) submitting.value = false
   }
 }
 
 async function handleSubmit(): Promise<void> {
   formError.value = ''
+  if (submitBlockedReasonKey.value) {
+    formError.value = t(submitBlockedReasonKey.value)
+    return
+  }
   if (isToolchainVinaDock.value) {
     await submitToolchainVina()
     return
@@ -1674,60 +1919,98 @@ async function handleSubmit(): Promise<void> {
 
     const center = dockActiveCenter.value
     const inputSlots = selectedOption?.value?.inputSlots ?? []
-    const supportsRefLigand = inputSlots.includes('ref_ligand')
-    const supportsPocket = inputSlots.includes('pocket')
+    const supportsRefLigandSlot = inputSlots.includes('ref_ligand')
+    const supportsPocketSlot = inputSlots.includes('pocket')
     const trimmedAtoms = dockAtomsToDock.value.trim()
+    // 点击瞬间快照：上传期间切项目/来源/参数都不能混入本次提交。
+    const lddmSnapshot = {
+      projectId: projectId.value || undefined,
+      toolSlug: selectedSlug.value,
+      receptorSource: receptorSource.value,
+      receptorFile: receptorFile.value,
+      receptorArtifactId: selectedReceptorArtifactId.value,
+      structureFileId: selectedStructureFileId.value,
+      preuploadedReceptorFileId: preuploadedReceptorFileId.value,
+      ligandArtifactId,
+      ligandWriteSlot: singleLigandBindingSlot(),
+      dockLigandUpload: dockLigandUpload.value,
+      ligandIdFallback,
+      refLigandFile:
+        dockPocketState.value.mode === 'ref_ligand' && supportsRefLigandSlot
+          ? dockPocketState.value.refLigandUpload
+          : null,
+      pocketFile:
+        dockPocketState.value.mode === 'pocket_file' && supportsPocketSlot
+          ? dockPocketState.value.pocketFile
+          : null,
+      params: {
+        ...normalizeParameters(lddmSchema.value, lddmEffectiveParams.value),
+        generation_mode: 'dock' as const,
+        ...(trimmedAtoms ? { atoms_to_dock: trimmedAtoms } : {}),
+        center_x: center.x,
+        center_y: center.y,
+        center_z: center.z
+      } as ParameterValues,
+      memoryParams: { ...lddmParams.value }
+    }
+    const opId = submitGuard.begin()
     submitting.value = true
     try {
       const uploads: Record<string, string> = {}
       const inputBindings: Record<string, string> = {}
-      if (receptorSource.value === 'artifact') {
-        inputBindings.protein_pdb = selectedReceptorArtifactId.value
+      if (lddmSnapshot.receptorSource === 'artifact') {
+        inputBindings.protein_pdb = lddmSnapshot.receptorArtifactId
+      } else if (lddmSnapshot.receptorSource === 'project') {
+        uploads.protein_pdb = lddmSnapshot.structureFileId
+      } else if (lddmSnapshot.preuploadedReceptorFileId) {
+        uploads.protein_pdb = lddmSnapshot.preuploadedReceptorFileId
       } else {
-        uploads.protein_pdb =
-          receptorSource.value === 'project'
-            ? selectedStructureFileId.value
-            : preuploadedReceptorFileId.value ||
-              (await uploadScreenFile(receptorFile.value as File)).data.id
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadScreenFile(lddmSnapshot.receptorFile as File, lddmSnapshot.projectId ?? '')
+        if (!submitGuard.isCurrent(opId)) return
+        uploads.protein_pdb = uploaded.data.id
       }
-      if (ligandArtifactId) {
-        inputBindings[singleLigandBindingSlot()] = ligandArtifactId
+      if (lddmSnapshot.ligandArtifactId) {
+        inputBindings[lddmSnapshot.ligandWriteSlot] = lddmSnapshot.ligandArtifactId
+      } else if (lddmSnapshot.dockLigandUpload) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadScreenFile(lddmSnapshot.dockLigandUpload, lddmSnapshot.projectId ?? '')
+        if (!submitGuard.isCurrent(opId)) return
+        uploads.fragment_sdf = uploaded.data.id
       } else {
-        uploads.fragment_sdf = dockLigandUpload.value
-          ? (await uploadScreenFile(dockLigandUpload.value)).data.id
-          : ligandIdFallback
+        uploads.fragment_sdf = lddmSnapshot.ligandIdFallback
       }
-      const refLigandUpload = dockPocketState.value.refLigandUpload
-      if (dockPocketState.value.mode === 'ref_ligand' && refLigandUpload && supportsRefLigand) {
-        uploads.ref_ligand = (await uploadScreenFile(refLigandUpload)).data.id
+      if (lddmSnapshot.refLigandFile) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadScreenFile(lddmSnapshot.refLigandFile, lddmSnapshot.projectId ?? '')
+        if (!submitGuard.isCurrent(opId)) return
+        uploads.ref_ligand = uploaded.data.id
       }
-      const dockPocketFile = dockPocketState.value.pocketFile
-      if (dockPocketState.value.mode === 'pocket_file' && dockPocketFile && supportsPocket) {
-        uploads.pocket = (await uploadScreenFile(dockPocketFile)).data.id
+      if (lddmSnapshot.pocketFile) {
+        if (!submitGuard.isCurrent(opId)) return
+        const uploaded = await uploadScreenFile(lddmSnapshot.pocketFile, lddmSnapshot.projectId ?? '')
+        if (!submitGuard.isCurrent(opId)) return
+        uploads.pocket = uploaded.data.id
       }
-
+      if (!submitGuard.isCurrent(opId)) return
       const task = await submitToolTask({
-        toolSlug: selectedSlug.value,
-        projectId: projectId.value || undefined,
+        toolSlug: lddmSnapshot.toolSlug,
+        projectId: lddmSnapshot.projectId,
         name: `${t('screening.config.lddmDockModelName')} ${new Date().toISOString().slice(0, 10)}`,
-        params: {
-          ...normalizeParameters(lddmSchema.value, lddmEffectiveParams.value),
-          generation_mode: 'dock',
-          ...(trimmedAtoms ? { atoms_to_dock: trimmedAtoms } : {}),
-          center_x: center.x,
-          center_y: center.y,
-          center_z: center.z
-        },
+        params: lddmSnapshot.params,
         inputBindings,
         standardInputUploads: uploads
       })
-      lddmMemory.persist(lddmParams.value)
+      if (!submitGuard.isCurrent(opId)) return
+      lddmMemory.persist(lddmSnapshot.memoryParams)
       message.success(t('screening.config.success'))
       await router.push(`/tasks/${task.id}/results`)
     } catch (error) {
-      formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+      if (submitGuard.isCurrent(opId)) {
+        formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+      }
     } finally {
-      submitting.value = false
+      if (submitGuard.isCurrent(opId)) submitting.value = false
     }
     return
   }
@@ -1814,34 +2097,94 @@ async function handleSubmit(): Promise<void> {
     if (!snapshot.files.length && !snapshot.preuploadedFileId) { formError.value = t('screening.config.needLigands'); return }
     if (countingLigands.value || ligandError.value || (!snapshot.preuploadedFileId && ligandCount.value <= 0)) { formError.value = ligandError.value || t('screening.config.needLigands'); return }
   }
+  const opId = submitGuard.begin()
   submitting.value = true
   try {
     const uploads: Record<string, string> = {}
     const inputBindings: Record<string, string> = {}
-    if (snapshot.receptorSource === 'artifact') inputBindings.protein_pdb = snapshot.receptorArtifactId
-    else if (snapshot.receptorSource === 'project') uploads.protein_pdb = snapshot.receptorFileId
-    else uploads.protein_pdb = snapshot.preuploadedReceptorFileId || (await uploadScreenFile(snapshot.receptorFile as File)).data.id
+    const sameOperation = () => submitGuard.isCurrent(opId)
+    if (snapshot.receptorSource === 'artifact') {
+      inputBindings.protein_pdb = snapshot.receptorArtifactId
+    } else if (snapshot.receptorSource === 'project') {
+      uploads.protein_pdb = snapshot.receptorFileId
+    } else if (snapshot.preuploadedReceptorFileId) {
+      uploads.protein_pdb = snapshot.preuploadedReceptorFileId
+    } else {
+      if (!sameOperation()) return
+      const uploaded = await uploadScreenFile(snapshot.receptorFile as File, snapshot.projectId || '')
+      if (!sameOperation()) return
+      uploads.protein_pdb = uploaded.data.id
+    }
     if (snapshot.singleLigandArtifactId) {
       inputBindings[singleLigandBindingSlot()] = snapshot.singleLigandArtifactId
     } else if (snapshot.ligandSource === 'candidate') {
+      if (!sameOperation()) return
       const exported = await exportCandidateSet(snapshot.candidateSetId)
+      if (!sameOperation()) return
       if (!exported.data.file_id) throw new Error(t('screening.config.candidateSetExportFailed'))
       uploads.ligand_smiles = exported.data.file_id
-    } else if (snapshot.preuploadedFileId) uploads.ligand_smiles = snapshot.preuploadedFileId
-    else if (snapshot.ligandSource === 'inline') uploads.ligand_smiles = (await uploadScreenFile(buildInlineSmilesFile(snapshot.inlineRows, 'inline_smiles.csv'))).data.id
-    else if (snapshot.format === 'csv') uploads.ligand_smiles = (await uploadScreenFile(await buildCsvPayload(snapshot.files))).data.id
-    else uploads.ligand_sdf = (await uploadScreenFile(await buildSdfPayload(snapshot.files))).data.id
+    } else if (snapshot.preuploadedFileId) {
+      uploads.ligand_smiles = snapshot.preuploadedFileId
+    } else if (snapshot.ligandSource === 'inline') {
+      if (!sameOperation()) return
+      const uploaded = await uploadScreenFile(
+        buildInlineSmilesFile(snapshot.inlineRows, 'inline_smiles.csv'),
+        snapshot.projectId || ''
+      )
+      if (!sameOperation()) return
+      uploads.ligand_smiles = uploaded.data.id
+    } else {
+      let payloadFile: File
+      if (snapshot.format === 'csv') {
+        if (!sameOperation()) return
+        payloadFile = await buildCsvPayload(snapshot.files)
+        if (!sameOperation()) return
+      } else {
+        if (!sameOperation()) return
+        payloadFile = await buildSdfPayload(snapshot.files)
+        if (!sameOperation()) return
+      }
+      if (!sameOperation()) return
+      const uploaded = await uploadScreenFile(payloadFile, snapshot.projectId || '')
+      if (!sameOperation()) return
+      if (snapshot.format === 'csv') uploads.ligand_smiles = uploaded.data.id
+      else uploads.ligand_sdf = uploaded.data.id
+    }
     if (snapshot.pocketArtifactId) inputBindings.binding_pocket = snapshot.pocketArtifactId
-    else if (snapshot.pocketFile) uploads.binding_pocket = (await uploadScreenFile(snapshot.pocketFile)).data.id
-    if (snapshot.templateArtifactId) inputBindings.template_ligand = snapshot.templateArtifactId
-    else if (snapshot.templateFile) uploads.template_ligand = (await uploadScreenFile(snapshot.templateFile)).data.id
-    const task = await submitToolTask({ toolSlug: snapshot.slug, projectId: snapshot.projectId || undefined, name: `${t('screening.config.screeningTaskName')} ${new Date().toISOString().slice(0, 10)}`, params: snapshot.params, inputBindings, standardInputUploads: uploads })
+    else if (snapshot.pocketFile) {
+      if (!sameOperation()) return
+      const uploaded = await uploadScreenFile(snapshot.pocketFile, snapshot.projectId || '')
+      if (!sameOperation()) return
+      uploads.binding_pocket = uploaded.data.id
+    }
+    if (snapshot.templateArtifactId) {
+      inputBindings.template_ligand = snapshot.templateArtifactId
+    } else if (snapshot.templateFile) {
+      if (!sameOperation()) return
+      const uploaded = await uploadScreenFile(snapshot.templateFile, snapshot.projectId || '')
+      if (!sameOperation()) return
+      uploads.template_ligand = uploaded.data.id
+    }
+    if (!sameOperation()) return
+    const task = await submitToolTask({
+      toolSlug: snapshot.slug,
+      projectId: snapshot.projectId || undefined,
+      name: `${t('screening.config.screeningTaskName')} ${new Date().toISOString().slice(0, 10)}`,
+      params: snapshot.params,
+      inputBindings,
+      standardInputUploads: uploads
+    })
+    if (!sameOperation()) return
     vinaMemory.persist({ ...snapshot.params })
     message.success(t('screening.config.success'))
     await router.push(`/tasks/${task.id}/screening`)
   } catch (error) {
-    formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
-  } finally { submitting.value = false }
+    if (submitGuard.isCurrent(opId)) {
+      formError.value = error instanceof Error ? error.message : t('screening.config.submitFailed')
+    }
+  } finally {
+    if (submitGuard.isCurrent(opId)) submitting.value = false
+  }
 }
 
 const paramFields = computed(() => [
@@ -1882,6 +2225,7 @@ const visibleParamFields = computed(() =>
       <a-select
         :value="projectId || undefined"
         :options="projectOptions"
+        :loading="projectAccessLoading"
         show-search
         option-filter-prop="label"
         :placeholder="t('screening.config.projectPlaceholder')"
@@ -1951,6 +2295,15 @@ const visibleParamFields = computed(() =>
       :title="t('screening.config.inputs')"
       data-testid="screening-toolchain-vina-inputs"
     >
+      <ToolAccessNotice
+        v-if="projectFileWriteBlockedReasonKey"
+        :reason-key="projectFileWriteBlockedReasonKey"
+        :retryable="uploadWriteRetryable"
+        :retrying="projectAccessLoading"
+        test-id="screen-toolchain-upload-write-notice"
+        retry-test-id="screen-toolchain-upload-write-retry"
+        @retry="retryWriteAccess"
+      />
       <a-alert
         v-if="!toolchainVinaRegistered"
         type="warning"
@@ -1996,23 +2349,24 @@ const visibleParamFields = computed(() =>
     </a-card>
 
     <a-card v-if="!isToolchainVinaDock" :title="t('screening.config.inputs')">
+      <ToolAccessNotice
+        v-if="projectFileWriteBlockedReasonKey"
+        :reason-key="projectFileWriteBlockedReasonKey"
+        :retryable="uploadWriteRetryable"
+        :retrying="projectAccessLoading"
+        test-id="screen-upload-write-notice"
+        retry-test-id="screen-upload-write-retry"
+        @retry="retryWriteAccess"
+      />
       <a-form layout="vertical">
         <a-form-item :label="t('screening.config.receptor')" required>
-          <a-radio-group
-            v-model:value="receptorSource"
-            button-style="solid"
-            data-testid="screen-config-receptor-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button value="artifact">
-              {{ t('screening.config.sourceProjectArtifact') }}
-            </a-radio-button>
-            <a-radio-button value="project">
-              {{ t('screening.config.sourceProject') }}
-            </a-radio-button>
-          </a-radio-group>
+          <ToolInputSourceSelector
+            v-model="receptorSource"
+            :options="receptorSourceOptions"
+            test-id="screen-config-receptor-source"
+            root-test-id="screen-receptor-source-selector"
+            :disabled="submitting"
+          />
 
           <template v-if="receptorSource === 'upload'">
             <a-upload
@@ -2020,9 +2374,10 @@ const visibleParamFields = computed(() =>
               :max-count="1"
               accept=".pdb,.cif,.ent"
               :file-list="[]"
+              :disabled="projectFileUploadBlocked"
               data-testid="screen-config-receptor-upload"
             >
-              <a-button>{{ t('screening.config.chooseFile') }}</a-button>
+              <a-button :disabled="projectFileUploadBlocked">{{ t('screening.config.chooseFile') }}</a-button>
             </a-upload>
             <span v-if="receptorName" class="screen-config__file">{{ receptorName }}</span>
             <p
@@ -2141,36 +2496,23 @@ const visibleParamFields = computed(() =>
         </a-form-item>
 
         <a-form-item v-if="!isLddmDock" :label="t(isSingleVina ? 'screening.config.singleLigand' : 'screening.config.ligandLibrary')" required>
-          <a-radio-group
+          <ToolInputSourceSelector
             v-if="!isSingleVina"
-            v-model:value="ligandSource"
-            button-style="solid"
-            data-testid="screen-config-ligand-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button value="candidate">
-              {{ t('screening.config.sourceCandidate') }}
-            </a-radio-button>
-            <a-radio-button value="inline">
-              {{ t('screening.config.sourceInline') }}
-            </a-radio-button>
-          </a-radio-group>
+            v-model="ligandSource"
+            :options="ligandSourceOptions"
+            test-id="screen-config-ligand-source"
+            root-test-id="screen-ligand-source-selector"
+            :disabled="submitting"
+          />
 
-          <a-radio-group
+          <ToolInputSourceSelector
             v-if="isSingleVina"
-            v-model:value="singleLigandSource"
-            button-style="solid"
-            data-testid="screen-single-ligand-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button value="project">
-              {{ t('screening.config.sourceProject') }}
-            </a-radio-button>
-          </a-radio-group>
+            v-model="singleLigandSource"
+            :options="projectArtifactSourceOptions"
+            test-id="screen-single-ligand-source"
+            root-test-id="screen-single-ligand-source-selector"
+            :disabled="submitting"
+          />
 
           <template v-if="!isSingleVina && ligandSource === 'candidate'">
             <a-select
@@ -2232,9 +2574,10 @@ const visibleParamFields = computed(() =>
               :max-count="isSingleVina ? 1 : undefined"
               :accept="isSingleVina ? '.sdf,.mol' : '.sdf,.mol,.csv'"
               :file-list="[]"
+              :disabled="projectFileUploadBlocked"
               data-testid="screen-config-ligands-upload"
             >
-              <a-button>{{ isSingleVina ? t('screening.config.chooseFile') : t('screening.config.chooseFiles') }}</a-button>
+              <a-button :disabled="projectFileUploadBlocked">{{ isSingleVina ? t('screening.config.chooseFile') : t('screening.config.chooseFiles') }}</a-button>
             </a-upload>
             <a-button
               v-if="ligandFiles.length || preuploadedLigandFileId"
@@ -2264,28 +2607,23 @@ const visibleParamFields = computed(() =>
           required
           data-testid="screen-template-ligand-section"
         >
-          <a-radio-group
-            v-model:value="templateLigandSource"
-            button-style="solid"
-            data-testid="screen-template-ligand-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button v-if="dockingEngine === 'gnina'" value="project">
-              {{ t('screening.config.sourceProject') }}
-            </a-radio-button>
-          </a-radio-group>
+          <ToolInputSourceSelector
+            v-model="templateLigandSource"
+            :options="templateDockLigandSourceOptions"
+            test-id="screen-template-ligand-source"
+            root-test-id="screen-template-ligand-source-selector"
+            :disabled="submitting"
+          />
           <template v-if="templateLigandSource === 'upload'">
             <a-upload
               :before-upload="handleTemplateLigandUpload"
               :max-count="1"
               accept=".sdf,.mol"
               :file-list="[]"
-              :disabled="submitting"
+              :disabled="submitting || projectFileUploadBlocked"
               data-testid="screen-template-ligand-upload"
             >
-              <a-button :disabled="submitting">{{ t('screening.config.chooseFile') }}</a-button>
+              <a-button :disabled="submitting || projectFileUploadBlocked">{{ t('screening.config.chooseFile') }}</a-button>
             </a-upload>
             <span v-if="templateLigandName" class="screen-config__file" data-testid="screen-template-ligand-name">
               {{ templateLigandName }}
@@ -2323,28 +2661,23 @@ const visibleParamFields = computed(() =>
           :label="t('screening.config.referenceLigand')"
           data-testid="screen-reference-ligand-section"
         >
-          <a-radio-group
-            v-model:value="templateLigandSource"
-            button-style="solid"
-            data-testid="screen-reference-ligand-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button value="project">
-              {{ t('screening.config.sourceProject') }}
-            </a-radio-button>
-          </a-radio-group>
+          <ToolInputSourceSelector
+            v-model="templateLigandSource"
+            :options="projectArtifactSourceOptions"
+            test-id="screen-reference-ligand-source"
+            root-test-id="screen-reference-ligand-source-selector"
+            :disabled="submitting"
+          />
           <template v-if="templateLigandSource === 'upload'">
             <a-upload
               :before-upload="handleTemplateLigandUpload"
               :max-count="1"
               accept=".sdf,.mol"
               :file-list="[]"
-              :disabled="submitting"
+              :disabled="submitting || projectFileUploadBlocked"
               data-testid="screen-reference-ligand-upload"
             >
-              <a-button :disabled="submitting">{{ t('screening.config.chooseFile') }}</a-button>
+              <a-button :disabled="submitting || projectFileUploadBlocked">{{ t('screening.config.chooseFile') }}</a-button>
             </a-upload>
             <span v-if="templateLigandName" class="screen-config__file" data-testid="screen-reference-ligand-name">
               {{ templateLigandName }}
@@ -2434,27 +2767,23 @@ const visibleParamFields = computed(() =>
 
         <template v-if="isLddmDock">
           <a-form-item :label="t('screening.config.dockLigandTitle')" required data-testid="screen-dock-ligand-section">
-            <a-radio-group
-              v-model:value="singleLigandSource"
-              button-style="solid"
-              data-testid="screen-dock-ligand-source"
-            >
-              <a-radio-button value="upload">
-                {{ t('screening.config.sourceUpload') }}
-              </a-radio-button>
-              <a-radio-button value="project">
-                {{ t('screening.config.sourceProject') }}
-              </a-radio-button>
-            </a-radio-group>
+            <ToolInputSourceSelector
+              v-model="singleLigandSource"
+              :options="projectArtifactSourceOptions"
+              test-id="screen-dock-ligand-source"
+              root-test-id="screen-dock-ligand-source-selector"
+              :disabled="submitting"
+            />
             <div v-if="singleLigandSource === 'upload'" class="screen-config__files">
               <a-upload
                 :before-upload="handleDockLigandUpload"
                 :max-count="1"
                 accept=".sdf,.sd,.mol,.mol2,.pdb"
                 :file-list="[]"
+                :disabled="projectFileUploadBlocked"
                 data-testid="screen-dock-ligand-upload"
               >
-                <a-button>{{ t('screening.config.chooseFile') }}</a-button>
+                <a-button :disabled="projectFileUploadBlocked">{{ t('screening.config.chooseFile') }}</a-button>
               </a-upload>
               <span v-if="dockLigandFile" class="screen-config__file" data-testid="screen-dock-ligand-name">
                 {{ dockLigandFile.name }}
@@ -2535,19 +2864,14 @@ const visibleParamFields = computed(() =>
         </template>
 
         <a-form-item v-if="!isLddmDock" :label="pocketLabel">
-          <a-radio-group
+          <ToolInputSourceSelector
             v-if="supportsProjectPocket"
-            v-model:value="pocketSource"
-            button-style="solid"
-            data-testid="screen-pocket-source"
-          >
-            <a-radio-button value="upload">
-              {{ t('screening.config.sourceUpload') }}
-            </a-radio-button>
-            <a-radio-button value="project">
-              {{ t('screening.config.sourceProject') }}
-            </a-radio-button>
-          </a-radio-group>
+            v-model="pocketSource"
+            :options="projectArtifactSourceOptions"
+            test-id="screen-pocket-source"
+            root-test-id="screen-pocket-source-selector"
+            :disabled="submitting"
+          />
           <a-select
             v-if="vinaPocketOptions.length"
             :value="vinaPocketId"
@@ -2573,7 +2897,7 @@ const visibleParamFields = computed(() =>
             </a-col>
           </a-row>
           <a-space v-if="pocketSource === 'upload'" wrap>
-            <a-upload :before-upload="handlePocketUpload" :max-count="1" accept=".pdb" :file-list="[]" :disabled="submitting">
+            <a-upload :before-upload="handlePocketUpload" :max-count="1" accept=".pdb" :file-list="[]" :disabled="submitting || projectFileUploadBlocked">
               <a-button :disabled="submitting">{{ t('screening.config.chooseFile') }}</a-button>
             </a-upload>
             <span v-if="pocketName" class="screen-config__file">{{ pocketName }}</span>
@@ -2884,6 +3208,18 @@ const visibleParamFields = computed(() =>
     </a-row>
 
     <div class="screen-config__footer">
+      <ToolAccessNotice
+        v-if="submitBlockedReasonKey"
+        :reason-key="submitBlockedReasonKey"
+        :retryable="submitAccessRetryable"
+        :retrying="projectAccessLoading || modelLoading"
+        test-id="screen-access-notice"
+        retry-test-id="screen-access-retry"
+        @retry="retryAccess"
+      />
+      <p v-if="submitMissingHint" class="screen-config__hint" data-testid="screen-submit-missing-hint">
+        {{ submitMissingHint }}
+      </p>
       <a-alert v-if="formError" type="error" show-icon :message="formError" data-testid="screen-config-error" />
       <a-button
         type="primary"

@@ -14,7 +14,7 @@
           :description="errorDetail"
         />
         <a-button class="sso-callback__back" type="primary" block size="large" @click="backToLogin">
-          {{ t('auth.backToLogin') }}
+          {{ t('auth.reauthenticate') }}
         </a-button>
       </template>
     </div>

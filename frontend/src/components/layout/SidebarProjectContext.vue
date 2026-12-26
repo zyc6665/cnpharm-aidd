@@ -9,7 +9,7 @@
       </div>
       <div class="project-context__row">
         <a-select
-          v-model:value="selectedId"
+          :value="selectedId || undefined"
           class="project-context__select"
           show-search
           option-filter-prop="label"
@@ -30,7 +30,7 @@
         </router-link>
       </div>
       <p v-if="loadFailed && !loading" class="project-context__error">
-        {{ t('projectNav.loadFailed') }}
+        {{ loadErrorMessage }}
         <a-button type="link" size="small" @click="refreshProjects">
           {{ t('common.retry') }}
         </a-button>
@@ -56,6 +56,7 @@
   import { useI18n } from 'vue-i18n'
   import { ArrowRightOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
   import { useActiveProject } from '@/composables/useActiveProject'
+  import { resolveProjectErrorMessage } from '@/domain/projects/error-message'
   import { useUserStore } from '@/stores/user'
 
   const props = withDefaults(defineProps<{ collapsed?: boolean }>(), { collapsed: false })
@@ -66,12 +67,17 @@
   const {
     loading,
     loadFailed,
+    loadError: loadErrorCause,
     activeProjectId,
     projectOptions,
     ensureProjects,
     refresh: refreshProjects,
     switchProject,
   } = useActiveProject()
+
+  const loadErrorMessage = computed(() =>
+    resolveProjectErrorMessage(loadErrorCause.value, t('projectNav.loadFailed'))
+  )
 
   const selectedId = ref<string>(activeProjectId.value)
 
@@ -91,8 +97,12 @@
   )
 
   async function handleChange(value: unknown): Promise<void> {
-    if (typeof value !== 'string') return
-    await switchProject(value)
+    if (typeof value !== 'string' || !value) return
+    if (value === activeProjectId.value) return
+    // 不提前把选中值切到乙：等导航确认成功后再由路由/activeProjectId 驱动；
+    // 导航被守卫取消或抛错时保持原项目与网址一致。
+    const switched = await switchProject(value)
+    selectedId.value = switched ? activeProjectId.value || value : activeProjectId.value
   }
 
   onMounted(() => {

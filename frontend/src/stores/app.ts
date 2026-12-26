@@ -1,34 +1,30 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { setLocale as syncI18nLocale } from '@/locales'
+import { safeLocalStorage } from '@/utils/safe-storage'
 
 export type Locale = 'zh-CN' | 'en-US'
 export type Theme = 'light' | 'dark'
 
-const LOCALE_STORAGE_KEY = 'cpumodel_locale'
-const THEME_STORAGE_KEY = 'cpumodel_theme'
+export const LOCALE_STORAGE_KEY = 'cpumodel_locale'
+export const THEME_STORAGE_KEY = 'cpumodel_theme'
 
 const getInitialLocale = (): Locale => {
-  if (typeof localStorage === 'undefined') {
-    return 'zh-CN'
-  }
-
-  const storedLocale = localStorage.getItem(LOCALE_STORAGE_KEY)
-  return storedLocale === 'en-US' ? 'en-US' : 'zh-CN'
+  // 隐私模式等禁用存储的场景：安全封装返回 null，退回默认中文。
+  return safeLocalStorage.getItem(LOCALE_STORAGE_KEY) === 'en-US' ? 'en-US' : 'zh-CN'
 }
 
 /**
- * 主题初值。刻意不跟随 `prefers-color-scheme`：本平台是科研工具，
- * 界面要在同一台机器的演示、截图与验收记录里保持一致的观感，
- * 跟随系统会让同一份文档里的截图忽明忽暗。用户显式切换过则以存储为准。
+ * 主题初值。默认浅色，只有用户显式保存过 `dark` 才进入暗色；
+ * 无偏好、值非法、localStorage 不可用（隐私模式）一律浅色，
+ * 与 `index.html` 的首屏脚本保持同一口径，避免刷新闪屏。
+ * 刻意不跟随 `prefers-color-scheme`：演示与验收截图需要一致观感。
  */
-const getInitialTheme = (): Theme => {
-  if (typeof localStorage === 'undefined') {
-    return 'dark'
-  }
-
-  return localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark'
+export const resolveInitialTheme = (): Theme => {
+  return safeLocalStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
 }
+
+const getInitialTheme = (): Theme => resolveInitialTheme()
 
 export const useAppStore = defineStore('app', () => {
   // State
@@ -56,10 +52,9 @@ export const useAppStore = defineStore('app', () => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', newTheme)
     }
-    // 不写存储的话，用户切到浅色后刷新一次就回暗色——这是评审时发现的缺陷。
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(THEME_STORAGE_KEY, newTheme)
-    }
+    // 不写存储的话，用户切到暗色后刷新一次就回浅色——这是评审时发现的缺陷。
+    // 存储不可用时仅本次会话生效，不阻断界面切换。
+    safeLocalStorage.setItem(THEME_STORAGE_KEY, newTheme)
   }
 
   const toggleTheme = () => {
@@ -98,6 +93,9 @@ export const useAppStore = defineStore('app', () => {
   }
 }, {
   persist: {
-    pick: ['locale', 'theme', 'collapsed']
+    // 主题不进 `app` 持久化：旧版本会把默认暗色一起写进 `app` 存储，
+    // 若继续从那里恢复，会覆盖用户在 `cpumodel_theme` 里的显式选择。
+    // 主题唯一真源是 `cpumodel_theme`（setTheme 写入，首屏脚本读取）。
+    pick: ['locale', 'collapsed']
   }
 })

@@ -36,31 +36,33 @@
       </template>
     </a-alert>
 
+    <!-- 创建后立刻用共享项目名占位：总览接口回来前也不用看空白标题或项目编号。 -->
+    <header v-if="displayName" class="overview-header" data-testid="project-overview-header">
+      <div>
+        <p class="eyebrow">项目总览</p>
+        <h1 data-testid="project-overview-name">{{ displayName }}</h1>
+        <p>{{ displayGoal }}</p>
+      </div>
+      <div class="header-actions">
+        <a-button
+          v-if="overview"
+          :type="overviewMode === 'achievements' ? 'primary' : 'default'"
+          data-testid="open-achievements"
+          @click="overviewMode = overviewMode === 'achievements' ? 'summary' : 'achievements'"
+        >
+          {{ overviewMode === 'achievements' ? '返回项目概览' : '成果看板' }}
+        </a-button>
+        <router-link :to="`/projects/${projectId}/targets`" data-testid="open-targets">
+          <a-button type="primary">进入靶点分析</a-button>
+        </router-link>
+        <router-link :to="`/projects/${projectId}/settings`">
+          <a-button>项目设置</a-button>
+        </router-link>
+      </div>
+    </header>
+
     <a-skeleton v-if="loading && !overview" active :paragraph="{ rows: 10 }" />
     <template v-else-if="overview">
-      <header class="overview-header">
-        <div>
-          <p class="eyebrow">项目总览</p>
-          <h1>{{ overview.project.name }}</h1>
-          <p>{{ overview.project.goal || '尚未设置研究目标' }}</p>
-        </div>
-        <div class="header-actions">
-          <a-button
-            :type="overviewMode === 'achievements' ? 'primary' : 'default'"
-            data-testid="open-achievements"
-            @click="overviewMode = overviewMode === 'achievements' ? 'summary' : 'achievements'"
-          >
-            {{ overviewMode === 'achievements' ? '返回项目概览' : '成果看板' }}
-          </a-button>
-          <router-link :to="`/projects/${projectId}/targets`" data-testid="open-targets">
-            <a-button type="primary">进入靶点分析</a-button>
-          </router-link>
-          <router-link :to="`/projects/${projectId}/settings`">
-            <a-button>项目设置</a-button>
-          </router-link>
-        </div>
-      </header>
-
       <Achievements
         v-if="overviewMode === 'achievements'"
         :embedded-project-id="projectId"
@@ -68,7 +70,105 @@
       />
 
       <template v-else>
-      <section class="overview-stats">
+      <!-- 起点面板：空项目突出直接选工具与可选靶点录入；已有项目优先给继续入口。 -->
+      <section class="start-panel" data-testid="project-start-panel">
+        <div class="start-panel__head">
+          <div>
+            <h2>{{ t('projectWorkspace.overview.startTitle') }}</h2>
+            <p data-testid="project-start-hint">
+              {{
+                projectIsEmpty
+                  ? t('projectWorkspace.overview.startHintEmpty')
+                  : t('projectWorkspace.overview.startHintExisting')
+              }}
+            </p>
+          </div>
+          <router-link :to="guidedPath" data-testid="project-guided-entry">
+            <a-button :title="t('projectWorkspace.overview.guidedHint')">
+              {{ t('projectWorkspace.overview.guided') }}
+            </a-button>
+          </router-link>
+        </div>
+
+        <router-link
+          v-if="continueEntry"
+          :to="continueEntry.to"
+          class="continue-card"
+          :data-continue-kind="continueEntry.kind"
+          data-testid="project-continue-entry"
+          @click="handlePrimaryContinueClick"
+        >
+          <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
+          <strong>{{ continueTitle }}</strong>
+          <span>{{ continueHint }}</span>
+        </router-link>
+
+        <!-- 有最近任务时，历史产出物仍保留独立入口，不能因为任务存在就只给一个「继续最近任务」。 -->
+        <router-link
+          v-if="artifactsEntry && continueEntry?.kind !== 'artifacts'"
+          :to="artifactsEntry.to"
+          class="continue-card history-entry"
+          data-testid="project-artifacts-entry"
+          @click="handleArtifactsEntryClick"
+        >
+          <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
+          <strong>{{ artifactsTitle }}</strong>
+          <span>{{ artifactsHint }}</span>
+        </router-link>
+
+        <div class="start-tools">
+          <div class="start-tools__head">
+            <h3>{{ t('projectWorkspace.overview.toolsTitle') }}</h3>
+            <span data-testid="project-shortcuts-hint">
+              {{
+                projectIsEmpty
+                  ? t('projectWorkspace.overview.toolsHintEmpty')
+                  : t('projectWorkspace.overview.toolsHint')
+              }}
+            </span>
+          </div>
+          <div class="tool-shortcut-grid" data-testid="project-shortcut-grid">
+            <router-link
+              v-for="tool in toolShortcuts"
+              :key="tool.key"
+              :to="tool.to"
+              class="tool-shortcut"
+              :data-testid="`project-tool-${tool.key}`"
+            >
+              {{ t(tool.labelKey) }}
+            </router-link>
+          </div>
+          <div class="start-links">
+            <router-link
+              :to="projectTargetsPath"
+              class="start-link"
+              data-testid="project-targets-entry"
+            >
+              <strong>{{ t('projectWorkspace.overview.targetsOptional') }}</strong>
+              <span>{{ t('projectWorkspace.overview.targetsOptionalHint') }}</span>
+            </router-link>
+            <router-link
+              :to="structurePreparePath"
+              class="start-link"
+              data-testid="project-structure-prepare"
+            >
+              <strong>{{ t('projectWorkspace.overview.structurePrepare') }}</strong>
+              <span>{{ t('projectWorkspace.overview.structurePrepareHint') }}</span>
+            </router-link>
+            <router-link
+              :to="projectWorkflowPath"
+              class="start-link"
+              data-testid="project-workflow-entry"
+            >
+              <strong>{{ t('projectWorkspace.overview.workflow') }}</strong>
+              <span>{{ t('projectWorkspace.overview.workflowHint') }}</span>
+            </router-link>
+          </div>
+        </div>
+      </section>
+
+      <!-- 空项目不再摆 8 张零值统计卡；有数据时才显示概览统计。 -->
+      <section v-if="!projectIsEmpty" class="overview-stats" data-testid="project-overview-stats">
         <article v-for="item in statCards" :key="item.label">
           <strong>{{ item.value }}</strong>
           <span>{{ item.label }}</span>
@@ -76,7 +176,7 @@
       </section>
 
       <div class="overview-grid">
-        <section class="overview-section">
+        <section class="overview-section" id="project-artifacts">
           <div class="section-heading">
             <h2>Artifact 检索</h2>
             <router-link :to="`/projects/${projectId}/lineage`">Artifact 谱系</router-link>
@@ -89,7 +189,6 @@
               data-testid="artifact-filter-preset"
               class="artifact-filter-preset"
               :class="{ 'is-active': preset.key === activeArtifactFilterKey }"
-              :disabled="artifactFilterLoading"
               @click="selectArtifactFilter(preset)"
             >
               {{ preset.label }}
@@ -160,7 +259,10 @@
               class="resource-row"
             >
               <strong>{{ task.name || task.tool_name || task.id }}</strong>
-              <span>{{ task.tool_name || '未知工具' }} · {{ task.status }} · {{ task.progress }}%</span>
+              <span>
+                {{ task.tool_name || '未知工具' }} · {{ taskStatusLabel(task.status) }} ·
+                {{ task.progress }}%
+              </span>
             </router-link>
           </div>
           <AppEmptyState
@@ -188,7 +290,7 @@
               class="resource-row"
             >
               <strong>{{ workflow.name }}</strong>
-              <span>{{ workflow.status }} · {{ formatTime(workflow.updated_at) }}</span>
+              <span>{{ workflowStatusLabel(workflow.status) }} · {{ formatTime(workflow.updated_at) }}</span>
             </router-link>
           </div>
           <AppEmptyState
@@ -210,8 +312,9 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, nextTick, onMounted, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
+  import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
   import { getProjectOverview, unarchiveProject } from '@/api/projects'
   import { buildArtifactVersionDownloadUrl, getProjectArtifacts } from '@/api/artifacts'
@@ -219,16 +322,26 @@
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import Achievements from '@/views/demo/Achievements.vue'
+  import { useActiveProject } from '@/composables/useActiveProject'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
     PROJECT_ARTIFACT_FILTER_PRESETS,
+    buildProjectGuidedPath,
+    buildProjectStructurePreparePath,
     buildProjectTaskPath,
     buildProjectTargetsPath,
+    buildProjectToolShortcuts,
     buildProjectWorkflowPath,
     formatProjectResourceSize,
     formatProjectResourceTime,
     getProjectArtifactTypeLabel,
     getProjectOverviewStatCards,
+    getProjectTaskStatusLabelKey,
+    getProjectWorkflowStatusLabelKey,
+    isProjectEmpty,
     resolveProjectArtifactFilterPreset,
+    resolveProjectArtifactsEntry,
+    resolveProjectContinueEntry,
     type ProjectArtifactFilterPreset
   } from '@/domain/projects'
   import type { ProjectOverview } from '@/types/projects'
@@ -236,15 +349,57 @@
 
   const route = useRoute()
   const router = useRouter()
+  const { t } = useI18n()
+  const { activeProjectName } = useActiveProject()
   const projectId = computed(() => String(route.params.projectId || ''))
   const projectTasksPath = computed(() => buildProjectTaskPath(projectId.value))
   const projectWorkflowPath = computed(() => buildProjectWorkflowPath(projectId.value))
   const projectTargetsPath = computed(() => buildProjectTargetsPath(projectId.value))
+  const structurePreparePath = computed(() => buildProjectStructurePreparePath(projectId.value))
+  const guidedPath = computed(() => buildProjectGuidedPath(projectId.value, 'structure'))
+  const toolShortcuts = computed(() => buildProjectToolShortcuts(projectId.value))
   const overview = ref<ProjectOverview | null>(null)
   const overviewMode = ref<'summary' | 'achievements'>('summary')
   const loading = ref(false)
   const loadError = ref(false)
   const unarchiving = ref(false)
+
+  /** 刚创建项目时总览接口还没回来，先用共享项目列表里的名称占位，避免标题闪空/闪编号。 */
+  const displayName = computed(
+    () => overview.value?.project.name || activeProjectName.value || ''
+  )
+  const displayGoal = computed(
+    () => overview.value?.project.goal || (displayName.value ? '尚未设置研究目标' : '')
+  )
+  const projectIsEmpty = computed(() =>
+    overview.value ? isProjectEmpty(overview.value) : false
+  )
+  const continueEntry = computed(() =>
+    overview.value ? resolveProjectContinueEntry(overview.value) : null
+  )
+  const artifactsEntry = computed(() =>
+    overview.value ? resolveProjectArtifactsEntry(overview.value) : null
+  )
+  const continueTitle = computed(() => {
+    const entry = continueEntry.value
+    return entry ? t(entry.titleKey, entry.params ?? {}) : ''
+  })
+  const continueHint = computed(() => {
+    const entry = continueEntry.value
+    return entry ? t(entry.hintKey, entry.params ?? {}) : ''
+  })
+  const artifactsTitle = computed(() => {
+    const entry = artifactsEntry.value
+    return entry ? t(entry.titleKey, entry.params ?? {}) : ''
+  })
+  const artifactsHint = computed(() => {
+    const entry = artifactsEntry.value
+    return entry ? t(entry.hintKey, entry.params ?? {}) : ''
+  })
+  const taskStatusLabel = (status: string | null | undefined) =>
+    t(getProjectTaskStatusLabelKey(status))
+  const workflowStatusLabel = (status: string | null | undefined) =>
+    t(getProjectWorkflowStatusLabelKey(status))
   const artifactFilterPresets = PROJECT_ARTIFACT_FILTER_PRESETS
   const activeArtifactFilterKey = ref<ProjectArtifactFilterPreset['key']>('recent')
   const artifactPageSize = 20
@@ -254,6 +409,7 @@
   const artifactFilterLoading = ref(false)
   const artifactLoadingMore = ref(false)
   const artifactFilterError = ref(false)
+  const artifactRequests = useRequestSequence()
 
   const statCards = computed(() => getProjectOverviewStatCards(overview.value?.counts))
   const isArchived = computed(() => overview.value?.project.status === 'archived')
@@ -282,14 +438,52 @@
     void selectArtifactFilter(PROJECT_ARTIFACT_FILTER_PRESETS[0]!)
   }
 
+  function routeArtifactPreset(): ProjectArtifactFilterPreset {
+    return resolveProjectArtifactFilterPreset(route.query.artifact_filter)
+  }
+
+  async function scrollToArtifacts(): Promise<void> {
+    await nextTick()
+    if (typeof document === 'undefined') return
+    const target = document.getElementById('project-artifacts')
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'start' })
+    }
+  }
+
+  /** 站点路由 scrollBehavior 固定回顶部：回到总览内产出物锚点时由本页在内容就绪后定位。 */
+  async function ensureArtifactsInView(): Promise<void> {
+    if (route.hash === '#project-artifacts') await scrollToArtifacts()
+  }
+
+  /**
+   * 同址重复点击历史入口不会触发路由变化（也没有 hashchange 可依赖）：
+   * 当前已是 recent 时主动滚动到产出物区域；其他情况交给路由 watcher 切换与滚动。
+   */
+  function handleArtifactsEntryClick(): void {
+    const preset = routeArtifactPreset()
+    if (
+      preset.key === 'recent' &&
+      activeArtifactFilterKey.value === 'recent' &&
+      route.query.artifact_filter === 'recent'
+    ) {
+      void nextTick(() => scrollToArtifacts())
+    }
+  }
+
+  function handlePrimaryContinueClick(): void {
+    if (continueEntry.value?.kind === 'artifacts') handleArtifactsEntryClick()
+  }
+
   async function load() {
     if (!projectId.value) return
     loading.value = true
     loadError.value = false
     try {
       overview.value = (await getProjectOverview(projectId.value)).data
-      const preset = resolveProjectArtifactFilterPreset(route.query.artifact_filter)
+      const preset = routeArtifactPreset()
       await selectArtifactFilter(preset, false)
+      await ensureArtifactsInView()
     } catch {
       loadError.value = true
     } finally {
@@ -308,16 +502,19 @@
         }
       })
     }
-    // 切换筛选：重置游标与列表，再走首屏 offset 请求。
+    // 切换筛选：重置游标与列表，再走首屏 offset 请求；在途旧筛选请求由序号作废。
     artifactItems.value = []
     artifactNextCursor.value = null
     artifactHasMore.value = false
+    artifactLoadingMore.value = false
     await loadArtifactPage(preset)
   }
 
   /** 首屏 offset 请求（兼容旧行为），同时接出游标供「加载更多」使用。 */
   async function loadArtifactPage(preset: ProjectArtifactFilterPreset) {
     if (!projectId.value) return
+    const seq = artifactRequests.next()
+    const presetKey = preset.key
     artifactFilterLoading.value = true
     try {
       const response = await getProjectArtifacts(projectId.value, {
@@ -325,6 +522,8 @@
         page: 1,
         page_size: artifactPageSize
       })
+      // 迟到响应不能覆盖当前筛选：序号或激活筛选已变化时直接丢弃。
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       const state = mergeCursorPage(
         { items: [], nextCursor: null, hasMore: false },
         response.data,
@@ -334,12 +533,15 @@
       artifactNextCursor.value = state.nextCursor
       artifactHasMore.value = state.hasMore
     } catch {
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       artifactItems.value = []
       artifactNextCursor.value = null
       artifactHasMore.value = false
       artifactFilterError.value = true
     } finally {
-      artifactFilterLoading.value = false
+      if (artifactRequests.isCurrent(seq) && activeArtifactFilterKey.value === presetKey) {
+        artifactFilterLoading.value = false
+      }
     }
   }
 
@@ -355,6 +557,8 @@
     }
 
     const preset = resolveProjectArtifactFilterPreset(activeArtifactFilterKey.value)
+    const presetKey = preset.key
+    const seq = artifactRequests.next()
     artifactLoadingMore.value = true
     try {
       const response = await getProjectArtifacts(projectId.value, {
@@ -362,6 +566,7 @@
         page_size: artifactPageSize,
         cursor: artifactNextCursor.value
       })
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       const state = mergeCursorPage(
         {
           items: artifactItems.value ?? [],
@@ -376,11 +581,26 @@
       artifactNextCursor.value = state.nextCursor
       artifactHasMore.value = state.hasMore
     } catch {
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       artifactFilterError.value = true
     } finally {
-      artifactLoadingMore.value = false
+      if (artifactRequests.isCurrent(seq)) artifactLoadingMore.value = false
     }
   }
+
+  // 站内回到同页的筛选/锚点变化（历史入口点击、重复点击或浏览器前进后退）：
+  // 让界面筛选真正跟随网址，并在产出物加载完成后滚动到清单。
+  watch(
+    () => [route.query.artifact_filter, route.hash] as const,
+    async ([, hash]) => {
+      if (!overview.value) return
+      const preset = routeArtifactPreset()
+      if (preset.key !== activeArtifactFilterKey.value) {
+        await selectArtifactFilter(preset, false)
+      }
+      if (hash === '#project-artifacts') await scrollToArtifacts()
+    }
+  )
 
   const artifactDownloadUrl = (artifact: TypedArtifact) =>
     buildArtifactVersionDownloadUrl(artifact.id, artifact.latest_version.id)
@@ -436,6 +656,127 @@
   .header-actions {
     display: flex;
     gap: @spacing-sm;
+  }
+  .start-panel {
+    margin-bottom: @spacing-xl;
+    padding: @spacing-lg;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-surface;
+  }
+  .start-panel__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: @spacing-lg;
+    margin-bottom: @spacing-md;
+  }
+  .start-panel__head h2,
+  .start-tools__head h3 {
+    margin: 0;
+    color: @text-primary;
+    font-size: @font-size-md;
+    letter-spacing: 0;
+  }
+  .start-panel__head p,
+  .start-tools__head span {
+    margin: @spacing-xs 0 0;
+    color: @text-tertiary;
+    font-size: @font-size-sm;
+  }
+  .continue-card {
+    display: block;
+    margin-bottom: @spacing-md;
+    padding: @spacing-md @spacing-lg;
+    border: 1px solid @accent-color;
+    border-radius: @border-radius-md;
+    background: @accent-color-light;
+    color: inherit;
+    transition: box-shadow @transition-fast;
+  }
+  .continue-card:hover {
+    box-shadow: @shadow-sm;
+  }
+  .continue-card.history-entry {
+    border-color: @border-color;
+    background: @bg-elevated;
+  }
+  .continue-card.history-entry .continue-card__eyebrow {
+    color: @text-tertiary;
+  }
+  .continue-card__eyebrow {
+    display: block;
+    color: @accent-color;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-bold;
+  }
+  .continue-card strong {
+    display: block;
+    margin-top: 2px;
+    color: @text-primary;
+    font-size: @font-size-md;
+  }
+  .continue-card span:last-child {
+    display: block;
+    margin-top: 2px;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+  .start-tools__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: @spacing-md;
+    margin-bottom: @spacing-sm;
+  }
+  .tool-shortcut-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-xs;
+  }
+  .tool-shortcut {
+    padding: 5px 12px;
+    color: @text-secondary;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-base;
+    background: @bg-elevated;
+    font-size: @font-size-sm;
+    text-decoration: none;
+    transition: all @transition-fast;
+  }
+  .tool-shortcut:hover {
+    color: @accent-color;
+    border-color: @accent-color;
+    background: @accent-color-light;
+  }
+  .start-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-sm;
+    margin-top: @spacing-md;
+  }
+  .start-link {
+    flex: 1 1 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: @spacing-sm @spacing-md;
+    color: inherit;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-base;
+    text-decoration: none;
+    transition: border-color @transition-fast;
+  }
+  .start-link:hover {
+    border-color: @accent-color;
+  }
+  .start-link strong {
+    color: @text-primary;
+    font-size: @font-size-sm;
+  }
+  .start-link span {
+    color: @text-tertiary;
+    font-size: @font-size-xs;
   }
   .overview-stats {
     display: grid;
