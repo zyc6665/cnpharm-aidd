@@ -86,8 +86,8 @@ const AppBackLinkStub = {
 
 const ResourceProjectBannerStub = {
   name: 'ResourceProjectBanner',
-  props: ['projectId', 'mismatch', 'ownershipUnknown'],
-  template: `<div data-testid="banner-stub" :data-project-id="projectId" :data-mismatch="String(Boolean(mismatch))" :data-ownership-unknown="String(Boolean(ownershipUnknown))" />`
+  props: ['projectId', 'mismatch', 'ownershipUnknown', 'ownershipUnknownReason'],
+  template: `<div data-testid="banner-stub" :data-project-id="projectId" :data-mismatch="String(Boolean(mismatch))" :data-ownership-unknown="String(Boolean(ownershipUnknown))" :data-ownership-reason="ownershipUnknownReason || ''" />`
 }
 
 const commonStubs = {
@@ -170,9 +170,15 @@ function bannerProps(wrapper: ReturnType<typeof mountPage>) {
   }
 }
 
+function bannerReason(wrapper: ReturnType<typeof mountPage>): string | undefined {
+  return wrapper.find('[data-testid="banner-stub"]').attributes('data-ownership-reason')
+}
+
 describe('U10 跨页面项目归属', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    replaceMock.mockReset()
+    pushMock.mockReset()
     routeState.path = '/'
     routeState.params = {}
     routeState.query = {}
@@ -526,6 +532,7 @@ describe('U10 跨页面项目归属', () => {
       mismatch: 'false',
       ownershipUnknown: 'true'
     })
+    expect(bannerReason(wrapper)).toBe('targets.project.ownerChainIncomplete')
     expect(wrapper.findComponent(StructureImportModal).props('open')).toBe(false)
     const links = wrapper.findAll('.router-link').map(link => link.attributes('data-to'))
     expect(links).toContain('/proteins/pr-1/predict')
@@ -649,6 +656,129 @@ describe('U10 跨页面项目归属', () => {
     const screeningButton = wrapper.get('[data-testid="pockets-handoff-screening"]')
     expect(screeningButton.attributes('disabled')).toBeDefined()
     expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('口袋页：结构响应缺少 protein_id 时也按归属未确认清理旧参数', async () => {
+    setRoute(
+      '/structures/s-1/pockets',
+      { structureId: 's-1' },
+      { project_id: 'project-wrong', file_id: 'file-old', redirect: '/projects/safe/targets' }
+    )
+    apiMocks.listPockets.mockResolvedValue({ data: { items: [] } })
+    apiMocks.getStructure.mockResolvedValue({ data: { id: 's-1', protein_id: '' } })
+
+    const wrapper = mountPage(Pockets)
+    await flushPromises()
+
+    expect(apiMocks.getProtein).not.toHaveBeenCalled()
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/structures/s-1/pockets',
+      query: { redirect: '/projects/safe/targets' }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+    expect(bannerReason(wrapper)).toBe('targets.project.ownerChainIncomplete')
+  })
+
+  it('口袋页：蛋白响应缺少 target_id 时也按归属未确认清理旧参数', async () => {
+    setRoute(
+      '/structures/s-1/pockets',
+      { structureId: 's-1' },
+      { project_id: 'project-wrong', file_id: 'file-old' }
+    )
+    apiMocks.listPockets.mockResolvedValue({ data: { items: [] } })
+    apiMocks.getStructure.mockResolvedValue({ data: { id: 's-1', protein_id: 'pr-1' } })
+    apiMocks.getProtein.mockResolvedValue({ data: { id: 'pr-1', target_id: '' } })
+
+    const wrapper = mountPage(Pockets)
+    await flushPromises()
+
+    expect(apiMocks.getTarget).not.toHaveBeenCalled()
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/structures/s-1/pockets',
+      query: {}
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+    expect(bannerReason(wrapper)).toBe('targets.project.ownerChainIncomplete')
+  })
+
+  it('同路径仅改变查询参数时按已验证归属重新校正，重复键规范为单值，离开资源不覆盖下一页', async () => {
+    setRoute('/targets/t-1', { targetId: 't-1' }, { project_id: 'project-real' })
+    apiMocks.getTarget.mockResolvedValue({
+      data: {
+        id: 't-1',
+        project_id: 'project-real',
+        name: 'EGFR',
+        target_type: 'PROTEIN',
+        created_at: '2026-01-01T00:00:00',
+        proteins: []
+      }
+    })
+    replaceMock.mockImplementation((request: { query?: Record<string, unknown> }) => {
+      if (request && request.query) {
+        routeState.query = { ...request.query }
+      }
+    })
+    const wrapper = mountPage(Detail)
+    await flushPromises()
+    replaceMock.mockClear()
+
+    // 同路径被 push 了别的项目 + 旧文件参数
+    routeState.query = { project_id: 'project-wrong', file_id: 'file-old' }
+    await flushPromises()
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { project_id: 'project-real' }
+    })
+    expect(routeState.query).toEqual({ project_id: 'project-real' })
+    expect(bannerProps(wrapper).projectId).toBe('project-real')
+
+    // 重复 project_id 键时规范为单一已验证项目
+    replaceMock.mockClear()
+    routeState.query = { project_id: ['project-real', 'project-wrong'] }
+    await flushPromises()
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { project_id: 'project-real' }
+    })
+    expect(routeState.query).toEqual({ project_id: 'project-real' })
+
+    // 离开资源后不再改写下一页查询
+    replaceMock.mockClear()
+    routeState.path = '/projects/project-real/targets'
+    routeState.query = { project_id: 'project-wrong' }
+    await flushPromises()
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('请求错误优先展示后端业务原因，传输超时回退本地兜底', async () => {
+    setRoute('/structures/s-1/pockets', { structureId: 's-1' }, { project_id: 'project-wrong' })
+    apiMocks.listPockets.mockResolvedValue({ data: { items: [] } })
+    apiMocks.getStructure.mockResolvedValue({ data: { id: 's-1', protein_id: 'pr-1' } })
+    apiMocks.getProtein.mockResolvedValue({ data: { id: 'pr-1', target_id: 't-1' } })
+    apiMocks.getTarget.mockRejectedValue({
+      response: { data: { message: '项目成员校验失败' } }
+    })
+
+    const first = mountPage(Pockets)
+    await flushPromises()
+    expect(bannerReason(first)).toBe('项目成员校验失败')
+
+    apiMocks.getTarget.mockRejectedValue({
+      isAxiosError: true,
+      code: 'ECONNABORTED',
+      message: 'timeout of 30000ms exceeded'
+    })
+    const second = mountPage(Pockets)
+    await flushPromises()
+    expect(bannerReason(second)).toBe('targets.project.contextError')
   })
 
   it('靶点列表：只展示当前项目的记录，切换项目后忽略旧请求', async () => {

@@ -1057,6 +1057,7 @@ export default {
       unknownHint:
         '请刷新重试，或从项目总览重新进入核实归属；为避免串用数据，不会采用网址中的项目参数。',
       verify: '去项目总览核实',
+      ownerChainIncomplete: '资源缺少关联字段，无法确认所属项目',
     },
     createProject: {
       createOnly: '仅创建项目',

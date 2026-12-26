@@ -8,6 +8,7 @@
       :project-id="projectId"
       :mismatch="mismatch"
       :ownership-unknown="ownershipUnknown && !contextError"
+      :ownership-unknown-reason="ownershipUnknownReason"
     />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
@@ -32,7 +33,7 @@
       data-testid="pocket-residues-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.residues.backToPockets')"
       :to="backLink"
     />
@@ -47,7 +48,7 @@
         show-icon
         data-testid="residue-context-error"
         :message="t('targets.project.contextError')"
-        :description="t('targets.project.contextErrorHint')"
+        :description="contextErrorDescription"
       >
         <template #action>
           <router-link to="/workspace" data-testid="residue-context-verify-link">
@@ -120,7 +121,11 @@
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
   import { buildStructurePocketsPath } from '@/domain/targets/project-attribution'
-  import { formatOptionalText, formatResidueContribution } from '@/domain/targets'
+  import {
+    formatOptionalText,
+    formatResidueContribution,
+    resolveTargetErrorMessage
+  } from '@/domain/targets'
   import type { PocketResidue, PocketResidueTier } from '@/types/targets'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
@@ -134,12 +139,15 @@
   const keyOnly = ref(false)
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
   const contextError = ref(false)
+  const contextErrorDetail = ref('')
   const requests = useRequestSequence()
   const {
     projectId,
     mismatch,
     ownershipUnknown,
+    ownershipUnknownReason,
     applyProject,
     markUnknown,
     reset: resetProject
@@ -148,6 +156,10 @@
   const backLink = computed(() =>
     structureId.value ? buildStructurePocketsPath(structureId.value, projectId.value) : '/workspace'
   )
+  const contextErrorDescription = computed(() => {
+    const hint = t('targets.project.contextErrorHint')
+    return contextErrorDetail.value ? `${hint} ${contextErrorDetail.value}` : hint
+  })
 
   const columns = computed(() => [
     { title: t('targets.residues.chain'), key: 'chain', width: 90 },
@@ -183,6 +195,7 @@
   }
 
   async function resolveProjectContext(structureIdValue: string, requestSeq: number): Promise<void> {
+    const incompleteReason = t('targets.project.ownerChainIncomplete')
     try {
       const structureResponse = await getStructure(structureIdValue)
       if (!requests.isCurrent(requestSeq)) {
@@ -190,7 +203,10 @@
       }
       const proteinId = structureResponse.data.protein_id
       if (!proteinId) {
-        throw new Error('structure protein missing')
+        contextError.value = true
+        contextErrorDetail.value = incompleteReason
+        markUnknown(incompleteReason)
+        return
       }
       const proteinResponse = await getProtein(proteinId)
       if (!requests.isCurrent(requestSeq)) {
@@ -198,19 +214,31 @@
       }
       const targetId = proteinResponse.data.target_id
       if (!targetId) {
-        throw new Error('protein target missing')
+        contextError.value = true
+        contextErrorDetail.value = incompleteReason
+        markUnknown(incompleteReason)
+        return
       }
       const targetResponse = await getTarget(targetId)
       if (!requests.isCurrent(requestSeq)) {
         return
       }
       // 口袋 → 结构 → 蛋白 → 靶点 → 项目：直接链接带的项目只能是猜测，这里才是真值。
-      applyProject(targetResponse.data.project_id)
-      contextError.value = false
-    } catch {
-      if (requests.isCurrent(requestSeq)) {
+      const resolvedProjectId = applyProject(targetResponse.data.project_id)
+      if (!resolvedProjectId) {
         contextError.value = true
-        markUnknown()
+        contextErrorDetail.value = incompleteReason
+        markUnknown(incompleteReason)
+        return
+      }
+      contextError.value = false
+      contextErrorDetail.value = ''
+    } catch (cause) {
+      if (requests.isCurrent(requestSeq)) {
+        const detail = resolveTargetErrorMessage(cause, t('targets.project.contextError'))
+        contextError.value = true
+        contextErrorDetail.value = detail
+        markUnknown(detail)
       }
     }
   }
@@ -223,7 +251,9 @@
     const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     contextError.value = false
+    contextErrorDetail.value = ''
     residues.value = []
     structureId.value = ''
     resetProject()
@@ -245,15 +275,18 @@
         await resolveProjectContext(resolvedStructureId, requestSeq)
       } else {
         contextError.value = true
-        markUnknown()
+        contextErrorDetail.value = t('targets.project.ownerChainIncomplete')
+        markUnknown(contextErrorDetail.value)
       }
-    } catch {
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       residues.value = []
-      markUnknown()
+      markUnknown(detail)
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

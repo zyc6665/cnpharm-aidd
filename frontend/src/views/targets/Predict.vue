@@ -8,6 +8,7 @@
       :project-id="projectId"
       :mismatch="mismatch"
       :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
     />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
@@ -18,7 +19,7 @@
       data-testid="structure-predict-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.predict.backToTarget')"
       :to="backLink"
     />
@@ -115,6 +116,7 @@
     buildProjectOverviewPath,
     buildTargetDetailPath
   } from '@/domain/targets/project-attribution'
+  import { resolveTargetErrorMessage } from '@/domain/targets/display'
   import { STRUCTURE_PREDICT_TOOL_SLUG } from '@/types/design'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import type { ProteinDetail } from '@/types/targets'
@@ -129,11 +131,13 @@
   const targetId = ref('')
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
   const requests = useRequestSequence()
   const {
     projectId,
     mismatch,
     ownershipUnknown,
+    ownershipUnknownReason,
     applyProject,
     markUnknown,
     reset: resetProject
@@ -182,6 +186,7 @@
     const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     protein.value = null
     targetId.value = ''
     resetProject()
@@ -192,7 +197,7 @@
       }
       const loadedProtein = proteinResponse.data
       if (!loadedProtein.target_id) {
-        throw new Error('protein target missing')
+        throw new Error(t('targets.project.ownerChainIncomplete'))
       }
       const targetResponse = await getTarget(loadedProtein.target_id)
       if (!requests.isCurrent(requestSeq)) {
@@ -201,15 +206,20 @@
       protein.value = loadedProtein
       targetId.value = targetResponse.data.id || loadedProtein.target_id
       // 归属以资源实际挂载的靶点 → 项目为准，查询串只做核对。
-      applyProject(targetResponse.data.project_id)
-    } catch {
+      const resolvedProjectId = applyProject(targetResponse.data.project_id)
+      if (!resolvedProjectId) {
+        markUnknown(t('targets.project.ownerChainIncomplete'))
+      }
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       protein.value = null
       targetId.value = ''
-      markUnknown()
+      markUnknown(detail)
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

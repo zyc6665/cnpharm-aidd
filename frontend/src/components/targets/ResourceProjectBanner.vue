@@ -22,7 +22,7 @@
       show-icon
       data-testid="project-ownership-unknown"
       :message="t('targets.project.unknown')"
-      :description="t('targets.project.unknownHint')"
+      :description="unknownDescription"
     >
       <template #action>
         <router-link to="/workspace" data-testid="project-unknown-verify-link">
@@ -43,18 +43,26 @@
 </template>
 
 <script setup lang="ts">
+  import { computed } from 'vue'
   import { useI18n } from 'vue-i18n'
 
-  withDefaults(
+  const props = withDefaults(
     defineProps<{
       projectId: string
       mismatch?: boolean
       ownershipUnknown?: boolean
+      ownershipUnknownReason?: string
     }>(),
-    { mismatch: false, ownershipUnknown: false }
+    { mismatch: false, ownershipUnknown: false, ownershipUnknownReason: '' }
   )
 
   const { t } = useI18n()
+
+  const unknownDescription = computed(() => {
+    const hint = t('targets.project.unknownHint')
+    const reason = props.ownershipUnknownReason.trim()
+    return reason ? `${hint} ${reason}` : hint
+  })
 </script>
 
 <style scoped lang="less">

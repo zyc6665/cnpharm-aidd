@@ -8,6 +8,7 @@
       :project-id="projectId"
       :mismatch="mismatch"
       :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
     />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
@@ -169,6 +170,7 @@
     projectId,
     mismatch,
     ownershipUnknown,
+    ownershipUnknownReason,
     applyProject,
     markUnknown,
     reset: resetProject
@@ -244,15 +246,22 @@
     contextLoading.value = true
     resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
     resetProject()
+    const incompleteReason = t('targets.project.ownerChainIncomplete')
     try {
       const { data: structure } = await getStructure(requestedStructureId)
       if (!requests.isCurrent(requestSeq)) return
       const proteinId = structure.protein_id ?? ''
-      if (!proteinId) return
+      if (!proteinId) {
+        markUnknown(incompleteReason)
+        return
+      }
       const { data: protein } = await getProtein(proteinId)
       if (!requests.isCurrent(requestSeq)) return
       const targetId = protein.target_id ?? ''
-      if (!targetId) return
+      if (!targetId) {
+        markUnknown(incompleteReason)
+        return
+      }
       const { data: target } = await getTarget(targetId)
       if (!requests.isCurrent(requestSeq)) return
       const resolvedProjectId = target.project_id ?? ''
@@ -263,10 +272,15 @@
       }
       // 资源归属优先于查询串：直接链接带错项目时纠正并提示。
       applyProject(resolvedProjectId)
-    } catch {
+      if (!resolvedProjectId) {
+        markUnknown(incompleteReason)
+        resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+      }
+    } catch (cause) {
       // 上下文反查失败不阻塞口袋表格与残基查看，但归属不能确认时需要清理不可信参数。
       if (requests.isCurrent(requestSeq)) {
-        markUnknown()
+        resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+        markUnknown(resolveTargetErrorMessage(cause, t('targets.project.contextError')))
       }
     } finally {
       if (requests.isCurrent(requestSeq)) {

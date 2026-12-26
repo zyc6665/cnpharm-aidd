@@ -227,23 +227,62 @@ export function formatTargetType(value: string | null | undefined): string {
   return TARGET_TYPE_LABELS[value] ?? value
 }
 
+type ErrorLike = {
+  response?: { data?: { message?: unknown; detail?: unknown } }
+  message?: unknown
+  code?: unknown
+  isAxiosError?: unknown
+  request?: unknown
+  config?: unknown
+}
+
+function extractBackendMessage(cause: unknown): string {
+  const data = (cause as ErrorLike | null | undefined)?.response?.data
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  if (typeof data.message === 'string' && data.message.trim()) {
+    return data.message.trim()
+  }
+  const detail = data.detail
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim()
+  }
+  if (Array.isArray(detail)) {
+    const first = detail.find(item => item && typeof item === 'object' && 'msg' in item) as
+      | { msg?: unknown }
+      | undefined
+    if (first && typeof first.msg === 'string' && first.msg.trim()) {
+      return first.msg.trim()
+    }
+  }
+  return ''
+}
+
 /**
  * 从请求异常里取用户可读的错误文案。
  *
- * 与 `domain/tools/detail-file-inputs.ts` 的 `getToolRequestErrorMessage` 同构：
- * axios 的原始 message 是 `Request failed with status code 400`，没有任何信息量；
- * 后端 `ApiResponse.message` 才是真正的业务原因（如「蛋白缺少序列，无法提交结构预测」）。
+ * 优先使用后端业务 message/detail；只有非传输类错误（普通 Error/对象）才回退
+ * 到自身 message；axios 超时/网络错误等技术消息一律使用本地兜底，避免泄露
+ * `timeout of 30000ms exceeded` / `Request failed with status code 500`。
  */
 export function resolveTargetErrorMessage(cause: unknown, fallback: string): string {
-  const responseMessage = (cause as { response?: { data?: { message?: unknown } } })?.response?.data
-    ?.message
-  if (typeof responseMessage === 'string' && responseMessage.trim()) {
-    return responseMessage.trim()
+  const backendMessage = extractBackendMessage(cause)
+  if (backendMessage) {
+    return backendMessage
   }
 
-  const message = (cause as { message?: unknown })?.message
-  if (typeof message === 'string' && message.trim()) {
-    return message.trim()
+  const record = cause as ErrorLike | null | undefined
+  const isTransportError = Boolean(
+    record &&
+      typeof record === 'object' &&
+      (record.isAxiosError || record.code || record.request || record.config || record.response)
+  )
+  if (!isTransportError) {
+    const message = record?.message
+    if (typeof message === 'string' && message.trim()) {
+      return message.trim()
+    }
   }
 
   return fallback

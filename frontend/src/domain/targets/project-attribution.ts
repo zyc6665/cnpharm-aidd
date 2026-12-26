@@ -41,19 +41,43 @@ export function normalizeQueryText(value: unknown): string {
   return ''
 }
 
+function queryProjectValues(value: unknown): string[] {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? [trimmed] : []
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(item => {
+      if (typeof item !== 'string') return []
+      const trimmed = item.trim()
+      return trimmed ? [trimmed] : []
+    })
+  }
+  return []
+}
+
 export function resolveResourceProject(actual: unknown, query: unknown): ResourceProjectResolution {
   const actualProjectId = normalizeQueryText(actual)
-  const queryProjectId = normalizeQueryText(query)
+  const queryValues = queryProjectValues(query)
+  const queryProjectId = queryValues[0] ?? ''
   const verified = actualProjectId.length > 0
   return {
     projectId: actualProjectId,
     actualProjectId,
     queryProjectId,
     verified,
-    mismatch: Boolean(verified && queryProjectId && actualProjectId !== queryProjectId),
+    mismatch: Boolean(
+      verified && queryValues.some(value => value !== actualProjectId)
+    ),
     ownershipUnknown: !verified,
-    queryIgnored: !verified && queryProjectId.length > 0
+    queryIgnored: !verified && queryValues.length > 0
   }
+}
+
+/** 查询串里的 project_id 是否已经是单一、与已验证归属完全一致的值。 */
+export function isNormalizedProjectQueryValue(value: unknown, projectId: string): boolean {
+  const normalized = projectId.trim()
+  return Boolean(normalized) && typeof value === 'string' && value === normalized
 }
 
 function isQueryRecord(value: unknown): value is QueryRecord {

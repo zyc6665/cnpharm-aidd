@@ -222,6 +222,31 @@ test('resolveTargetErrorMessage 优先取后端 message，其次 Error.message�
   assert.equal(resolveTargetErrorMessage({ response: { data: { message: '   ' } } }, '提交失败'), '提交失败')
 })
 
+test('resolveTargetErrorMessage 支持 detail 业务原因，传输类错误不泄露技术消息', () => {
+  assert.equal(
+    resolveTargetErrorMessage({ response: { data: { detail: '无项目访问权限' } } }, '兜底'),
+    '无项目访问权限',
+  )
+  assert.equal(
+    resolveTargetErrorMessage({ response: { data: { detail: [{ msg: '字段错误原因' }] } } }, '兜底'),
+    '字段错误原因',
+  )
+  assert.equal(
+    resolveTargetErrorMessage(
+      { isAxiosError: true, code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' },
+      '加载失败',
+    ),
+    '加载失败',
+  )
+  assert.equal(
+    resolveTargetErrorMessage(
+      { response: { status: 500, data: {} }, message: 'Request failed with status code 500' },
+      '加载失败',
+    ),
+    '加载失败',
+  )
+})
+
 test('formatSourceType 把结构来源枚举翻成中文，未知值原样透出', () => {
   assert.equal(formatSourceType('PREDICTED'), '预测')
   assert.equal(formatSourceType('IMPORTED'), '导入')

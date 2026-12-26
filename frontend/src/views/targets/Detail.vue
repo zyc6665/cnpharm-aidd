@@ -8,6 +8,7 @@
       :project-id="projectId"
       :mismatch="mismatch"
       :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
     />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
@@ -28,7 +29,7 @@
       data-testid="target-detail-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.backToProject')"
       :to="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
     />
@@ -224,6 +225,7 @@
     projectId,
     mismatch,
     ownershipUnknown,
+    ownershipUnknownReason,
     applyProject,
     markUnknown,
     reset: resetProject
@@ -234,6 +236,7 @@
   const loading = ref(false)
   const structuresLoading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
 
   function formatStructureSource(value: string | null | undefined): string {
     // 复用靶点域来源格式化，并把目标页的 i18n 词条传进去保证中英双语。
@@ -345,6 +348,7 @@
     const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
     target.value = null
     structures.value = {}
     resetProject()
@@ -356,18 +360,23 @@
       target.value = response.data
       // 以资源实际归属恢复项目；查询串里不一致的项目会被纠正并提示。
       const resolvedProjectId = applyProject(response.data.project_id)
+      if (!resolvedProjectId) {
+        markUnknown(t('targets.project.ownerChainIncomplete'))
+      }
       // 归属已验证且非 mismatch 时才消费深链动作；mismatch/未确认不继承来源参数。
       if (resolvedProjectId && !mismatch.value) {
         consumeDeepLinkAction(response.data.proteins ?? [])
       }
       await loadStructures(response.data.proteins ?? [], requestSeq)
-    } catch {
+    } catch (cause) {
       if (!requests.isCurrent(requestSeq)) {
         return
       }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       target.value = null
-      markUnknown()
+      markUnknown(detail)
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

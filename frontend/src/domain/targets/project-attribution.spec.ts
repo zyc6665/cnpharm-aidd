@@ -72,8 +72,13 @@ describe('resolveResourceProject', () => {
     })
   })
 
-  it('数组/空白查询值按首个非空字符串处理', () => {
+  it('数组/空白查询值按首个非空字符串处理，重复键含不同项目视为 mismatch', () => {
     expect(resolveResourceProject('proj-1', ['', 'proj-2']).mismatch).toBe(true)
+    expect(resolveResourceProject('proj-1', ['proj-1', 'proj-2']).mismatch).toBe(true)
+    expect(resolveResourceProject('proj-1', ['proj-1', 'proj-1'])).toMatchObject({
+      projectId: 'proj-1',
+      mismatch: false
+    })
     expect(resolveResourceProject('proj-1', '   ')).toMatchObject({
       projectId: 'proj-1',
       mismatch: false

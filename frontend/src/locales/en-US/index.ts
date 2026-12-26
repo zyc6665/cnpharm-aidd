@@ -1060,6 +1060,7 @@ export default {
       unknownHint:
         'Refresh and retry, or re-enter from the project overview to verify ownership. The project parameter in the URL is not trusted, to avoid mixing project data.',
       verify: 'Verify in project overview',
+      ownerChainIncomplete: 'The resource is missing linking fields, so its project ownership cannot be confirmed',
     },
     createProject: {
       createOnly: 'Create project only',
