@@ -757,4 +757,37 @@ describe('PropertyPredictSubmit', () => {
     expect(pushMock).not.toHaveBeenCalled()
     expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
   })
+
+  it('blocks on 503 permission refresh, then follows viewer and recovers after retry back to owner', async () => {
+    route.query = { project_id: 'p1', file_id: 'file-generated', filename: 'molecules.csv' }
+    listProjectsMock.mockRejectedValueOnce({ response: { status: 503 } })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.projectUnknown'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    listProjectsMock.mockResolvedValueOnce({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'viewer', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="predict-submit-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-access"]').text()).toContain(
+      'tools.access.runForbidden'
+    )
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeDefined()
+
+    listProjectsMock.mockResolvedValueOnce({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }] }
+    })
+    await wrapper.find('[data-testid="predict-submit-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="predict-submit-access"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+  })
 })
