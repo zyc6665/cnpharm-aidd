@@ -96,6 +96,7 @@
           class="continue-card"
           :data-continue-kind="continueEntry.kind"
           data-testid="project-continue-entry"
+          @click="handlePrimaryContinueClick"
         >
           <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
           <strong>{{ continueTitle }}</strong>
@@ -108,6 +109,7 @@
           :to="artifactsEntry.to"
           class="continue-card history-entry"
           data-testid="project-artifacts-entry"
+          @click="handleArtifactsEntryClick"
         >
           <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
           <strong>{{ artifactsTitle }}</strong>
@@ -187,7 +189,6 @@
               data-testid="artifact-filter-preset"
               class="artifact-filter-preset"
               :class="{ 'is-active': preset.key === activeArtifactFilterKey }"
-              :disabled="artifactFilterLoading"
               @click="selectArtifactFilter(preset)"
             >
               {{ preset.label }}
@@ -311,7 +312,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, nextTick, onMounted, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
@@ -322,6 +323,7 @@
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import Achievements from '@/views/demo/Achievements.vue'
   import { useActiveProject } from '@/composables/useActiveProject'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
   import {
     PROJECT_ARTIFACT_FILTER_PRESETS,
     buildProjectGuidedPath,
@@ -407,6 +409,7 @@
   const artifactFilterLoading = ref(false)
   const artifactLoadingMore = ref(false)
   const artifactFilterError = ref(false)
+  const artifactRequests = useRequestSequence()
 
   const statCards = computed(() => getProjectOverviewStatCards(overview.value?.counts))
   const isArchived = computed(() => overview.value?.project.status === 'archived')
@@ -435,14 +438,52 @@
     void selectArtifactFilter(PROJECT_ARTIFACT_FILTER_PRESETS[0]!)
   }
 
+  function routeArtifactPreset(): ProjectArtifactFilterPreset {
+    return resolveProjectArtifactFilterPreset(route.query.artifact_filter)
+  }
+
+  async function scrollToArtifacts(): Promise<void> {
+    await nextTick()
+    if (typeof document === 'undefined') return
+    const target = document.getElementById('project-artifacts')
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'start' })
+    }
+  }
+
+  /** 站点路由 scrollBehavior 固定回顶部：回到总览内产出物锚点时由本页在内容就绪后定位。 */
+  async function ensureArtifactsInView(): Promise<void> {
+    if (route.hash === '#project-artifacts') await scrollToArtifacts()
+  }
+
+  /**
+   * 同址重复点击历史入口不会触发路由变化（也没有 hashchange 可依赖）：
+   * 当前已是 recent 时主动滚动到产出物区域；其他情况交给路由 watcher 切换与滚动。
+   */
+  function handleArtifactsEntryClick(): void {
+    const preset = routeArtifactPreset()
+    if (
+      preset.key === 'recent' &&
+      activeArtifactFilterKey.value === 'recent' &&
+      route.query.artifact_filter === 'recent'
+    ) {
+      void nextTick(() => scrollToArtifacts())
+    }
+  }
+
+  function handlePrimaryContinueClick(): void {
+    if (continueEntry.value?.kind === 'artifacts') handleArtifactsEntryClick()
+  }
+
   async function load() {
     if (!projectId.value) return
     loading.value = true
     loadError.value = false
     try {
       overview.value = (await getProjectOverview(projectId.value)).data
-      const preset = resolveProjectArtifactFilterPreset(route.query.artifact_filter)
+      const preset = routeArtifactPreset()
       await selectArtifactFilter(preset, false)
+      await ensureArtifactsInView()
     } catch {
       loadError.value = true
     } finally {
@@ -461,16 +502,19 @@
         }
       })
     }
-    // 切换筛选：重置游标与列表，再走首屏 offset 请求。
+    // 切换筛选：重置游标与列表，再走首屏 offset 请求；在途旧筛选请求由序号作废。
     artifactItems.value = []
     artifactNextCursor.value = null
     artifactHasMore.value = false
+    artifactLoadingMore.value = false
     await loadArtifactPage(preset)
   }
 
   /** 首屏 offset 请求（兼容旧行为），同时接出游标供「加载更多」使用。 */
   async function loadArtifactPage(preset: ProjectArtifactFilterPreset) {
     if (!projectId.value) return
+    const seq = artifactRequests.next()
+    const presetKey = preset.key
     artifactFilterLoading.value = true
     try {
       const response = await getProjectArtifacts(projectId.value, {
@@ -478,6 +522,8 @@
         page: 1,
         page_size: artifactPageSize
       })
+      // 迟到响应不能覆盖当前筛选：序号或激活筛选已变化时直接丢弃。
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       const state = mergeCursorPage(
         { items: [], nextCursor: null, hasMore: false },
         response.data,
@@ -487,12 +533,15 @@
       artifactNextCursor.value = state.nextCursor
       artifactHasMore.value = state.hasMore
     } catch {
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       artifactItems.value = []
       artifactNextCursor.value = null
       artifactHasMore.value = false
       artifactFilterError.value = true
     } finally {
-      artifactFilterLoading.value = false
+      if (artifactRequests.isCurrent(seq) && activeArtifactFilterKey.value === presetKey) {
+        artifactFilterLoading.value = false
+      }
     }
   }
 
@@ -508,6 +557,8 @@
     }
 
     const preset = resolveProjectArtifactFilterPreset(activeArtifactFilterKey.value)
+    const presetKey = preset.key
+    const seq = artifactRequests.next()
     artifactLoadingMore.value = true
     try {
       const response = await getProjectArtifacts(projectId.value, {
@@ -515,6 +566,7 @@
         page_size: artifactPageSize,
         cursor: artifactNextCursor.value
       })
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       const state = mergeCursorPage(
         {
           items: artifactItems.value ?? [],
@@ -529,11 +581,26 @@
       artifactNextCursor.value = state.nextCursor
       artifactHasMore.value = state.hasMore
     } catch {
+      if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       artifactFilterError.value = true
     } finally {
-      artifactLoadingMore.value = false
+      if (artifactRequests.isCurrent(seq)) artifactLoadingMore.value = false
     }
   }
+
+  // 站内回到同页的筛选/锚点变化（历史入口点击、重复点击或浏览器前进后退）：
+  // 让界面筛选真正跟随网址，并在产出物加载完成后滚动到清单。
+  watch(
+    () => [route.query.artifact_filter, route.hash] as const,
+    async ([, hash]) => {
+      if (!overview.value) return
+      const preset = routeArtifactPreset()
+      if (preset.key !== activeArtifactFilterKey.value) {
+        await selectArtifactFilter(preset, false)
+      }
+      if (hash === '#project-artifacts') await scrollToArtifacts()
+    }
+  )
 
   const artifactDownloadUrl = (artifact: TypedArtifact) =>
     buildArtifactVersionDownloadUrl(artifact.id, artifact.latest_version.id)
