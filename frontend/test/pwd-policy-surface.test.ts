@@ -11,9 +11,9 @@ function readSource(relativePath: string): string {
 }
 
 test('前端口令校验应与后端一致为最少 12 位', () => {
+  // 个人账户改密页已随集团统一身份下线，前端仅管理员建号/改密表单保留口令校验。
   const rulesHosts = [
-    'src/views/admin/Users.vue',
-    'src/views/user/Settings.vue'
+    'src/views/admin/Users.vue'
   ]
 
   for (const relativePath of rulesHosts) {

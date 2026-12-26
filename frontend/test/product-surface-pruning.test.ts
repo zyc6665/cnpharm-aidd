@@ -17,18 +17,16 @@ test('前端路由中不应再暴露积分中心页面', () => {
   assert.equal(routerSource.includes("name: 'Credits'"), false)
 })
 
-test('用户中心与个人资料页不应再跳转积分中心', () => {
-  const userCenterSource = readSource('src/views/user/index.vue')
-  const profileSource = readSource('src/views/user/Profile.vue')
+test('个人资料与账户自助设置页已下线，旧地址重定向到收藏页', () => {
+  // 集团账号的资料、改密、通知、隐私、安全、设备、注销入口随统一身份下线。
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/index.vue')), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Profile.vue')), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Settings.vue')), false)
 
-  assert.equal(userCenterSource.includes('WalletOutlined'), false)
-  assert.equal(userCenterSource.includes("router.push('/credits')"), false)
-
-  assert.equal(profileSource.includes('goToCredits'), false)
-  assert.equal(profileSource.includes('goToMembership'), false)
-  assert.equal(profileSource.includes("router.push('/credits')"), false)
-  assert.equal(profileSource.includes("t('user.credits')"), false)
-  assert.equal(profileSource.includes("t('user.memberStatus')"), false)
+  const routerSource = readSource('src/router/index.ts')
+  assert.match(routerSource, /path: '\/user',\r?\n\s*redirect: '\/user\/favorites'/)
+  assert.match(routerSource, /path: '\/user\/settings',\r?\n\s*redirect: '\/user\/favorites'/)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Favorites.vue')), true)
 })
 
 test('后台系统页不应再显示积分设置或 GPU 信息', () => {
