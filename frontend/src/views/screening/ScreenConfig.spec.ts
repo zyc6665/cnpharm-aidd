@@ -1,6 +1,7 @@
 import { defineComponent, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RadioButton, RadioGroup } from 'ant-design-vue/es/radio'
 
 const route = reactive({ params: {} as Record<string, string>, query: {} as Record<string, string> })
 const replaceMock = vi.fn()
@@ -355,10 +356,10 @@ describe('ScreenConfig input sources', () => {
 
   it('真实 antd RadioGroup 点击能切换工作流（P0 回归）', async () => {
     // stub 直接 $emit 裸值会掩盖 antd `update:value` / `change(target.value)` 的差异，这里挂真组件。
-    const antd = await vi.importActual<typeof import('ant-design-vue')>('ant-design-vue')
+    // 直接静态导入 antd 的 radio 子模块，避免在用例内 vi.importActual 整个 ant-design-vue 造成全量套件下超时。
     const wrapper = mountPage({}, {
-      'a-radio-group': antd.Radio.Group,
-      'a-radio-button': antd.Radio.Button
+      'a-radio-group': RadioGroup,
+      'a-radio-button': RadioButton
     })
     await flushPromises()
 
