@@ -1258,6 +1258,9 @@ export default {
       info: 'Basic information',
       protein: 'Protein',
       sourceType: 'Source',
+      sourcePredicted: 'Predicted',
+      sourceImported: 'Imported',
+      sourcePrepared: 'Prepared',
         plddtBand: {
           veryHigh: 'very high confidence',
           confident: 'confident',

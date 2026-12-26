@@ -20,9 +20,12 @@ vi.mock('@/api/files', () => fileMocks)
 
 const stubs = {
   AModal: {
-    props: ['open', 'title', 'confirmLoading', 'okText', 'cancelText'],
+    props: ['open', 'title', 'confirmLoading', 'okText', 'cancelText', 'bodyStyle', 'style', 'wrapClassName'],
     emits: ['ok', 'cancel'],
-    template: `<div v-if="open" data-testid="modal">
+    template: `<div v-if="open" data-testid="modal"
+      :data-body-style="JSON.stringify(bodyStyle || {})"
+      :data-style="JSON.stringify(style || {})"
+      :data-wrap-class="wrapClassName || ''">
       <div data-testid="modal-title">{{ title }}</div>
       <button type="button" data-testid="modal-ok" @click="$emit('ok')">{{ okText }}</button>
       <button type="button" data-testid="modal-cancel" @click="$emit('cancel')">{{ cancelText }}</button>
@@ -97,6 +100,19 @@ describe('TargetCreateModal (U11)', () => {
       data: { id: 'pr-new', target_id: 't-new', name: 'EGFR-KD', sequence: 'ACDE' }
     })
     fileMocks.uploadFile.mockResolvedValue({ data: { id: 'file-seq-1' } })
+  })
+
+  it('弹窗正文限制视口高度并在内部滚动，底部按钮不被长内容挤出视口', () => {
+    const wrapper = renderModal()
+    const modal = wrapper.get('[data-testid="modal"]')
+    const bodyStyle = JSON.parse(modal.attributes('data-body-style') || '{}')
+    const style = JSON.parse(modal.attributes('data-style') || '{}')
+
+    expect(modal.attributes('data-wrap-class')).toBe('target-create-modal')
+    expect(bodyStyle.maxHeight).toBe('calc(100vh - 190px)')
+    expect(bodyStyle.overflowY).toBe('auto')
+    expect(bodyStyle.overscrollBehavior).toBe('contain')
+    expect(style.top).toBe('24px')
   })
 
   it('空靶点名称就地提示，不发请求；选填信息默认折叠', async () => {

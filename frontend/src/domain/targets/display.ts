@@ -180,6 +180,7 @@ export function buildStructurePreviewArtifact(
  *
  * 后端枚举是 `PREDICTED` / `IMPORTED` / `PREPARED`，直接印在页面上就是内部术语。
  * 这里翻成中文，未知值原样透出——宁可露出原始枚举，也不要吞成「-」让人以为是空数据。
+ * 传入 translator 时使用双语词条（目标页接入 t），未传时保持既有中文口径。
  */
 const STRUCTURE_SOURCE_LABELS: Record<string, string> = {
   PREDICTED: '预测',
@@ -187,9 +188,22 @@ const STRUCTURE_SOURCE_LABELS: Record<string, string> = {
   PREPARED: '预处理',
 }
 
-export function formatSourceType(value: string | null | undefined): string {
+const STRUCTURE_SOURCE_KEYS: Record<string, string> = {
+  PREDICTED: 'targets.structure.sourcePredicted',
+  IMPORTED: 'targets.structure.sourceImported',
+  PREPARED: 'targets.structure.sourcePrepared',
+}
+
+export function formatSourceType(
+  value: string | null | undefined,
+  translate?: (key: string) => string
+): string {
   if (!value) {
     return PLACEHOLDER
+  }
+  const sourceKey = STRUCTURE_SOURCE_KEYS[value]
+  if (sourceKey && translate) {
+    return translate(sourceKey)
   }
   return STRUCTURE_SOURCE_LABELS[value] ?? value
 }

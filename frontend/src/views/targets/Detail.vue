@@ -110,7 +110,7 @@
                         :to="buildStructureDetailPath(structure.id, projectId)"
                         data-testid="structure-link"
                       >
-                        {{ formatOptionalText(structure.source_type) }}
+                        {{ formatStructureSource(structure.source_type) }}
                         · {{ formatTargetDateTime(structure.created_at) }}
                         · pLDDT {{ formatPlddtMean(structure.plddt_mean) }}<span v-if="plddtBand(structure.plddt_mean)">（{{ t(`targets.structure.plddtBand.${plddtBand(structure.plddt_mean)}`) }}）</span>
                       </router-link>
@@ -195,7 +195,15 @@
     buildProteinCreatePayload,
     validateProteinForm
   } from '@/domain/targets/target-form'
-  import { formatOptionalText, formatPlddtMean, formatTargetDateTime, formatTargetType, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
+  import {
+    formatOptionalText,
+    formatPlddtMean,
+    formatSourceType,
+    formatTargetDateTime,
+    formatTargetType,
+    plddtBand,
+    resolveTargetErrorMessage
+  } from '@/domain/targets/display'
   import type { DescriptionSection } from '@/components/common/AppDescriptionList.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
   import type {
@@ -226,6 +234,11 @@
   const loading = ref(false)
   const structuresLoading = ref(false)
   const loadError = ref(false)
+
+  function formatStructureSource(value: string | null | undefined): string {
+    // 复用靶点域来源格式化，并把目标页的 i18n 词条传进去保证中英双语。
+    return formatSourceType(value, (key: string) => t(key))
+  }
 
   const proteinModalOpen = ref(false)
   const savingProtein = ref(false)

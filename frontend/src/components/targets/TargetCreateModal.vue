@@ -6,6 +6,9 @@
     :ok-text="okText"
     :cancel-text="t('common.cancel')"
     :mask-closable="false"
+    :style="{ top: '24px' }"
+    :body-style="modalBodyStyle"
+    wrap-class-name="target-create-modal"
     @ok="handleSubmit"
     @cancel="handleCancel"
   >
@@ -166,6 +169,13 @@
       ? t('targets.list.createAndAddProteinTitle')
       : t('targets.list.createTitle')
   )
+
+  /** 固定弹窗顶部并让正文在视口内滚动，保证失败提示与底部重试/取消按钮始终可见。 */
+  const modalBodyStyle = {
+    maxHeight: 'calc(100vh - 190px)',
+    overflowY: 'auto' as const,
+    overscrollBehavior: 'contain' as const
+  }
 
   const okText = computed(() => {
     if (createdTarget.value && includeProtein.value) {

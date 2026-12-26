@@ -216,6 +216,41 @@ describe('Detail 新增蛋白表单 (U11)', () => {
     expect(wrapper.find('[data-testid="modal"]').exists()).toBe(false)
   })
 
+  it('结构行来源使用双语词条而非原始枚举', async () => {
+    apiMocks.listStructures.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 's-1',
+            protein_id: 'pr-1',
+            source_type: 'IMPORTED',
+            structure_urn: 'file:file-1',
+            structure_file_id: 'file-1',
+            prepared_urn: null,
+            prepared_file_id: null,
+            pdbqt_urn: null,
+            pdbqt_file_id: null,
+            sha256: 'abc',
+            plddt_mean: null,
+            plddt_urn: null,
+            plddt_file_id: null,
+            model: { name: null, version: null },
+            tool: { name: null, version: null },
+            task_id: null,
+            created_at: '2026-01-01T00:00:00',
+            updated_at: '2026-01-01T00:00:00'
+          }
+        ]
+      }
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    const structureLink = wrapper.get('[data-testid="structure-link"]')
+    expect(structureLink.text()).toContain('targets.structure.sourceImported')
+    expect(structureLink.text()).not.toContain('IMPORTED')
+  })
+
   it('深链 ?import=<proteinId> 自动打开导入弹窗并移除查询参数', async () => {
     routeState.query = { import: 'pr-1' }
     const wrapper = renderDetail()

@@ -231,6 +231,19 @@ test('formatSourceType 把结构来源枚举翻成中文，未知值原样透出
   assert.equal(formatSourceType(null), '-')
 })
 
+test('formatSourceType 传入 translator 时使用双语键，未知值仍原样透出', () => {
+  const translations: Record<string, string> = {
+    'targets.structure.sourcePredicted': 'Predicted',
+    'targets.structure.sourceImported': 'Imported',
+    'targets.structure.sourcePrepared': 'Prepared',
+  }
+  const translate = (key: string) => translations[key] ?? key
+  assert.equal(formatSourceType('PREDICTED', translate), 'Predicted')
+  assert.equal(formatSourceType('IMPORTED', translate), 'Imported')
+  assert.equal(formatSourceType('PREPARED', translate), 'Prepared')
+  assert.equal(formatSourceType('SYNTHETIC', translate), 'SYNTHETIC')
+})
+
 test('formatTargetType 把靶点类型枚举翻成中文', () => {
   assert.equal(formatTargetType('PROTEIN'), '蛋白')
   assert.equal(formatTargetType('RNA'), 'RNA')

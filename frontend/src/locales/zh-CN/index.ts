@@ -1254,6 +1254,9 @@ export default {
       info: '基本信息',
       protein: '所属蛋白',
       sourceType: '来源',
+      sourcePredicted: '预测',
+      sourceImported: '导入',
+      sourcePrepared: '预处理',
         plddtBand: {
           veryHigh: '置信度很高',
           confident: '置信度可信',
