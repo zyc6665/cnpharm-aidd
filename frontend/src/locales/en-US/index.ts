@@ -538,7 +538,10 @@ export default {
       zoomIn: 'Zoom In',
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
-      connecting: 'Connecting'
+      connecting: 'Connecting',
+      freeFlowName: 'Untitled Flow',
+      freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
+      freePresetName: 'Free Canvas'
     },
     canvasNode: {
       titleFallback: 'Untitled Node',

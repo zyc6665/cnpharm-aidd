@@ -5,18 +5,35 @@
     :style="boardViewportStyle"
   >
     <div class="canvas-toolbar">
-      <div>
+      <div class="canvas-toolbar__title">
         <span class="canvas-kicker">{{ t('workflow.canvas.title') }}</span>
-        <h3>{{ presetName }}</h3>
+        <h3 :title="presetName">{{ presetName }}</h3>
       </div>
-      <a-space size="small">
+      <a-space class="canvas-toolbar__controls" size="small" wrap>
         <a-tag>{{ t('workflow.canvas.nodes', { count: preset.nodes.length }) }}</a-tag>
         <a-tag>{{ t('workflow.canvas.edges', { count: preset.edges.length }) }}</a-tag>
-        <a-button size="small" :title="t('workflow.canvas.zoomOut')" @click="zoomOut"><ZoomOutOutlined /></a-button>
-        <span class="zoom-value">{{ Math.round(zoom * 100) }}%</span>
-        <a-button size="small" :title="t('workflow.canvas.zoomIn')" @click="zoomIn"><ZoomInOutlined /></a-button>
         <a-button
           size="small"
+          data-testid="canvas-zoom-out"
+          :title="t('workflow.canvas.zoomOut')"
+          :aria-label="t('workflow.canvas.zoomOut')"
+          @click="zoomOut"
+        >
+          <ZoomOutOutlined />
+        </a-button>
+        <span class="zoom-value" data-testid="canvas-zoom-value">{{ Math.round(zoom * 100) }}%</span>
+        <a-button
+          size="small"
+          data-testid="canvas-zoom-in"
+          :title="t('workflow.canvas.zoomIn')"
+          :aria-label="t('workflow.canvas.zoomIn')"
+          @click="zoomIn"
+        >
+          <ZoomInOutlined />
+        </a-button>
+        <a-button
+          size="small"
+          data-testid="canvas-reset-zoom"
           :title="t('workflow.canvas.resetZoom')"
           :aria-label="t('workflow.canvas.resetZoom')"
           @click="resetZoom"
@@ -523,11 +540,24 @@
   .canvas-toolbar {
     min-height: 72px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: @spacing-md;
-    padding: @spacing-md @spacing-lg;
+    gap: @spacing-sm @spacing-md;
+    padding: @spacing-sm @spacing-md;
     border-bottom: 1px solid @border-color-light;
+  }
+
+  .canvas-toolbar__title {
+    min-width: 0;
+    flex: 1 1 140px;
+  }
+
+  .canvas-toolbar__controls {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    row-gap: @spacing-xs;
   }
 
   .canvas-toolbar h3 {
@@ -535,6 +565,9 @@
     color: @text-color-light-primary;
     font-size: @font-size-lg;
     font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .canvas-kicker {
@@ -591,6 +624,7 @@
       flex-direction: column;
     }
 
+    .canvas-toolbar__controls,
     .canvas-toolbar :deep(.ant-space) {
       width: 100%;
       flex-wrap: wrap;
