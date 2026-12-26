@@ -103,7 +103,7 @@ describe('useActiveProject 共享项目状态', () => {
     expect(activeProjectName.value).toBe('甲项目')
 
     await switchProject('p2')
-    expect(routerMock.pushed.at(-1)).toMatchObject({
+    expect(routerMock.pushed[routerMock.pushed.length - 1]).toMatchObject({
       name: 'ProjectTargets',
       params: { projectId: 'p2' }
     })

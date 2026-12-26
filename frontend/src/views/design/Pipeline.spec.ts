@@ -237,7 +237,7 @@ describe('Pipeline', () => {
 
     expect(w.find('[data-testid="design-pipeline-guided"]').exists()).toBe(true)
     expect(w.find('[data-testid="guided-stub"]').attributes('data-initial-step')).toBe('2')
-    expect(routerMock.replaced.at(-1)).toMatchObject({
+    expect(routerMock.replaced[routerMock.replaced.length - 1]).toMatchObject({
       path: '/design',
       query: expect.objectContaining({ project_id: 'p1', focus: 'molecule' })
     })
@@ -335,7 +335,7 @@ describe('Pipeline', () => {
     setRouteQuery({})
     const w = renderPipeline()
     await flushPromises()
-    const target = routerMock.replaced.at(-1) as { path: string; query: Record<string, unknown> }
+    const target = routerMock.replaced[routerMock.replaced.length - 1] as { path: string; query: Record<string, unknown> }
     expect(target.path).toBe('/design')
     expect(target.query.project_id).toBe('p1')
     expect(getProjectStage).toHaveBeenCalledWith('p1')

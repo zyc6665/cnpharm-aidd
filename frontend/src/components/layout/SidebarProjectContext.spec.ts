@@ -45,8 +45,9 @@ vi.mock('@/stores/user', () => ({
 
 import { listProjects } from '@/api/projects'
 import SidebarProjectContext from './SidebarProjectContext.vue'
+import type { ResearchProject } from '@/types/projects'
 
-const baseProject = {
+const baseProject: ResearchProject = {
   id: 'p1',
   organization_id: 'o1',
   created_by: 'u1',
@@ -104,7 +105,7 @@ describe('SidebarProjectContext', () => {
 
     await w.find('select').setValue('p2')
     await flushPromises()
-    expect(routerMock.pushed.at(-1)).toMatchObject({
+    expect(routerMock.pushed[routerMock.pushed.length - 1]).toMatchObject({
       name: 'ProjectTargets',
       params: { projectId: 'p2' }
     })
@@ -127,7 +128,7 @@ describe('SidebarProjectContext', () => {
 
     await w.find('select').setValue('p2')
     await flushPromises()
-    expect(routerMock.pushed.at(-1)).toEqual({
+    expect(routerMock.pushed[routerMock.pushed.length - 1]).toEqual({
       path: '/design',
       query: { project_id: 'p2' }
     })

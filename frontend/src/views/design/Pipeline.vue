@@ -187,7 +187,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppInlineError from '@/components/common/AppInlineError.vue'
 import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
@@ -302,8 +302,11 @@ function routePath(): string {
   return route.path || '/design'
 }
 
-function pushQuery(id: string, extras: Record<string, unknown> = {}): Record<string, unknown> {
-  return { ...(route.query as Record<string, unknown>), project_id: id, ...extras }
+function pushQuery(
+  id: string,
+  extras: Record<string, string | null | undefined> = {}
+): LocationQueryRaw {
+  return { ...route.query, project_id: id, ...extras }
 }
 
 async function loadStage(id: string): Promise<void> {
@@ -346,7 +349,9 @@ async function selectProject(
     guidedInitialStep.value = 0
     void loadStage(id)
   }
-  const extras: Record<string, unknown> = options.clearFocus ? { focus: undefined } : {}
+  const extras: Record<string, string | undefined> = options.clearFocus
+    ? { focus: undefined }
+    : {}
   const target = { path: routePath(), query: pushQuery(id, extras) }
   try {
     if (options.push) await router.push(target)
