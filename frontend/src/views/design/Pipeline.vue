@@ -185,16 +185,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { useRoute, useRouter, type LocationQueryRaw, type RouteLocationRaw } from 'vue-router'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppInlineError from '@/components/common/AppInlineError.vue'
 import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
 import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
 import GuidedWorkflow from '@/views/workflow/GuidedWorkflow.vue'
 import { getProjectStage } from '@/api/decisions'
-import { useActiveProject } from '@/composables/useActiveProject'
+import { AUTH_CLEARED_EVENT } from '@/utils/auth-storage'
+import {
+  LAST_PROJECT_STORAGE_KEY,
+  useActiveProject
+} from '@/composables/useActiveProject'
 import { useRequestSequence } from '@/composables/useRequestSequence'
 import { buildDesignNavGroups } from '@/domain/design/navigation'
 import {
@@ -207,9 +211,13 @@ import {
   buildProjectFlowViewTabs,
   buildProjectStructurePreparePath
 } from '@/domain/projects'
+import {
+  resolveProjectSwitchTarget,
+  sanitizeProjectSwitchQuery,
+  type ProjectSwitchTarget
+} from '@/domain/projects/project-switch'
 import type { ProjectStage } from '@/types/decisions'
 
-const LAST_PROJECT_STORAGE_KEY = 'design:lastProjectId'
 /** 五个阶段卡片对应流程引导（7 步）里的起始步骤，支持从中间开始。 */
 const GUIDED_STEP_BY_STAGE: Record<DesignStageKey, number> = {
   structure: 0,
@@ -241,6 +249,8 @@ const guidedInitialStep = ref(0)
 /** 每次切换项目 / 重开引导递增，保证 GuidedWorkflow 重挂并清掉旧输入。 */
 const sessionEpoch = ref(0)
 const stageRequests = useRequestSequence()
+let unmounted = false
+let initialHandled = false
 
 const projectOptions = computed(() => projects.value.map(p => ({ value: p.id, label: p.name })))
 const stages = computed<DesignStageState[]>(() => buildDesignStages(stage.value, projectId.value))
@@ -251,6 +261,10 @@ const structurePreparePath = computed(() => buildProjectStructurePreparePath(pro
 const guidedKey = computed(
   () => `${projectId.value}:${sessionEpoch.value}:${guidedInitialStep.value}`
 )
+
+function isDesignRoute(): boolean {
+  return route.path === '/design' || route.name === 'DesignPipeline'
+}
 
 function resolveFocusStep(value: unknown): number | null {
   if (typeof value !== 'string' || !value) return null
@@ -302,11 +316,26 @@ function routePath(): string {
   return route.path || '/design'
 }
 
-function pushQuery(
-  id: string,
-  extras: Record<string, string | null | undefined> = {}
-): LocationQueryRaw {
-  return { ...route.query, project_id: id, ...extras }
+/** 页内切换与侧栏切换共用同一套规则：保留安全视图筛选、清掉旧项目资源参数。 */
+function buildSwitchTarget(id: string): ProjectSwitchTarget {
+  const query = {
+    ...(route.query as Record<string, unknown>),
+    // 网址尚未带 project_id 的极短窗口内也按「查询参数携带项目」处理，留在 /design。
+    project_id: projectId.value || id
+  }
+  return resolveProjectSwitchTarget(
+    {
+      name: typeof route.name === 'string' ? route.name : null,
+      path: routePath(),
+      params: (route.params ?? {}) as Record<string, unknown>,
+      query
+    },
+    id
+  )
+}
+
+function toRouteLocation(target: ProjectSwitchTarget): RouteLocationRaw {
+  return target as unknown as RouteLocationRaw
 }
 
 async function loadStage(id: string): Promise<void> {
@@ -337,38 +366,26 @@ async function loadStage(id: string): Promise<void> {
   }
 }
 
-async function selectProject(
-  id: string,
-  options: { push: boolean; clearFocus?: boolean }
-): Promise<void> {
-  if (!id) return
-  const changed = id !== projectId.value
-  if (changed) {
-    resetProjectScopedState()
-    projectId.value = id
-    guidedInitialStep.value = 0
-    void loadStage(id)
-  }
-  const extras: Record<string, string | undefined> = options.clearFocus
-    ? { focus: undefined }
-    : {}
-  const target = { path: routePath(), query: pushQuery(id, extras) }
+async function selectProject(id: string): Promise<void> {
+  if (!id || id === projectId.value || unmounted || !isDesignRoute()) return
+  const target = buildSwitchTarget(id)
   try {
-    if (options.push) await router.push(target)
-    else await router.replace(target)
+    const failure = await router.push(toRouteLocation(target))
+    // 取消 / 中止 / 重复导航时 Vue Router 返回 NavigationFailure（truthy）：URL 仍是原项目，
+    // 页内状态也保持原项目，不能提前停在乙；成功时由 route.query.project_id watcher 统一切换。
+    if (failure) return
   } catch {
-    // 网址同步失败时保持页内选择，仍可继续操作。
+    // 守卫抛错等导航失败：同样保持原项目与网址一致。
   }
 }
 
 function handleProjectSelect(value: unknown): void {
   if (typeof value !== 'string' || !value) return
-  if (value === projectId.value) return
-  void selectProject(value, { push: true, clearFocus: true })
+  void selectProject(value)
 }
 
 function reloadProjects(): void {
-  refreshProjects()
+  void refreshProjects()
 }
 
 function retryStage(): void {
@@ -386,14 +403,17 @@ function toggleGuided(): void {
   showGuided.value = true
 }
 
+function buildDesignQuery(id: string): Record<string, unknown> {
+  return sanitizeProjectSwitchQuery(route.query as Record<string, unknown>, id)
+}
+
 function exitGuided(): void {
   showGuided.value = false
   guidedInitialStep.value = 0
   if (route.query.focus !== undefined) {
-    void router.replace({
-      path: routePath(),
-      query: pushQuery(projectId.value, { focus: undefined })
-    })
+    const query = buildDesignQuery(projectId.value)
+    delete query.focus
+    void router.replace({ path: routePath(), query: query as LocationQueryRaw })
   }
 }
 
@@ -403,17 +423,21 @@ function startGuidedFrom(target: DesignStageState): void {
   guidedInitialStep.value = GUIDED_STEP_BY_STAGE[target.key] ?? 0
   sessionEpoch.value += 1
   showGuided.value = true
-  void router.replace({
-    path: routePath(),
-    query: pushQuery(projectId.value, { focus: target.key })
-  })
+  const query = buildDesignQuery(projectId.value)
+  query.focus = target.key
+  void router.replace({ path: routePath(), query: query as LocationQueryRaw })
 }
 
 function resolveInitialProjectId(): string {
   const queryProjectId = typeof route.query.project_id === 'string'
     ? route.query.project_id.trim()
     : ''
-  if (queryProjectId) return queryProjectId
+  // 网址里的 project_id 必须能对应到当前会话的项目列表；列表成功返回却不含它
+  //（例如换用户后的旧网址），不沿用旧选择，改为落到当前用户可访问的项目。
+  if (queryProjectId) {
+    if (projectsError.value || projectsLoading.value) return queryProjectId
+    if (projects.value.some(project => project.id === queryProjectId)) return queryProjectId
+  }
   const stored = readStoredProjectId()
   if (stored && (projects.value.some(project => project.id === stored) || projectsError.value)) {
     return stored
@@ -421,10 +445,39 @@ function resolveInitialProjectId(): string {
   return projects.value[0]?.id ?? ''
 }
 
+/**
+ * 无 project_id 进入 /design 时选定默认项目并写回网址；
+ * 首次项目列表失败后重试成功也走这里恢复选择，避免页面停在空态。
+ */
+async function adoptInitialProject(initial: string): Promise<void> {
+  if (!initial || projectId.value || unmounted || !isDesignRoute()) return
+  initialHandled = true
+  resetProjectScopedState()
+  projectId.value = initial
+  const focusStep = resolveFocusStep(route.query.focus)
+  guidedInitialStep.value = focusStep ?? 0
+  if (focusStep !== null) showGuided.value = true
+  const target = {
+    path: routePath(),
+    query: sanitizeProjectSwitchQuery(
+      route.query as Record<string, unknown>,
+      initial
+    ) as LocationQueryRaw
+  }
+  void loadStage(initial)
+  try {
+    await router.replace(target)
+  } catch {
+    // 忽略网址同步失败，页内仍可用当前项目。
+  }
+}
+
 // 侧栏切换、快捷链接或浏览器前进/后退改了网址：以网址为准同步页内选择。
+// 离开 /design 后 watcher 必须停手，不能把用户拉回或改写目标页网址。
 watch(
   () => route.query.project_id,
   raw => {
+    if (unmounted || !isDesignRoute()) return
     const nextId = typeof raw === 'string' ? raw.trim() : ''
     if (!nextId) {
       const fallback = resolveInitialProjectId()
@@ -435,8 +488,9 @@ watch(
           guidedInitialStep.value = resolveFocusStep(route.query.focus) ?? 0
           void loadStage(fallback)
         }
-        void router.replace({ path: routePath(), query: pushQuery(fallback) })
-      } else {
+        const query = buildDesignQuery(fallback)
+        void router.replace(toRouteLocation({ path: routePath(), query }))
+      } else if (projectId.value) {
         resetProjectScopedState()
         projectId.value = ''
         showGuided.value = false
@@ -456,6 +510,7 @@ watch(
 watch(
   () => route.query.focus,
   raw => {
+    if (unmounted || !isDesignRoute()) return
     const step = resolveFocusStep(raw)
     if (step === null) return
     guidedInitialStep.value = step
@@ -463,35 +518,62 @@ watch(
   }
 )
 
+// 首次列表加载失败（无 project_id）后点重试成功：项目列表回来时恢复默认选择并写回网址。
+watch(
+  [() => projects.value.length, projectsLoading, projectsError],
+  () => {
+    if (unmounted || !isDesignRoute() || projectId.value) return
+    if (projectsLoading.value || projectsError.value) return
+    const initial = resolveInitialProjectId()
+    if (initial) void adoptInitialProject(initial)
+  }
+)
+
+function handleAuthCleared(): void {
+  // 退出/换用户：丢弃在途阶段请求并清掉旧项目选择，避免迟到响应回填或写回旧选择。
+  stageRequests.invalidate()
+  stage.value = null
+  stageError.value = false
+  stageLoading.value = false
+  showGuided.value = false
+  guidedInitialStep.value = 0
+  sessionEpoch.value += 1
+  projectId.value = ''
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  stageRequests.invalidate()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener(AUTH_CLEARED_EVENT, handleAuthCleared)
+  }
+})
+
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener(AUTH_CLEARED_EVENT, handleAuthCleared)
+  }
   const initialFocusStep = resolveFocusStep(route.query.focus)
   if (initialFocusStep !== null) {
     guidedInitialStep.value = initialFocusStep
     showGuided.value = true
   }
   await ensureProjects()
+  if (unmounted || !isDesignRoute()) return
   if (projectId.value) {
-    const focusStep = resolveFocusStep(route.query.focus)
-    if (focusStep !== null) {
-      guidedInitialStep.value = focusStep
-      showGuided.value = true
+    if (!initialHandled) {
+      initialHandled = true
+      const focusStep = resolveFocusStep(route.query.focus)
+      if (focusStep !== null) {
+        guidedInitialStep.value = focusStep
+        showGuided.value = true
+      }
+      await loadStage(projectId.value)
     }
-    await loadStage(projectId.value)
     return
   }
   const initial = resolveInitialProjectId()
-  if (!initial) return
-  projectId.value = initial
-  const focusStep = resolveFocusStep(route.query.focus)
-  guidedInitialStep.value = focusStep ?? 0
-  if (focusStep !== null) showGuided.value = true
-  // 不带 project_id 进入 /design 时把默认选择写回网址，刷新与侧栏归属保持一致。
-  try {
-    await router.replace({ path: routePath(), query: pushQuery(initial) })
-  } catch {
-    // 忽略网址同步失败，页内仍可用当前项目。
-  }
-  await loadStage(initial)
+  if (initial) await adoptInitialProject(initial)
 })
 </script>
 

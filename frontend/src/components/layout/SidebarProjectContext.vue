@@ -9,7 +9,7 @@
       </div>
       <div class="project-context__row">
         <a-select
-          v-model:value="selectedId"
+          :value="selectedId || undefined"
           class="project-context__select"
           show-search
           option-filter-prop="label"
@@ -92,15 +92,11 @@
 
   async function handleChange(value: unknown): Promise<void> {
     if (typeof value !== 'string' || !value) return
-    selectedId.value = value
     if (value === activeProjectId.value) return
-    try {
-      await switchProject(value)
-      // 以路由解析出的当前项目为准（查询参数/路径参数写法由 switchProject 统一决定）。
-      selectedId.value = activeProjectId.value || value
-    } catch {
-      selectedId.value = activeProjectId.value
-    }
+    // 不提前把选中值切到乙：等导航确认成功后再由路由/activeProjectId 驱动；
+    // 导航被守卫取消或抛错时保持原项目与网址一致。
+    const switched = await switchProject(value)
+    selectedId.value = switched ? activeProjectId.value || value : activeProjectId.value
   }
 
   onMounted(() => {

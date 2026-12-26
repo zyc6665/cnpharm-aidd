@@ -11,7 +11,8 @@ const routerMock = vi.hoisted(() => ({
     query: Record<string, unknown>
   },
   pushed: [] as unknown[],
-  push: async (_target: unknown) => {}
+  cancelNext: false,
+  push: async (_target: unknown): Promise<unknown> => undefined
 }))
 
 vi.mock('vue-router', async () => {
@@ -23,7 +24,11 @@ vi.mock('vue-router', async () => {
     query: {} as Record<string, unknown>
   })
   routerMock.route = route
-  routerMock.push = async (target: any) => {
+  routerMock.push = async (target: any): Promise<unknown> => {
+    if (routerMock.cancelNext) {
+      routerMock.cancelNext = false
+      return { type: 4 }
+    }
     routerMock.pushed.push(target)
     if (target && typeof target === 'object') {
       if (target.path) route.path = target.path
@@ -31,6 +36,7 @@ vi.mock('vue-router', async () => {
       if (target.params) route.params = { ...target.params }
       if (target.query) route.query = { ...target.query }
     }
+    return undefined
   }
   return {
     useRoute: () => route,
@@ -88,6 +94,7 @@ describe('SidebarProjectContext', () => {
     vi.clearAllMocks()
     resetActiveProjectState()
     routerMock.pushed = []
+    routerMock.cancelNext = false
     routerMock.route!.name = 'ProjectTargets'
     routerMock.route!.path = '/projects/p1/targets'
     routerMock.route!.params = { projectId: 'p1' }
@@ -118,11 +125,17 @@ describe('SidebarProjectContext', () => {
     expect(w.find('select').attributes('data-value')).toBe('p1')
   })
 
-  it('U41 单步工具页切换项目时写回 project_id 查询参数', async () => {
+  it('U41 单步工具页切换项目时写回 project_id 查询参数并清理旧项目资源参数', async () => {
     routerMock.route!.name = 'DesignPipeline'
     routerMock.route!.path = '/design'
     routerMock.route!.params = {}
-    routerMock.route!.query = { project_id: 'p1' }
+    routerMock.route!.query = {
+      project_id: 'p1',
+      view: 'running',
+      file_id: 'file-old',
+      structure_id: 'structure-old',
+      from: 'result'
+    }
     const w = renderSidebar()
     await flushPromises()
 
@@ -130,9 +143,22 @@ describe('SidebarProjectContext', () => {
     await flushPromises()
     expect(routerMock.pushed[routerMock.pushed.length - 1]).toEqual({
       path: '/design',
-      query: { project_id: 'p2' }
+      query: { view: 'running', project_id: 'p2' }
     })
-    expect(routerMock.route!.query.project_id).toBe('p2')
+    expect(routerMock.route!.query).toEqual({ view: 'running', project_id: 'p2' })
+  })
+
+  it('U41 侧栏导航被取消时不提前停在乙，保持原项目与网址一致', async () => {
+    const w = renderSidebar()
+    await flushPromises()
+    routerMock.cancelNext = true
+
+    await w.find('select').setValue('p2')
+    await flushPromises()
+
+    expect(routerMock.pushed).toEqual([])
+    expect(routerMock.route!.params.projectId).toBe('p1')
+    expect(w.find('select').attributes('data-value')).toBe('p1')
   })
 
   it('U09 新建项目写回共享列表后，侧栏立刻显示项目名而不是项目编号', async () => {
