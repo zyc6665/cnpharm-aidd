@@ -385,6 +385,7 @@
   import ToolInputSourceSelector from '@/components/tools/ToolInputSourceSelector.vue'
   import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
   import { useModelOptions } from '@/composables/useModelOptions'
+  import { useOperationGuard } from '@/composables/useOperationGuard'
   import { useParameterMemory } from '@/composables/useParameterMemory'
   import { useProjectAccess } from '@/composables/useProjectAccess'
   import { buildToolInputSourceOptions, toolSourceOption } from '@/domain/tools/input-sources'
@@ -482,6 +483,19 @@
     initialSlug: typeof route.query.tool === 'string' ? route.query.tool : undefined,
     toolFilter: tool => tool.slug === MD_TOOL_SLUG
   })
+
+  const submitGuard = useOperationGuard()
+  let proteinUploadEpoch = 0
+  let ligandUploadEpoch = 0
+
+  function cancelPendingOperations(): void {
+    submitGuard.invalidate()
+    proteinUploadEpoch += 1
+    ligandUploadEpoch += 1
+    submitting.value = false
+    uploadingProtein.value = false
+    uploadingLigand.value = false
+  }
 
   const form = reactive<{
     projectId: string | undefined
@@ -933,6 +947,7 @@
 
   /** 清除旧项目的结构选择、本地上传与配体产物/文件。 */
   function clearProjectScopedInputs(): void {
+    cancelPendingOperations()
     clearProjectDescendants()
     clearProteinUpload()
     resetLigandArtifacts()
@@ -1102,6 +1117,7 @@
   )
 
   watch(proteinSource, source => {
+    cancelPendingOperations()
     // 切换来源后旧选择不再参与提交，清掉避免"看着是 A、提交的是 B"。
     if (source === 'upload') {
       structuresSequence.invalidate()
@@ -1110,7 +1126,7 @@
     } else {
       clearProteinUpload()
     }
-  })
+  }, { flush: 'sync' })
 
   function handleProteinSourceChange(next: string, previous: string): void {
     if (next === previous) return
@@ -1131,13 +1147,14 @@
   )
 
   watch(ligandSource, source => {
+    cancelPendingOperations()
     if (source === 'upload') {
       resetLigandArtifacts()
     } else {
       clearLigand()
       if (form.projectId) void loadProjectArtifacts()
     }
-  })
+  }, { flush: 'sync' })
 
   function handleLigandSourceChange(next: string, previous: string): void {
     if (next === previous) return
@@ -1283,18 +1300,24 @@
       message.error(t('md.submit.proteinFormatUnsupported'))
       return false
     }
+    // 上传期间切项目/切来源/卸载：旧回执不得写回文件状态或提示成功。
+    const epoch = ++proteinUploadEpoch
+    const projectSnapshot = form.projectId
     uploadingProtein.value = true
     try {
-      const response = await uploadFile(file, { project_id: form.projectId || undefined })
+      const response = await uploadFile(file, { project_id: projectSnapshot || undefined })
       const pdbText = await readLocalPdbText(file)
+      if (epoch !== proteinUploadEpoch || form.projectId !== projectSnapshot) return false
       uploadedProteinFileId.value = response.data.id
       proteinFilename.value = file.name
       proteinInspectionIssues.value = pdbText ? inspectPdbContent(pdbText) : []
       message.success(t('md.submit.proteinUploadSuccess'))
     } catch (error) {
-      message.error(errorMessage(error, t('md.submit.proteinUploadFailed')))
+      if (epoch === proteinUploadEpoch && form.projectId === projectSnapshot) {
+        message.error(errorMessage(error, t('md.submit.proteinUploadFailed')))
+      }
     } finally {
-      uploadingProtein.value = false
+      if (epoch === proteinUploadEpoch) uploadingProtein.value = false
     }
     return false
   }
@@ -1305,21 +1328,27 @@
       message.error(t('md.submit.ligandFormatUnsupported'))
       return false
     }
+    const epoch = ++ligandUploadEpoch
+    const projectSnapshot = form.projectId
     uploadingLigand.value = true
     try {
       const response = await uploadFile(file)
+      if (epoch !== ligandUploadEpoch || form.projectId !== projectSnapshot) return false
       ligandFileId.value = response.data.id
       ligandFilename.value = file.name
       message.success(t('md.submit.ligandUploadSuccess'))
     } catch (error) {
-      message.error(errorMessage(error, t('md.submit.ligandUploadFailed')))
+      if (epoch === ligandUploadEpoch && form.projectId === projectSnapshot) {
+        message.error(errorMessage(error, t('md.submit.ligandUploadFailed')))
+      }
     } finally {
-      uploadingLigand.value = false
+      if (epoch === ligandUploadEpoch) uploadingLigand.value = false
     }
     return false
   }
 
   function resetForm(): void {
+    cancelPendingOperations()
     prefillSequence.invalidate()
     form.targetId = undefined
     form.proteinId = undefined
@@ -1383,37 +1412,47 @@
         params2.protonate_zn_cys = true
       }
     }
-    submitting.value = true
     const snapshot = {
       projectId: form.projectId,
       toolSlug: selectedSlug.value,
       params: params2,
       complexFileId: fileId,
+      ligandFileId: ligandFile,
+      ligandArtifactId: ligandArtifact,
       name: `MD ${durationNs.value.toFixed(2)}ns`
     }
+    const opId = submitGuard.begin()
+    submitting.value = true
     try {
+      if (!submitGuard.isCurrent(opId)) return
       const resolved = await findToolBySlug(snapshot.toolSlug)
+      if (!submitGuard.isCurrent(opId)) return
       if (!resolved) {
         message.error(t('md.submit.toolMissing', { slug: snapshot.toolSlug }))
         return
       }
+      if (!submitGuard.isCurrent(opId)) return
       const toolVersionId = await resolveToolVersionId(resolved)
+      if (!submitGuard.isCurrent(opId)) return
       const taskId = await submitMdTask({
         projectId: snapshot.projectId,
         toolId: resolved.id,
         toolVersionId,
         params: snapshot.params,
         complexFileId: snapshot.complexFileId,
-        ligandFileId: ligandFile,
-        ligandArtifactId: ligandArtifact,
+        ligandFileId: snapshot.ligandFileId,
+        ligandArtifactId: snapshot.ligandArtifactId,
         name: snapshot.name
       })
+      if (!submitGuard.isCurrent(opId)) return
       message.success(t('md.submit.submitSuccess'))
       await router.push(`/tasks/${taskId}/md`)
     } catch (error) {
-      message.error(errorMessage(error, t('md.submit.submitFailed')))
+      if (submitGuard.isCurrent(opId)) {
+        message.error(errorMessage(error, t('md.submit.submitFailed')))
+      }
     } finally {
-      submitting.value = false
+      if (submitGuard.isCurrent(opId)) submitting.value = false
     }
   }
 

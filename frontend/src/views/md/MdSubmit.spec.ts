@@ -892,4 +892,77 @@ describe('MdSubmit', () => {
     expect(wrapper.find('[data-testid="md-access-notice"]').text()).toContain('tools.access.projectUnknown')
     expect(wrapper.find('[data-testid="md-submit-btn"]').attributes('disabled')).toBeDefined()
   })
+
+  it('ignores a stale protein upload receipt after switching project (no old file reused)', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', role: 'owner', status: 'active' }, { id: 'p2', name: 'Project 2', role: 'owner', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string }
+      proteinSource: 'project' | 'upload'
+      uploadedProteinFileId: string | null
+      uploadingProtein: boolean
+      handleProteinBeforeUpload: (file: File) => Promise<boolean>
+      handleProjectSelect: (value: unknown) => void
+    }
+    vm.form.projectId = 'p1'
+    vm.proteinSource = 'upload'
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    api.uploadFile.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    const pending = vm.handleProteinBeforeUpload(new File(['ATOM'], 'old.pdb'))
+    await flushPromises()
+
+    vm.handleProjectSelect('p2')
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await pending
+    await flushPromises()
+
+    expect(vm.uploadedProteinFileId).toBeNull()
+    expect(vm.uploadingProtein).toBe(false)
+    expect(feedback.success).not.toHaveBeenCalledWith('md.submit.proteinUploadSuccess')
+  })
+
+  it('ignores a stale MD submit receipt after switching project and back (A -> B -> A)', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Project', role: 'owner', status: 'active' }, { id: 'p2', name: 'Project 2', role: 'owner', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; targetId?: string; proteinId?: string; structureId?: string }
+      structures: typeof structure[]
+      submitting: boolean
+      handleSubmit: () => Promise<void>
+      handleProjectSelect: (value: unknown) => void
+    }
+    vm.form.projectId = 'p1'
+    vm.form.targetId = 't1'
+    vm.form.proteinId = 'pr1'
+    vm.structures = [structure]
+    vm.form.structureId = 's1'
+    await flushPromises()
+
+    let resolveSubmit: (taskId: string) => void = () => undefined
+    api.submitMdTask.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    const pending = vm.handleSubmit()
+    await flushPromises()
+
+    vm.handleProjectSelect('p2')
+    await flushPromises()
+    vm.handleProjectSelect('p1')
+    await flushPromises()
+    resolveSubmit('task-stale')
+    await pending
+    await flushPromises()
+
+    expect(api.submitMdTask).toHaveBeenCalledTimes(1)
+    expect(api.submitMdTask).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }))
+    expect(nav.push).not.toHaveBeenCalled()
+    expect(vm.submitting).toBe(false)
+  })
 })
