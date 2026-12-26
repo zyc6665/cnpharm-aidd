@@ -101,6 +101,17 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     initializeFromSurface()
   }
 
+  /** 切换项目时清空已选/已上传文件与产物，避免旧项目输入被带入新项目。 */
+  function clearInputFiles() {
+    replaceRecord(fileList, {})
+    replaceRecord(selectedArtifacts, {})
+    replaceRecord(selectedStandardArtifacts, {})
+    replaceRecord(standardInputFileList, {})
+    replaceRecord(convertedFiles, {})
+    replaceRecord(sdfConversionErrors, {})
+    replaceRecord(sdfConversionLoading, {})
+  }
+
   function selectStandardArtifact(
     slotName: string,
     versionId: string | undefined,
@@ -259,6 +270,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     canSubmit,
     initializeFromSurface,
     reset,
+    clearInputFiles,
     selectStandardArtifact,
     updateStandardInputFileList,
     handleFileListChange,

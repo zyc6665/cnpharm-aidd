@@ -15,7 +15,8 @@ import {
   type ToolRunResolvedFiles,
   type ToolRunUploadFile,
 } from '@/domain/tools'
-import { prepareAndCreateTask } from '@/domain/tasks'
+import { taskRunPreparationBlockedMessage } from '@/domain/tasks'
+import { useOperationGuard } from './useOperationGuard'
 
 type MaybeRef<T> = T | Ref<T>
 
@@ -47,12 +48,26 @@ export interface ToolDetailSubmissionOptions {
   onMissingStandardInputs: (slotNames: string[]) => void
   onBlocked: (message: string) => void
   onTaskCreated: (task: Task) => void
+  /** 提交关键输入快照；每次 await 后比对，变化即作废本次提交（切项目/切来源/改文件）。 */
+  getSnapshot?: () => string
 }
 
 export function useToolDetailSubmission(options: ToolDetailSubmissionOptions) {
   const submitting = ref(false)
+  const guard = useOperationGuard()
+
+  function cancel(): void {
+    guard.invalidate()
+    submitting.value = false
+  }
 
   async function handleSubmit() {
+    const opId = guard.begin()
+    const initialSnapshot = options.getSnapshot?.()
+    const stillCurrent = () =>
+      guard.isCurrent(opId) &&
+      (!options.getSnapshot || options.getSnapshot() === initialSnapshot)
+
     submitting.value = true
     try {
       const submissionGate = resolveToolRunSubmissionGate({
@@ -93,23 +108,30 @@ export function useToolDetailSubmission(options: ToolDetailSubmissionOptions) {
         executorType: unref(options.executorType),
         uploadFile: options.api.uploadFile,
       })
+      if (!stillCurrent()) return
 
-      const taskResult = await prepareAndCreateTask(taskPayload, options.api)
-      if (taskResult.status === 'blocked') {
-        options.onBlocked(taskResult.message)
+      const preview = await options.api.prepareTaskRun(taskPayload)
+      if (!stillCurrent()) return
+
+      const blockedMessage = taskRunPreparationBlockedMessage(preview)
+      if (blockedMessage) {
+        options.onBlocked(blockedMessage)
         return
       }
 
-      options.onTaskCreated(taskResult.task)
+      const task = await options.api.createTask(taskPayload)
+      if (!stillCurrent()) return
+      options.onTaskCreated(task)
     } catch {
       // 请求层统一提示错误
     } finally {
-      submitting.value = false
+      if (guard.isCurrent(opId)) submitting.value = false
     }
   }
 
   return {
     submitting,
     handleSubmit,
+    cancel,
   }
 }
