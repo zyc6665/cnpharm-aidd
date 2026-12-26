@@ -14,6 +14,7 @@ import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import enUS from 'ant-design-vue/es/locale/en_US'
 import { theme } from 'ant-design-vue'
 import AppShell from '@/components/layout/AppShell.vue'
+import { isShellLessPath } from '@/domain/auth/layout'
 import { useAppStore, useUserStore } from '@/stores'
 
 const route = useRoute()
@@ -38,12 +39,8 @@ const antdTheme = computed(() => {
   }
 })
 
-// 不需要侧边栏的页面：首页、认证页、错误页
-const shellLessPaths = ['/login', '/403', '/404']
-const isShellLess = computed(() => {
-  if (route.path === '/') return true
-  return shellLessPaths.some((p) => route.path.startsWith(p))
-})
+// 不需要侧边栏的页面：首页、登录、统一认证回调、错误页
+const isShellLess = computed(() => isShellLessPath(route.path))
 
 // 初始化
 onMounted(async () => {

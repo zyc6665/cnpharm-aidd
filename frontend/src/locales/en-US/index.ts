@@ -254,6 +254,7 @@ export default {
       description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
       cta: 'Sign In',
       secondary: 'Browse Tools',
+      loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
       previewLabel: 'UI illustration',
     },
     values: {
@@ -1011,6 +1012,7 @@ export default {
     ssoUnavailable: 'Single sign-on is not configured. Please contact your administrator.',
     passwordLoginDisabled: 'Password login is disabled. Please use single sign-on.',
     backToLogin: 'Back to login',
+    reauthenticate: 'Sign in again',
     validation: {
       accountRequired: 'Please enter account',
       usernameRequired: 'Please enter username',
