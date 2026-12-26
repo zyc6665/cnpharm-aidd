@@ -201,11 +201,11 @@
   ])
 
   async function handleSelect(pocket: PocketSummary) {
-    await select(pocket.id)
-    if (error.value) {
-      message.error(resolveTargetErrorMessage(undefined, t('targets.pockets.selectFailed')))
-    } else {
+    const result = await select(pocket.id)
+    if (result === 'selected') {
       message.success(t('targets.pockets.selectSuccess'))
+    } else if (result === 'failed') {
+      message.error(resolveTargetErrorMessage(undefined, t('targets.pockets.selectFailed')))
     }
   }
 

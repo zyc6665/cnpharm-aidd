@@ -204,7 +204,7 @@ async function handlePredict(): Promise<void> {
 }
 
 async function handleSelect(pocket: PocketSummary): Promise<void> {
-  if (!projectAccess.allowed.value) return
+  if (!projectAccess.allowed.value || selectingId.value) return
   const opId = runGuard.begin()
   const projectSnapshot = props.projectId ?? ''
   const structureSnapshot = props.structureId
@@ -212,7 +212,8 @@ async function handleSelect(pocket: PocketSummary): Promise<void> {
     runGuard.isCurrent(opId) &&
     (props.projectId ?? '') === projectSnapshot &&
     props.structureId === structureSnapshot
-  await select(pocket.id)
+  const result = await select(pocket.id)
+  if (result !== 'selected') return
   if (!stillCurrent()) return
   const current = selected.value
   if (current) emit('selected', current)

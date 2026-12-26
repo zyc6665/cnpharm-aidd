@@ -18,8 +18,15 @@ vi.mock('@/composables/useTaskCompletion', () => ({
 
 import PocketPredictPanel from './PocketPredictPanel.vue'
 
+const TableStub = {
+  props: ['dataSource'],
+  template:
+    '<div><div v-for="record in dataSource" :key="record.id" class="pocket-row-stub"><slot name="bodyCell" :column="{ key: \'actions\' }" :record="record" /></div></div>',
+}
+
 const stubs = {
   'a-alert': { props: ['message'], template: '<div class="stub-alert">{{ message }}</div>' },
+  'a-table': TableStub,
 }
 
 describe('PocketPredictPanel', () => {
@@ -48,5 +55,85 @@ describe('PocketPredictPanel', () => {
     expect(w.find('[data-testid="pocket-access-notice"]').text()).toContain(
       i18n.global.t('tools.access.writeForbidden')
     )
+  })
+
+  it('选定忙碌时不把上一个已选口袋误报给上游，仅实际上报新选定的口袋', async () => {
+    const { listPockets, selectPocket } = await import('@/api/targets')
+    let selectedId = 'a'
+    const listItems = () => [
+      { id: 'a', rank: 1, score: 0.9, selected: selectedId === 'a' },
+      { id: 'b', rank: 2, score: 0.5, selected: selectedId === 'b' },
+    ]
+    vi.mocked(listPockets).mockReset()
+    vi.mocked(listPockets).mockImplementation(async () => ({ data: { items: listItems() } }) as never)
+    vi.mocked(selectPocket).mockReset()
+    let resolveSelect!: (value: unknown) => void
+    vi.mocked(selectPocket).mockReturnValueOnce(new Promise(resolve => { resolveSelect = resolve }) as never)
+
+    const w = mount(PocketPredictPanel, {
+      props: { structureId: 's1', projectId: 'p1' },
+      global: { plugins: [i18n], stubs }
+    })
+    await flushPromises()
+    const buttons = w.findAll('[data-testid="pocket-select-button"]')
+    expect(buttons).toHaveLength(2)
+
+    await buttons[1]!.trigger('click')
+    await flushPromises()
+    expect(selectPocket).toHaveBeenCalledTimes(1)
+    expect(selectPocket).toHaveBeenLastCalledWith('b', true)
+
+    // 选定 b 在途时再点 a：busy 不得把旧的已选 a 再上报一次。
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+    expect(selectPocket).toHaveBeenCalledTimes(1)
+    expect(w.emitted('selected')).toBeUndefined()
+
+    selectedId = 'b'
+    resolveSelect({ data: { id: 'b', selected: true } })
+    await flushPromises()
+    const emitted = w.emitted('selected')
+    expect(emitted).toHaveLength(1)
+    expect(emitted![0]![0]).toMatchObject({ id: 'b', selected: true })
+  })
+
+  it('选定失败或切换结构过期时不上报旧口袋', async () => {
+    const { listPockets, selectPocket } = await import('@/api/targets')
+    vi.mocked(listPockets).mockReset()
+    vi.mocked(listPockets).mockImplementation(async () => ({
+      data: {
+        items: [
+          { id: 'a', rank: 1, score: 0.9, selected: true },
+          { id: 'b', rank: 2, score: 0.5, selected: false },
+        ],
+      },
+    }) as never)
+    vi.mocked(selectPocket).mockReset()
+    vi.mocked(selectPocket).mockRejectedValueOnce(new Error('network'))
+
+    const failed = mount(PocketPredictPanel, {
+      props: { structureId: 's1', projectId: 'p1' },
+      global: { plugins: [i18n], stubs }
+    })
+    await flushPromises()
+    await failed.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+    expect(failed.emitted('selected')).toBeUndefined()
+    expect(failed.text()).toContain(i18n.global.t('targets.pockets.selectFailed'))
+
+    let resolveSelect!: (value: unknown) => void
+    vi.mocked(selectPocket).mockReturnValueOnce(new Promise(resolve => { resolveSelect = resolve }) as never)
+    const switching = mount(PocketPredictPanel, {
+      props: { structureId: 's1', projectId: 'p1' },
+      global: { plugins: [i18n], stubs }
+    })
+    await flushPromises()
+    await switching.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+    await switching.setProps({ structureId: 's2' })
+    await flushPromises()
+    resolveSelect({ data: { id: 'b', selected: true } })
+    await flushPromises()
+    expect(switching.emitted('selected')).toBeUndefined()
   })
 })
