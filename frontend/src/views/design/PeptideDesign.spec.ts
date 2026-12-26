@@ -16,12 +16,13 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   resolvePocketBinding: vi.fn(),
   uploadProjectArtifact: vi.fn(),
-  push: vi.fn()
+  push: vi.fn(),
+  replace: vi.fn()
 }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: mocks.query }),
-  useRouter: () => ({ push: mocks.push })
+  useRouter: () => ({ push: mocks.push, replace: mocks.replace })
 }))
 vi.mock('ant-design-vue', () => ({
   message: { warning: vi.fn(), success: vi.fn(), error: vi.fn() }
@@ -268,7 +269,7 @@ beforeEach(async () => {
   mocks.query = {}
   vi.clearAllMocks()
   mocks.listTools.mockResolvedValue({ data: { items: [therapainterTool, pocketxmolTool] } })
-  mocks.listProjects.mockResolvedValue([{ id: 'project', name: 'Demo Project' }])
+  mocks.listProjects.mockResolvedValue([{ id: 'project', name: 'Demo Project', role: 'owner', status: 'active' }])
   mocks.resolve.mockImplementation(async (slug: string) => ({
     tool: slug === POCKETXMOL ? pocketxmolTool : therapainterTool,
     version: { id: `${slug}-v1` }
@@ -712,5 +713,89 @@ describe('PeptideDesign', () => {
       peptide_mode: 'pep_denovo',
       n_samples: 9
     })
+  })
+
+  it('switching project updates the URL, follows both selectors and clears old uploads', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project', target_id: 't-old' }
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' },
+      { id: 'project-b', name: 'Project B', role: 'editor', status: 'active' }
+    ])
+    wrapper = mountPage()
+    await flushPromises()
+    await selectModel(POCKETXMOL)
+    await prepareStructuralInputs()
+    expect(blocked()).toBe(false)
+
+    await wrapper.get('[data-testid="peptide-project"]').setValue('project-b')
+    await flushPromises()
+
+    expect(mocks.replace).toHaveBeenCalledWith({ query: { project_id: 'project-b' } })
+    expect(wrapper.getComponent(PocketPicker).props('projectId')).toBe('project-b')
+    expect(hidden('peptide-upload-structure-name')).toBe(true)
+    expect(blocked()).toBe(true)
+  })
+
+  it('blocks submission when the project role is viewer or unknown and recovers on retry', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'viewer', status: 'active' }
+    ])
+    wrapper = mountPage()
+    await flushPromises()
+    await selectModel(POCKETXMOL)
+    await prepareStructuralInputs()
+
+    expect(blocked()).toBe(true)
+    expect(get('peptide-access-notice').text()).toContain(t('tools.access.runForbidden'))
+
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'editor', status: 'active' }
+    ])
+    await get('peptide-access-retry').trigger('click')
+    await flushPromises()
+    expect(hidden('peptide-access-notice')).toBe(true)
+    expect(blocked()).toBe(false)
+  })
+
+  it('blocks submission when the project role cannot be confirmed and can retry', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    mocks.listProjects.mockResolvedValue([{ id: 'project', name: 'Demo Project', status: 'active' }])
+    wrapper = mountPage()
+    await flushPromises()
+    await selectModel(POCKETXMOL)
+    await prepareStructuralInputs()
+
+    expect(blocked()).toBe(true)
+    expect(get('peptide-access-notice').text()).toContain(t('tools.access.projectUnknown'))
+
+    mocks.listProjects.mockResolvedValue([
+      { id: 'project', name: 'Demo Project', role: 'owner', status: 'active' }
+    ])
+    await get('peptide-access-retry').trigger('click')
+    await flushPromises()
+    expect(hidden('peptide-access-notice')).toBe(true)
+    expect(blocked()).toBe(false)
+  })
+
+  it('does not submit with an old source file after switching protein source', async () => {
+    await selectModel(POCKETXMOL)
+    await get('peptide-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    await chooseUpload('peptide-upload-structure', structureFile('old.pdb', 'ATOM      1  CA  ALA A   1 0.0 0.0 0.0\nEND\n'))
+    await get('molecule-pocket-mode-coords').trigger('click')
+    await get('molecule-center-x').setValue('1')
+    await get('molecule-center-y').setValue('2')
+    await get('molecule-center-z').setValue('3')
+    await flushPromises()
+    expect(blocked()).toBe(false)
+
+    await get('peptide-source-mode').get('button[value="project"]').trigger('click')
+    await flushPromises()
+    expect(hidden('peptide-upload-structure-name')).toBe(true)
+    expect(blocked()).toBe(true)
   })
 })
