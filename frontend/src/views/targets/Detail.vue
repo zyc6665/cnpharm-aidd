@@ -147,34 +147,13 @@
       />
     </a-modal>
 
-    <a-modal
+    <StructureImportModal
       v-model:open="importModalOpen"
-      :title="t('targets.detail.importTitle')"
-      :confirm-loading="importing"
-      :ok-text="t('targets.detail.importStructure')"
-      :cancel-text="t('common.cancel')"
-      @ok="handleImportStructure"
-    >
-      <p class="field-hint">{{ t('targets.detail.importHint') }}</p>
-      <a-upload
-        :file-list="structureUploadList"
-        accept=".pdb,.cif,.mmcif"
-        :before-upload="() => false"
-        :max-count="1"
-        @update:file-list="handleStructureUploadChange"
-      >
-        <a-button data-testid="structure-upload-button">
-          {{ t('targets.detail.structureFileHint') }}
-        </a-button>
-      </a-upload>
-      <p v-if="structureFileName" class="field-hint">
-        {{ t('targets.detail.fileSelected', { name: structureFileName }) }}
-      </p>
-      <a-checkbox v-model:checked="prepareAfterImport" data-testid="structure-import-prepare">
-        {{ t('targets.detail.prepareAfterImport') }}
-      </a-checkbox>
-      <p class="field-hint">{{ t('targets.detail.prepareAfterImportHint') }}</p>
-    </a-modal>
+      :protein-id="importTargetProtein?.id || ''"
+      :project-id="projectId"
+      @imported="handleStructureImported"
+      @completed="handleImportCompleted"
+    />
   </main>
 </template>
 
@@ -192,11 +171,10 @@
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ProteinFormFields from '@/components/targets/ProteinFormFields.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import StructureImportModal from '@/components/targets/StructureImportModal.vue'
   import {
     createProtein,
     getTarget,
-    importStructure,
-    prepareStructure,
     listStructures
   } from '@/api/targets'
   import { uploadFile } from '@/api/files'
@@ -243,7 +221,7 @@
   const proteinModalOpen = ref(false)
   const savingProtein = ref(false)
   const importModalOpen = ref(false)
-  const importing = ref(false)
+  const importDirty = ref(false)
   const importTargetProtein = ref<ProteinDetail | null>(null)
 
   const proteinForm = reactive({
@@ -272,10 +250,7 @@
     }
     return ''
   })
-  const structureUploadList = ref<UploadFile[]>([])
-  /** 导入后直接跑结构准备：用户上传的 PDB 通常就是为了拿可对接的受体。 */
-  const prepareAfterImport = ref(true)
-  const structureFileName = ref('')
+  const proteins = computed<ProteinDetail[]>(() => target.value?.proteins ?? [])
 
   watch(
     () => proteinForm.name,
@@ -299,8 +274,6 @@
       }
     }
   )
-
-  const proteins = computed<ProteinDetail[]>(() => target.value?.proteins ?? [])
 
   function structuresOf(proteinId: string): ProteinStructureDetail[] {
     return structures.value[proteinId] ?? []
@@ -459,43 +432,26 @@
 
   function openImportModal(protein: ProteinDetail) {
     importTargetProtein.value = protein
-    structureUploadList.value = []
-    structureFileName.value = ''
+    importDirty.value = false
     importModalOpen.value = true
   }
 
-  function handleStructureUploadChange(files: UploadFile[]) {
-    structureUploadList.value = files.slice(-1)
-    const file = structureUploadList.value[0]
-    structureFileName.value = file?.name ? String(file.name) : ''
+  /** 导入一成功就标记需要刷新：即使随后准备失败或用户取消，结构也已落库。 */
+  function handleStructureImported() {
+    importDirty.value = true
   }
 
-  async function handleImportStructure() {
-    const file = structureUploadList.value[0]?.originFileObj
-    const protein = importTargetProtein.value
-    if (!file || !protein) {
-      message.warning(t('targets.detail.importFileRequired'))
-      return
-    }
-
-    importing.value = true
-    try {
-      const uploaded = await uploadFile(file)
-      const imported = await importStructure(protein.id, { file_id: uploaded.data.id })
-      if (prepareAfterImport.value) {
-        await prepareStructure(imported.data.id, {})
-        message.success(t('targets.detail.importAndPrepareSuccess'))
-      } else {
-        message.success(t('targets.detail.importSuccess'))
-      }
-      importModalOpen.value = false
-      await load()
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.importFailed')))
-    } finally {
-      importing.value = false
-    }
+  async function handleImportCompleted() {
+    importDirty.value = false
+    await load()
   }
+
+  watch(importModalOpen, open => {
+    if (!open && importDirty.value) {
+      importDirty.value = false
+      void load()
+    }
+  })
 
   watch(
     targetId,
