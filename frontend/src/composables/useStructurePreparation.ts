@@ -61,7 +61,9 @@ export function useStructurePreparation(projectId: MaybeRefOrGetter<string>) {
 
   watch(
     () => toValue(projectId),
-    () => reset()
+    () => reset(),
+    // 同步清空：页面刚把项目归属从空改到实际值时，紧接着发起的 resolve 不能被异步 reset 覆盖。
+    { flush: 'sync' }
   )
 
   function isLoading(structureId: string): boolean {

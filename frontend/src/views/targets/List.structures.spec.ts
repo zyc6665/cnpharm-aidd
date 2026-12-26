@@ -265,6 +265,55 @@ describe('靶点列表展开与结构操作 (U15/U16)', () => {
     expect(api.prepareStructure).toHaveBeenCalledWith('s-1', {})
   })
 
+  it('重新展开时按后端任务记录刷新准备状态，不沿用旧内存状态', async () => {
+    api.lookupStructurePreparationTasks
+      .mockResolvedValueOnce({
+        tasks: [
+          {
+            id: 'task-run',
+            status: 'running',
+            progress: 10,
+            created_at: '2026-01-01T09:00:00Z',
+            domain: { kind: 'structure_preparation', structure_id: 's-1' }
+          }
+        ],
+        truncated: false
+      })
+      .mockResolvedValueOnce({
+        tasks: [
+          {
+            id: 'task-fail',
+            status: 'failure',
+            error_message: '刷新后的失败原因',
+            created_at: '2026-01-01T09:05:00Z',
+            domain: { kind: 'structure_preparation', structure_id: 's-1' }
+          }
+        ],
+        truncated: false
+      })
+    const wrapper = renderList()
+    await flushPromises()
+    await wrapper.get('[data-testid="target-expand-button"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'preparing'
+    )
+
+    await wrapper.get('[data-testid="target-expand-button"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="expanded-row"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="target-expand-button"]').trigger('click')
+    await flushPromises()
+
+    expect(api.lookupStructurePreparationTasks).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="structure-preparation-status"]').attributes('data-status')).toBe(
+      'failed'
+    )
+    expect(wrapper.get('[data-testid="structure-preparation-reason"]').text()).toContain(
+      '刷新后的失败原因'
+    )
+  })
+
   it('从展开行导入结构并完成后刷新靶点与结构树', async () => {
     api.listStructures.mockResolvedValue({ data: { items: [] } })
     const wrapper = renderList()

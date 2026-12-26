@@ -9,13 +9,16 @@
 
     <AppPageHeader :title="t('targets.structure.title')" :subtitle="t('targets.structure.subtitle')">
       <template #actions>
-        <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
+        <a-button :loading="loading" data-testid="structure-refresh-button" @click="load">
+          {{ t('targets.refresh') }}
+        </a-button>
         <a-button
-          :loading="preparing"
+          :loading="preparationSubmitting"
+          :disabled="!canPrepareFromDetail"
           data-testid="prepare-structure-button"
           @click="handlePrepare"
         >
-          {{ t('targets.structure.prepare') }}
+          {{ prepareButtonText }}
         </a-button>
         <a-button
           type="primary"
@@ -113,6 +116,34 @@
             </a-descriptions-item>
           </a-descriptions>
 
+          <section class="preparation-section" data-testid="structure-preparation-section">
+            <h2 class="section-title">{{ t('targets.prepare.statusLabel') }}</h2>
+            <p
+              v-if="missingSourceFile"
+              class="preparation-blocker"
+              data-testid="structure-detail-missing-file"
+            >
+              {{ t('targets.prepare.missingFileHint') }}
+            </p>
+            <StructurePreparationStatus
+              :state="preparationState"
+              :loading="preparationLoading"
+              :project-id="projectId"
+              :structure-id="structure.id"
+              :show-result-link="false"
+              @recheck="handleRecheckPreparation"
+            />
+            <a
+              v-if="preparationState?.status === 'ready'"
+              href="#structure-preview"
+              class="preparation-result-link"
+              data-testid="structure-ready-view-result"
+              @click.prevent="viewPreparationResult"
+            >
+              {{ t('targets.prepare.viewResult') }}
+            </a>
+          </section>
+
           <section class="pocket-section" data-testid="structure-pockets">
             <div class="pocket-head">
               <h2 class="section-title">
@@ -172,21 +203,27 @@
   import StructureArtifactPreview from '@/components/artifacts/StructureArtifactPreview.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import StructurePreparationStatus from '@/components/targets/StructurePreparationStatus.vue'
   import {
     getProtein,
     getStructure,
     getStructurePdbManifest,
-    getTarget,
-    prepareStructure
+    getTarget
   } from '@/api/targets'
   import { usePocketPrediction } from '@/composables/usePocketPrediction'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import { useStructurePreparation } from '@/composables/useStructurePreparation'
   import {
     buildPocketResiduesPath,
     buildStructurePocketsPath,
     buildTargetDetailPath
   } from '@/domain/targets/project-attribution'
+  import {
+    canSubmitPreparation,
+    getPreparationBlocker,
+    type StructurePreparationState
+  } from '@/domain/targets/preparation'
   import { formatPocketScore, pocketScoreTone, sortPocketsByScore } from '@/domain/targets'
   import { STRUCTURE_PREVIEW_FILE_ROLES, buildStructurePreviewArtifact, formatOptionalText, formatPlddtMean, formatSourceType, formatToolRef, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
   import type {
@@ -206,7 +243,6 @@
   const loading = ref(false)
   const loadError = ref(false)
   const contextError = ref(false)
-  const preparing = ref(false)
   const requests = useRequestSequence()
   const {
     projectId,
@@ -214,6 +250,34 @@
     applyProject,
     reset: resetProject
   } = useResourceProjectSync()
+  const {
+    states: preparationStates,
+    loadingIds: preparationLoadingIds,
+    submittingIds: preparationSubmittingIds,
+    resolve: resolvePreparation,
+    submit: submitPreparation
+  } = useStructurePreparation(projectId)
+
+  const preparationState = computed<StructurePreparationState | undefined>(() =>
+    structure.value ? preparationStates.value[structure.value.id] : undefined
+  )
+  const preparationLoading = computed(() =>
+    structure.value ? Boolean(preparationLoadingIds.value[structure.value.id]) : false
+  )
+  const preparationSubmitting = computed(() =>
+    structure.value ? Boolean(preparationSubmittingIds.value[structure.value.id]) : false
+  )
+  const missingSourceFile = computed(
+    () => getPreparationBlocker(structure.value) === 'missing_structure_file'
+  )
+  const canPrepareFromDetail = computed(() =>
+    canSubmitPreparation(preparationState.value, structure.value)
+  )
+  const prepareButtonText = computed(() =>
+    preparationState.value?.status === 'failed'
+      ? t('targets.prepare.retrySubmit')
+      : t('targets.structure.prepare')
+  )
 
   // 与「上游接力条」共用同一套口袋预测提交逻辑。
   const { predicting: pocketSubmitting, predict: predictPocketsTask } = usePocketPrediction()
@@ -304,6 +368,13 @@
         loadFiles(response.data.id, requestSeq),
         loadTargetContext(response.data.protein_id, requestSeq)
       ])
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      // 刷新时重新查任务记录推导准备状态，不使用旧内存状态或本地缓存冒充真值。
+      if (structure.value) {
+        void resolvePreparation(structure.value)
+      }
     } catch {
       if (!requests.isCurrent(requestSeq)) {
         return
@@ -333,18 +404,58 @@
     message.success(`${t('targets.structure.pocketsSubmitted')} (${taskId})`)
   }
 
-  async function handlePrepare() {
+  function handleRecheckPreparation(): void {
     if (!structure.value) {
       return
     }
-    preparing.value = true
-    try {
-      const response = await prepareStructure(structure.value.id, {})
-      message.success(`${t('targets.structure.prepareSuccess')} (${response.data.task_id})`)
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.structure.prepareFailed')))
-    } finally {
-      preparing.value = false
+    void resolvePreparation(structure.value)
+  }
+
+  async function handlePrepare() {
+    const currentStructure = structure.value
+    if (!currentStructure || preparationSubmitting.value) {
+      return
+    }
+    if (!canPrepareFromDetail.value) {
+      const state = preparationState.value
+      if (state?.status === 'preparing') {
+        message.warning(t('targets.prepare.hint.preparing'))
+      } else if (state?.status === 'unknown') {
+        message.warning(t('targets.prepare.hint.unknown'))
+      } else if (state?.status === 'ready') {
+        message.warning(t('targets.prepare.hint.ready'))
+      } else if (missingSourceFile.value) {
+        message.warning(t('targets.prepare.missingFileHint'))
+      }
+      return
+    }
+
+    const result = await submitPreparation(currentStructure)
+    if (result.ok) {
+      message.success(`${t('targets.structure.prepareSuccess')} (${result.taskId})`)
+      return
+    }
+    if (result.reason === 'submit_failed') {
+      message.error(
+        resolveTargetErrorMessage(result.error, t('targets.structure.prepareFailed'))
+      )
+      return
+    }
+    if (result.reason === 'missing_structure_file') {
+      message.warning(t('targets.prepare.missingFileHint'))
+    } else if (result.reason === 'in_progress') {
+      message.warning(t('targets.prepare.hint.preparing'))
+    } else if (result.reason === 'unknown') {
+      message.warning(t('targets.prepare.hint.unknown'))
+    } else if (result.reason === 'already_ready') {
+      message.warning(t('targets.prepare.hint.ready'))
+    }
+  }
+
+  function viewPreparationResult(): void {
+    const preview = document.querySelector('[data-testid="structure-preview"]') as HTMLElement | null
+    if (preview && typeof preview.scrollIntoView === 'function') {
+      preview.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
   }
 
@@ -399,6 +510,23 @@
     color: @text-primary;
     font-size: @font-size-md;
     font-weight: @font-weight-semibold;
+  }
+
+  .preparation-section {
+    margin-top: @spacing-lg;
+
+    .preparation-blocker {
+      margin: 0 0 @spacing-xs;
+      color: @warning-color;
+      font-size: @font-size-xs;
+    }
+
+    .preparation-result-link {
+      display: inline-block;
+      margin-top: @spacing-xs;
+      color: @accent-color;
+      font-size: @font-size-xs;
+    }
   }
 
   .pocket-section {
