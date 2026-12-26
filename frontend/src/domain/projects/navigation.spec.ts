@@ -5,6 +5,7 @@ import {
   buildProjectDataViewTabs,
   buildProjectDecisionsPath,
   buildProjectDesignPath,
+  buildProjectArtifactsOverviewPath,
   buildProjectFlowViewTabs,
   buildProjectGuidedPath,
   buildProjectStructurePreparePath,
@@ -84,6 +85,10 @@ test('U40 项目首页七个工具入口均带项目编号，结构准备与流�
   assert.equal(
     buildProjectGuidedPath('project 1', 'structure'),
     '/design?project_id=project%201&focus=structure'
+  )
+  assert.equal(
+    buildProjectArtifactsOverviewPath('project 1'),
+    '/projects/project%201?artifact_filter=recent#project-artifacts'
   )
   // 没有项目编号时不生成入口，避免出现无归属的工具链接。
   assert.deepEqual(buildProjectToolShortcuts(''), [])

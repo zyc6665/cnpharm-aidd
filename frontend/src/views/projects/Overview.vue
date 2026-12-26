@@ -102,6 +102,18 @@
           <span>{{ continueHint }}</span>
         </router-link>
 
+        <!-- 有最近任务时，历史产出物仍保留独立入口，不能因为任务存在就只给一个「继续最近任务」。 -->
+        <router-link
+          v-if="artifactsEntry && continueEntry?.kind !== 'artifacts'"
+          :to="artifactsEntry.to"
+          class="continue-card history-entry"
+          data-testid="project-artifacts-entry"
+        >
+          <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
+          <strong>{{ artifactsTitle }}</strong>
+          <span>{{ artifactsHint }}</span>
+        </router-link>
+
         <div class="start-tools">
           <div class="start-tools__head">
             <h3>{{ t('projectWorkspace.overview.toolsTitle') }}</h3>
@@ -162,7 +174,7 @@
       </section>
 
       <div class="overview-grid">
-        <section class="overview-section">
+        <section class="overview-section" id="project-artifacts">
           <div class="section-heading">
             <h2>Artifact 检索</h2>
             <router-link :to="`/projects/${projectId}/lineage`">Artifact 谱系</router-link>
@@ -247,7 +259,7 @@
             >
               <strong>{{ task.name || task.tool_name || task.id }}</strong>
               <span>
-                {{ task.tool_name || '未知工具' }} · {{ statusLabel(task.status) }} ·
+                {{ task.tool_name || '未知工具' }} · {{ taskStatusLabel(task.status) }} ·
                 {{ task.progress }}%
               </span>
             </router-link>
@@ -277,7 +289,7 @@
               class="resource-row"
             >
               <strong>{{ workflow.name }}</strong>
-              <span>{{ statusLabel(workflow.status) }} · {{ formatTime(workflow.updated_at) }}</span>
+              <span>{{ workflowStatusLabel(workflow.status) }} · {{ formatTime(workflow.updated_at) }}</span>
             </router-link>
           </div>
           <AppEmptyState
@@ -322,9 +334,11 @@
     formatProjectResourceTime,
     getProjectArtifactTypeLabel,
     getProjectOverviewStatCards,
-    getProjectStatusLabelKey,
+    getProjectTaskStatusLabelKey,
+    getProjectWorkflowStatusLabelKey,
     isProjectEmpty,
     resolveProjectArtifactFilterPreset,
+    resolveProjectArtifactsEntry,
     resolveProjectContinueEntry,
     type ProjectArtifactFilterPreset
   } from '@/domain/projects'
@@ -361,6 +375,9 @@
   const continueEntry = computed(() =>
     overview.value ? resolveProjectContinueEntry(overview.value) : null
   )
+  const artifactsEntry = computed(() =>
+    overview.value ? resolveProjectArtifactsEntry(overview.value) : null
+  )
   const continueTitle = computed(() => {
     const entry = continueEntry.value
     return entry ? t(entry.titleKey, entry.params ?? {}) : ''
@@ -369,7 +386,18 @@
     const entry = continueEntry.value
     return entry ? t(entry.hintKey, entry.params ?? {}) : ''
   })
-  const statusLabel = (status: string | null | undefined) => t(getProjectStatusLabelKey(status))
+  const artifactsTitle = computed(() => {
+    const entry = artifactsEntry.value
+    return entry ? t(entry.titleKey, entry.params ?? {}) : ''
+  })
+  const artifactsHint = computed(() => {
+    const entry = artifactsEntry.value
+    return entry ? t(entry.hintKey, entry.params ?? {}) : ''
+  })
+  const taskStatusLabel = (status: string | null | undefined) =>
+    t(getProjectTaskStatusLabelKey(status))
+  const workflowStatusLabel = (status: string | null | undefined) =>
+    t(getProjectWorkflowStatusLabelKey(status))
   const artifactFilterPresets = PROJECT_ARTIFACT_FILTER_PRESETS
   const activeArtifactFilterKey = ref<ProjectArtifactFilterPreset['key']>('recent')
   const artifactPageSize = 20
@@ -601,6 +629,13 @@
   }
   .continue-card:hover {
     box-shadow: @shadow-sm;
+  }
+  .continue-card.history-entry {
+    border-color: @border-color;
+    background: @bg-elevated;
+  }
+  .continue-card.history-entry .continue-card__eyebrow {
+    color: @text-tertiary;
   }
   .continue-card__eyebrow {
     display: block;

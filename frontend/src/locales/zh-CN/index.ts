@@ -4584,8 +4584,8 @@ export default {
       continueTitle: '继续上次研究',
       continueTask: '继续最近任务：{name}',
       continueTaskHint: '从上次停下的位置接着做',
-      continueArtifacts: '查看历史结果',
-      continueArtifactsHint: '已有 {count} 份产出物，可从历史结果继续。',
+      continueArtifacts: '查看已有产出物',
+      continueArtifactsHint: '已有 {count} 份产出物，点击查看项目中的实际产出物清单。',
       continueTasks: '查看历史任务',
       continueTasksHint: '已有历史任务记录，可继续查看或重新运行。',
       continueWorkflow: '继续项目工作流',
@@ -4615,7 +4615,11 @@ export default {
       stageSummaryErrorHint: '只影响阶段摘要区域；下方工具入口与项目归属仍然有效，可直接进入任一工具。',
       prepareGroup: '准备',
       structurePrepare: '结构准备',
-      projectLoadFailed: '项目列表加载失败，可重试或直接使用当前链接里的项目。'
+      projectLoadFailed: '项目列表加载失败，可重试或直接使用当前链接里的项目。',
+      invalidProject: '当前链接的项目不可用',
+      invalidProjectHint: '项目 {projectId} 不存在、已归档或当前账号无权访问。请从上方选择可访问的项目，或返回工作台。',
+      retryProjects: '重试项目列表',
+      projectUnconfirmedHint: '暂时无法确认该项目的访问权限，请重试项目列表；确认前不会加载阶段统计或生成项目入口。'
     }
   },
 

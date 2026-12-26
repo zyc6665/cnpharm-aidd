@@ -64,6 +64,16 @@ export function buildProjectTargetsPath(projectId: string): string {
   return `/projects/${projectId}/targets`
 }
 
+/**
+ * 项目总览里的产出物清单入口。
+ *
+ * 不能指向 `/projects/:id/results`——结果中心只列终态任务，只有产出物、没有任务的项目会看到空列表。
+ * 这里回到总览实际的 Artifact 检索区域，并固定「最近」筛选，点击后能直接看到已有产物。
+ */
+export function buildProjectArtifactsOverviewPath(projectId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}?artifact_filter=recent#project-artifacts`
+}
+
 /** 结构准备直达链接：靶点与结构列表页按 `prepare=1` 打开结构准备/导入入口。 */
 export function buildProjectStructurePreparePath(projectId: string): string {
   return `/projects/${encodeURIComponent(projectId)}/targets?prepare=1`

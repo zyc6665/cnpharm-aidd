@@ -307,4 +307,73 @@ describe('ProjectOverview', () => {
     )
     expect(wrapper.find('[data-testid="project-overview-stats"]').exists()).toBe(false)
   })
+
+  it('spec#4 仅有产出物时继续入口回到总览实际产出物清单，点击后能看到已有两项产物', async () => {
+    const secondArtifact = { ...overview.artifacts[0]!, id: 'artifact-2', name: 'EGFR structure B' }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: {
+          artifacts: 2,
+          tasks: 0,
+          workflows: 0,
+          targets: 0,
+          structures: 0,
+          pockets: 0,
+          candidates: 0,
+          candidate_sets: 0
+        },
+        artifacts: [overview.artifacts[0]!, secondArtifact],
+        tasks: [],
+        workflows: []
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [overview.artifacts[0]!, secondArtifact] }
+    } as never)
+    routeQuery = { artifact_filter: 'recent' }
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const entry = wrapper.find('[data-testid="project-continue-entry"]')
+    expect(entry.attributes('href')).toBe(
+      '/projects/project-1?artifact_filter=recent#project-artifacts'
+    )
+    expect(entry.attributes('href')).not.toContain('/results')
+    expect(wrapper.text()).toContain('EGFR pocket')
+    expect(wrapper.text()).toContain('EGFR structure B')
+    expect(getProjectArtifacts).toHaveBeenCalledWith('project-1', {
+      page: 1,
+      page_size: 20
+    })
+  })
+
+  it('standards#4 最近任务存在时保留独立产出物入口，rejected 任务显示已拒绝而非未知', async () => {
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, targets: 1, structures: 0, pockets: 0, candidates: 0, candidate_sets: 0 },
+        tasks: [
+          { ...overview.tasks[0]!, id: 'task-rejected', name: '准入被拒任务', status: 'rejected' },
+          { ...overview.tasks[0]!, id: 'task-queued', name: '排队任务', status: 'queued', tool_name: 'Boltz2' }
+        ]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: overview.artifacts }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已拒绝')
+    expect(wrapper.text()).toContain('排队中')
+    expect(wrapper.text()).not.toContain('状态未知')
+    const artifactsLink = wrapper.find('[data-testid="project-artifacts-entry"]')
+    expect(artifactsLink.exists()).toBe(true)
+    expect(artifactsLink.attributes('href')).toBe(
+      '/projects/project-1?artifact_filter=recent#project-artifacts'
+    )
+  })
 })

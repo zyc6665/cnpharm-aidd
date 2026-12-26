@@ -1,8 +1,9 @@
+import { getTaskStatusTextKey, normalizeTaskStatus } from '@/domain/tasks/status'
 import { formatDateTimeMinutes } from '@/utils/datetime'
 import type { TypedArtifact } from '@/types/artifacts'
 import type { ProjectOverview, ProjectOverviewCounts } from '@/types/projects'
 import {
-  buildProjectResultsPath,
+  buildProjectArtifactsOverviewPath,
   buildProjectTargetsPath,
   buildProjectTaskDetailPath,
   buildProjectTaskPath,
@@ -68,7 +69,7 @@ export function formatProjectResourceTime(value: string): string {
 
 export { formatBytes as formatProjectResourceSize } from '@/domain/common/format'
 
-const PROJECT_ACTIVITY_STATUSES = new Set([
+const WORKFLOW_ACTIVITY_STATUSES = new Set([
   'draft',
   'active',
   'paused',
@@ -87,14 +88,26 @@ const PROJECT_ACTIVITY_STATUSES = new Set([
 ])
 
 /**
- * 项目 / 任务 / 工作流状态统一走 i18n 键，不再把 `success`、`active` 这类原始值直接展示给用户。
- * 兼容大小写（任务枚举为大写、项目枚举为小写），未知值明确落到「状态未知」。
+ * 任务状态直接复用任务域的八态枚举与既有 i18n 键（pending/rejected/queued/running/success/failure/timeout/canceled），
+ * 不再在项目总览里手写一套映射；`rejected` 不会被误显示为未知。
  */
-export function getProjectStatusLabelKey(status: string | null | undefined): string {
+export function getProjectTaskStatusLabelKey(status: string | null | undefined): string {
+  return getTaskStatusTextKey(normalizeTaskStatus(status ?? undefined))
+}
+
+/**
+ * 工作流 / 项目条目沿用共享状态文案；工作流状态与任务八态不是同一枚举，单独保留映射。
+ */
+export function getProjectWorkflowStatusLabelKey(status: string | null | undefined): string {
   const normalized = (status ?? '').trim().toLowerCase()
-  return PROJECT_ACTIVITY_STATUSES.has(normalized)
+  return WORKFLOW_ACTIVITY_STATUSES.has(normalized)
     ? `projectWorkspace.status.${normalized}`
     : 'projectWorkspace.status.unknown'
+}
+
+/** 兼容旧调用：默认按工作流/项目条目状态映射；任务展示请用 getProjectTaskStatusLabelKey。 */
+export function getProjectStatusLabelKey(status: string | null | undefined): string {
+  return getProjectWorkflowStatusLabelKey(status)
 }
 
 /** 没有任何靶点、任务、工作流与产出物的项目视为空项目：首屏突出直接选工具与可选靶点录入。 */
@@ -131,6 +144,26 @@ export interface ProjectContinueEntry {
 }
 
 /**
+ * 已有产出物的独立入口：结果中心只列终态任务，不能代表产出物；
+ * 这里回到项目总览的实际 Artifact 清单（带最近筛选），点击后能看到已有产物。
+ */
+export function resolveProjectArtifactsEntry(
+  overview: Pick<ProjectOverview, 'project' | 'counts' | 'artifacts'>
+): ProjectContinueEntry | null {
+  const projectId = overview.project?.id ?? ''
+  if (!projectId) return null
+  const artifactCount = Math.max(overview.artifacts?.length ?? 0, overview.counts?.artifacts ?? 0)
+  if (artifactCount <= 0) return null
+  return {
+    kind: 'artifacts',
+    to: buildProjectArtifactsOverviewPath(projectId),
+    titleKey: 'projectWorkspace.overview.continueArtifacts',
+    hintKey: 'projectWorkspace.overview.continueArtifactsHint',
+    params: { count: artifactCount }
+  }
+}
+
+/**
  * 已有项目优先提供「继续入口」：有最近任务就继续最近任务，其次是历史结果/任务，
  * 再其次是工作流与靶点；真正空项目返回 null。
  */
@@ -153,16 +186,8 @@ export function resolveProjectContinueEntry(overview: ProjectOverview): ProjectC
     }
   }
 
-  const artifactCount = Math.max(artifacts.length, counts.artifacts ?? 0)
-  if (artifactCount > 0) {
-    return {
-      kind: 'artifacts',
-      to: buildProjectResultsPath(projectId),
-      titleKey: 'projectWorkspace.overview.continueArtifacts',
-      hintKey: 'projectWorkspace.overview.continueArtifactsHint',
-      params: { count: artifactCount }
-    }
-  }
+  const artifactsEntry = resolveProjectArtifactsEntry(overview)
+  if (artifactsEntry) return artifactsEntry
 
   if ((counts.tasks ?? 0) > 0) {
     return {

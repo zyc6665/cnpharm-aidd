@@ -4620,8 +4620,8 @@ export default {
       continueTitle: 'Continue previous work',
       continueTask: 'Continue latest task: {name}',
       continueTaskHint: 'Resume where you left off.',
-      continueArtifacts: 'View previous results',
-      continueArtifactsHint: '{count} artifact(s) available — continue from previous results.',
+      continueArtifacts: 'View existing artifacts',
+      continueArtifactsHint: '{count} artifact(s) available — open the project artifact list to view them.',
       continueTasks: 'View previous tasks',
       continueTasksHint: 'Task history is available — review it or run again.',
       continueWorkflow: 'Continue project workflow',
@@ -4651,7 +4651,11 @@ export default {
       stageSummaryErrorHint: 'Only the stage summary is affected; tool entries and project context below remain usable.',
       prepareGroup: 'Prepare',
       structurePrepare: 'Prepare structure',
-      projectLoadFailed: 'Failed to load projects — retry, or keep using the project in the current URL.'
+      projectLoadFailed: 'Failed to load projects — retry, or keep using the project in the current URL.',
+      invalidProject: 'The project in this link is unavailable',
+      invalidProjectHint: 'Project {projectId} does not exist, is archived, or your account cannot access it. Pick an accessible project above or return to the workspace.',
+      retryProjects: 'Retry project list',
+      projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.'
     }
   },
 

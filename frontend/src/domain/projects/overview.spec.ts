@@ -8,8 +8,11 @@ import {
   getProjectArtifactTypeLabel,
   getProjectOverviewStatCards,
   getProjectStatusLabelKey,
+  getProjectTaskStatusLabelKey,
+  getProjectWorkflowStatusLabelKey,
   isProjectEmpty,
   resolveProjectArtifactFilterPreset,
+  resolveProjectArtifactsEntry,
   resolveProjectContinueEntry
 } from './overview'
 
@@ -105,12 +108,28 @@ test('项目 Artifact 筛选预设可从 URL key 恢复', () => {
   assert.equal(resolveProjectArtifactFilterPreset('missing').key, 'recent')
 })
 
-test('U09 状态标签统一映射为 i18n 键，未知值落到状态未知', () => {
-  assert.equal(getProjectStatusLabelKey('success'), 'projectWorkspace.status.success')
-  assert.equal(getProjectStatusLabelKey('ACTIVE'), 'projectWorkspace.status.active')
-  assert.equal(getProjectStatusLabelKey(' Running '), 'projectWorkspace.status.running')
-  assert.equal(getProjectStatusLabelKey('weird'), 'projectWorkspace.status.unknown')
-  assert.equal(getProjectStatusLabelKey(null), 'projectWorkspace.status.unknown')
+test('standards#4 任务八态复用任务域既有 i18n 键，工作流状态单独映射', () => {
+  const taskKeys = {
+    pending: 'tasks.statusPending',
+    rejected: 'tasks.statusRejected',
+    queued: 'tasks.statusQueued',
+    running: 'tasks.statusRunning',
+    success: 'tasks.statusSuccess',
+    failure: 'tasks.statusFailure',
+    timeout: 'tasks.statusTimeout',
+    canceled: 'tasks.statusCanceled'
+  } as const
+  for (const [status, key] of Object.entries(taskKeys)) {
+    assert.equal(getProjectTaskStatusLabelKey(status), key)
+    assert.equal(getProjectTaskStatusLabelKey(status.toUpperCase()), key)
+  }
+  assert.equal(getProjectTaskStatusLabelKey('rejected'), 'tasks.statusRejected')
+  assert.equal(getProjectWorkflowStatusLabelKey('ACTIVE'), 'projectWorkspace.status.active')
+  assert.equal(getProjectWorkflowStatusLabelKey(' Running '), 'projectWorkspace.status.running')
+  assert.equal(getProjectWorkflowStatusLabelKey('weird'), 'projectWorkspace.status.unknown')
+  assert.equal(getProjectWorkflowStatusLabelKey(null), 'projectWorkspace.status.unknown')
+  // 兼容旧导出：默认按工作流/项目条目状态映射。
+  assert.equal(getProjectStatusLabelKey('active'), 'projectWorkspace.status.active')
 })
 
 test('U09 空项目判定与继续入口优先级', () => {
@@ -176,8 +195,19 @@ test('U09 空项目判定与继续入口优先级', () => {
   }
   const artifactEntry = resolveProjectContinueEntry(withArtifacts)
   assert.equal(artifactEntry?.kind, 'artifacts')
-  assert.equal(artifactEntry?.to, '/projects/project-1/results')
+  assert.equal(
+    artifactEntry?.to,
+    '/projects/project-1?artifact_filter=recent#project-artifacts'
+  )
   assert.equal(artifactEntry?.params?.count, 2)
+  // 有最近任务时也保留独立产出物入口，且入口回到总览实际产出物清单。
+  const taskAndArtifacts = {
+    ...withTask,
+    counts: { ...withTask.counts, artifacts: 2 },
+    artifacts: [artifact(), artifact({ id: 'artifact-2' })]
+  }
+  assert.equal(resolveProjectArtifactsEntry(taskAndArtifacts)?.to, artifactEntry?.to)
+  assert.equal(resolveProjectArtifactsEntry(emptyOverview), null)
 
   const withWorkflow = {
     ...emptyOverview,
