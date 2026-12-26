@@ -5,6 +5,7 @@ import i18n from '@/locales'
 import {
   LAST_PROJECT_STORAGE_KEY,
   ensureProjects,
+  refresh as refreshActiveProjects,
   resetActiveProjectState
 } from '@/composables/useActiveProject'
 import { clearAuthStorage } from '@/utils/auth-storage'
@@ -295,7 +296,7 @@ describe('Pipeline 真实路由行为', () => {
     }
   })
 
-  it('退出后旧阶段迟到响应被丢弃，重新登录加载新用户项目后再恢复选择', async () => {
+  it('退出后旧阶段迟到响应被丢弃；换用户后旧链接项目明确提示不可用，不静默改成其他项目', async () => {
     let resolveOldStage!: (value: unknown) => void
     vi.mocked(getProjectStage).mockImplementation(
       () =>
@@ -319,7 +320,8 @@ describe('Pipeline 真实路由行为', () => {
     expect(localStorage.getItem(LAST_PROJECT_STORAGE_KEY)).toBeNull()
     expect(w.findAll('[data-testid="design-stage-card"]').length).toBe(0)
 
-    // 换用户重新登录后，项目列表只包含新用户可访问的项目；旧选择不再沿用。
+    // 换用户重新登录后列表只有乙项目：保留旧网址并明确提示不可用，不加载甲也不自动改选乙。
+    vi.mocked(getProjectStage).mockClear()
     vi.mocked(listProjects).mockResolvedValue({
       data: { items: [projects[1]] }
     } as never)
@@ -328,11 +330,113 @@ describe('Pipeline 真实路由行为', () => {
     await settle()
 
     expect(router.currentRoute.value.path).toBe('/design')
+    expect(router.currentRoute.value.query.project_id).toBe('p1')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-shortcuts"]').exists()).toBe(false)
+    expect(getProjectStage).not.toHaveBeenCalled()
+
+    // 用户显式选择乙后才切换网址、加载阶段并生成乙的入口。
+    await w.find('select').setValue('p2')
+    await settle()
     expect(router.currentRoute.value.query.project_id).toBe('p2')
-    expect(getProjectStage).toHaveBeenLastCalledWith('p2')
-    expect(w.find('select').attributes('data-value')).toBe('p2')
+    expect(getProjectStage).toHaveBeenCalledWith('p2')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(false)
     for (const href of shortcutHrefs(w)) {
       expect(href).toContain('project_id=p2')
     }
+  })
+
+  it('待确认项 直链项目不在当前列表时明确提示，不加载它也不改成另一项目，显式选择才切换', async () => {
+    vi.mocked(listProjects).mockResolvedValue({ data: { items: [projects[1]] } } as never)
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+
+    expect(router.currentRoute.value.query.project_id).toBe('p1')
+    expect(getProjectStage).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-shortcuts"]').exists()).toBe(false)
+    expect(w.find('select').attributes('data-value')).toBeUndefined()
+
+    await w.find('select').setValue('p2')
+    await settle()
+    expect(router.currentRoute.value.query.project_id).toBe('p2')
+    expect(getProjectStage).toHaveBeenCalledWith('p2')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(false)
+    for (const href of shortcutHrefs(w)) {
+      expect(href).toContain('project_id=p2')
+    }
+  })
+
+  it('待确认项 直链项目首次列表失败重试后仍不在列表时提示不可用，不自动切到其他项目', async () => {
+    vi.mocked(listProjects).mockRejectedValueOnce(new Error('network'))
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+
+    const unconfirmed = w.find('[data-testid="design-pipeline-projects-unconfirmed"]')
+    expect(unconfirmed.exists()).toBe(true)
+    expect(getProjectStage).not.toHaveBeenCalled()
+
+    vi.mocked(listProjects).mockResolvedValue({ data: { items: [projects[1]] } } as never)
+    await unconfirmed.find('button').trigger('click')
+    await settle()
+
+    expect(router.currentRoute.value.query.project_id).toBe('p1')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-shortcuts"]').exists()).toBe(false)
+    expect(getProjectStage).not.toHaveBeenCalled()
+  })
+
+  it('standards#6 阶段刷新失败显示安全业务提示且不影响七入口', async () => {
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+
+    vi.mocked(getProjectStage).mockRejectedValueOnce({
+      message: 'Request failed with status code 503',
+      response: { data: { message: '阶段统计服务暂时不可用，请稍后重试' } }
+    })
+    await w.find('select').setValue('p2')
+    await settle()
+
+    const error = w.find('[data-testid="design-pipeline-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('阶段统计服务暂时不可用，请稍后重试')
+    expect(error.text()).not.toContain('Request failed with status code')
+    const hrefs = shortcutHrefs(w)
+    expect(hrefs.length).toBe(7)
+    for (const href of hrefs) expect(href).toContain('project_id=p2')
+  })
+
+  it('standards#6/#7 项目列表刷新失败显示业务提示但保留缓存项目、阶段与七入口', async () => {
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+    expect(w.findAll('[data-testid="design-stage-card"]').length).toBe(5)
+
+    vi.mocked(listProjects).mockRejectedValueOnce({
+      message: 'Request failed with status code 503',
+      response: { data: { message: '项目列表暂时不可用，请稍后重试' } }
+    })
+    await refreshActiveProjects()
+    await settle()
+
+    const warning = w.find('[data-testid="design-pipeline-projects-warning"]')
+    expect(warning.exists()).toBe(true)
+    expect(warning.text()).toContain('项目列表暂时不可用，请稍后重试')
+    expect(warning.text()).not.toContain('Request failed with status code')
+    expect(w.findAll('[data-testid="design-stage-card"]').length).toBe(5)
+    const hrefs = shortcutHrefs(w)
+    expect(hrefs.length).toBe(7)
+    for (const href of hrefs) expect(href).toContain('project_id=p1')
   })
 })
