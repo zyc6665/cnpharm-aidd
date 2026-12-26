@@ -198,7 +198,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue'
+  import { computed, provide, ref, watch } from 'vue'
   import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -214,7 +214,10 @@
   import TargetStructurePanel from '@/components/targets/TargetStructurePanel.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
-  import { useStructurePreparation } from '@/composables/useStructurePreparation'
+  import {
+    structurePreparationInjectionKey,
+    useStructurePreparation
+  } from '@/composables/useStructurePreparation'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
   import {
     buildTargetAddProteinPath,
@@ -255,6 +258,9 @@
   const expandedKeys = ref<string[]>([])
   const deletingId = ref<string | null>(null)
 
+  const preparation = useStructurePreparation(projectId)
+  // 同一页面的结构准备弹窗与展开行共享同一份状态/提交令牌，避免已提交后互相重复提交。
+  provide(structurePreparationInjectionKey, preparation)
   const {
     states: preparationStates,
     loadingIds: preparationLoadingIds,
@@ -262,7 +268,7 @@
     resolve: resolvePreparation,
     resolveMany: resolvePreparations,
     submit: submitPreparation
-  } = useStructurePreparation(projectId)
+  } = preparation
 
   const columns = computed(() => [
     { title: t('targets.list.name'), key: 'name' },
@@ -300,7 +306,10 @@
   }
 
   async function handlePrepareStructure(structure: ProteinStructureDetail): Promise<void> {
-    if (preparationSubmittingIds.value[structure.id]) {
+    if (
+      preparationSubmittingIds.value[structure.id] ||
+      preparationLoadingIds.value[structure.id]
+    ) {
       return
     }
     const result = await submitPreparation(structure)
@@ -308,7 +317,7 @@
       message.success(t('targets.prepare.submitted'))
       return
     }
-    if (result.reason === 'busy') {
+    if (result.reason === 'busy' || result.reason === 'stale') {
       return
     }
     if (result.reason === 'submit_failed') {
@@ -335,6 +344,9 @@
   }
 
   function handleRecheckStructure(structure: ProteinStructureDetail): void {
+    if (preparationSubmittingIds.value[structure.id]) {
+      return
+    }
     void resolvePreparation(structure)
   }
 

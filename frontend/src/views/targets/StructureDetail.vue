@@ -447,6 +447,9 @@
       message.success(`${t('targets.structure.prepareSuccess')} (${result.taskId})`)
       return
     }
+    if (result.reason === 'stale' || result.reason === 'busy') {
+      return
+    }
     if (result.reason === 'submit_failed') {
       message.error(
         resolveTargetErrorMessage(result.error, t('targets.structure.prepareFailed'))

@@ -1,3 +1,4 @@
+import { effectScope, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildKnownPreparationTask,
@@ -198,6 +199,188 @@ describe('useStructurePreparation', () => {
       status: 'failed',
       reason: 'new'
     })
+  })
+
+  it('换项目后旧准备回执不写状态，也不误删新提交的 submitting 标记', async () => {
+    const projectId = ref('project-1')
+    const preparation = useStructurePreparation(projectId)
+    await preparation.resolve(structure())
+    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+
+    let resolveOld!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolveOld = resolve })
+    )
+    const oldSubmit = preparation.submit(structure())
+    expect(preparation.isSubmitting('structure-1')).toBe(true)
+
+    projectId.value = 'project-2'
+    expect(preparation.states.value).toEqual({})
+    expect(preparation.isSubmitting('structure-1')).toBe(false)
+
+    permission.lookupStructurePreparationTasks.mockResolvedValueOnce({
+      tasks: [],
+      truncated: false
+    })
+    await preparation.resolve(structure())
+    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+
+    let resolveNew!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolveNew = resolve })
+    )
+    const newSubmit = preparation.submit(structure())
+    expect(permission.prepareStructure).toHaveBeenCalledTimes(2)
+    expect(preparation.isSubmitting('structure-1')).toBe(true)
+
+    resolveOld({
+      data: { task_id: 'task-old-scope', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await oldSubmit).toEqual({ ok: false, reason: 'stale' })
+    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+    expect(preparation.isSubmitting('structure-1')).toBe(true)
+
+    resolveNew({
+      data: { task_id: 'task-new-scope', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await newSubmit).toMatchObject({ ok: true, taskId: 'task-new-scope' })
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-new-scope'
+    })
+    expect(preparation.isSubmitting('structure-1')).toBe(false)
+  })
+
+  it('登出/项目清空后在途回执不写状态', async () => {
+    const projectId = ref('project-1')
+    const preparation = useStructurePreparation(projectId)
+    await preparation.resolve(structure())
+
+    let resolveOld!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolveOld = resolve })
+    )
+    const pending = preparation.submit(structure())
+
+    projectId.value = ''
+    resolveOld({
+      data: { task_id: 'task-logout', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await pending).toEqual({ ok: false, reason: 'stale' })
+    expect(preparation.states.value).toEqual({})
+    expect(preparation.submittingIds.value).toEqual({})
+  })
+
+  it('组件卸载（作用域销毁）后在途回执不写状态', async () => {
+    const projectId = ref('project-1')
+    const scope = effectScope()
+    let preparation!: ReturnType<typeof useStructurePreparation>
+    scope.run(() => {
+      preparation = useStructurePreparation(projectId)
+    })
+    await preparation.resolve(structure())
+    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+
+    let resolveOld!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolveOld = resolve })
+    )
+    const pending = preparation.submit(structure())
+    scope.stop()
+
+    resolveOld({
+      data: { task_id: 'task-unmounted', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await pending).toEqual({ ok: false, reason: 'stale' })
+    expect(preparation.states.value['structure-1']).toEqual({ status: 'idle', taskId: null })
+    expect(await preparation.submit(structure())).toEqual({ ok: false, reason: 'stale' })
+  })
+
+  it('进行中的旧状态查询不覆盖已提交状态', async () => {
+    const preparation = useStructurePreparation('project-1')
+    await preparation.resolve(structure())
+
+    let resolveLookup!: (value: unknown) => void
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(
+      () => new Promise(resolve => { resolveLookup = resolve })
+    )
+    const oldQuery = preparation.resolve(structure())
+
+    let resolvePrepare!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolvePrepare = resolve })
+    )
+    const pendingSubmit = preparation.submit(structure())
+    resolvePrepare({
+      data: { task_id: 'task-submitted', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await pendingSubmit).toMatchObject({ ok: true, taskId: 'task-submitted' })
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-submitted'
+    })
+
+    resolveLookup({
+      tasks: [task({ id: 'task-stale-query', status: 'failure', error_message: '旧查询' })],
+      truncated: false
+    })
+    expect(await oldQuery).toMatchObject({ status: 'preparing', taskId: 'task-submitted' })
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-submitted'
+    })
+  })
+
+  it('提交后启动的新查询优先，旧提交回执不覆盖查询结果', async () => {
+    const preparation = useStructurePreparation('project-1')
+    await preparation.resolve(structure())
+
+    let resolvePrepare!: (value: unknown) => void
+    permission.prepareStructure.mockImplementationOnce(
+      () => new Promise(resolve => { resolvePrepare = resolve })
+    )
+    const pendingSubmit = preparation.submit(structure())
+
+    let resolveLookup!: (value: unknown) => void
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(
+      () => new Promise(resolve => { resolveLookup = resolve })
+    )
+    const newQuery = preparation.resolve(structure())
+    resolveLookup({
+      tasks: [task({ id: 'task-new-query', status: 'running' })],
+      truncated: false
+    })
+    await newQuery
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-new-query'
+    })
+
+    resolvePrepare({
+      data: { task_id: 'task-old-receipt', status: 'queued', queue_position: 1, priority: 'normal' }
+    })
+    expect(await pendingSubmit).toEqual({ ok: false, reason: 'stale' })
+    expect(preparation.states.value['structure-1']).toMatchObject({
+      status: 'preparing',
+      taskId: 'task-new-query'
+    })
+  })
+
+  it('提交内部状态查询期间换项目：不写状态且不发准备请求', async () => {
+    const projectId = ref('project-1')
+    const preparation = useStructurePreparation(projectId)
+    let resolveLookup!: (value: unknown) => void
+    permission.lookupStructurePreparationTasks.mockImplementationOnce(
+      () => new Promise(resolve => { resolveLookup = resolve })
+    )
+    const pending = preparation.submit(structure())
+    projectId.value = 'project-2'
+    resolveLookup({ tasks: [], truncated: false })
+
+    expect(await pending).toEqual({ ok: false, reason: 'stale' })
+    expect(permission.prepareStructure).not.toHaveBeenCalled()
+    expect(preparation.states.value).toEqual({})
+    expect(preparation.submittingIds.value).toEqual({})
   })
 })
 

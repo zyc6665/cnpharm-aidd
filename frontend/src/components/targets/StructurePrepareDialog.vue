@@ -132,12 +132,15 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, toRef, watch } from 'vue'
+  import { computed, inject, ref, toRef, watch } from 'vue'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import StructurePreparationStatus from '@/components/targets/StructurePreparationStatus.vue'
   import { useRequestSequence } from '@/composables/useRequestSequence'
-  import { useStructurePreparation } from '@/composables/useStructurePreparation'
+  import {
+    structurePreparationInjectionKey,
+    useStructurePreparation
+  } from '@/composables/useStructurePreparation'
   import { loadProjectStructureInventory } from '@/composables/useProjectStructures'
   import {
     formatSourceType,
@@ -163,15 +166,20 @@
   const { t } = useI18n()
   const requests = useRequestSequence()
   const projectIdRef = toRef(props, 'projectId')
+  const injectedPreparation = inject(structurePreparationInjectionKey, null)
+  // 由列表页提供时共享同一份状态与提交令牌；独立挂载（测试/其它入口）时自建控制器。
+  const ownedPreparation = injectedPreparation
+    ? null
+    : useStructurePreparation(projectIdRef)
+  const activePreparation = injectedPreparation ?? ownedPreparation!
   const {
     states,
     loadingIds,
     submittingIds,
     resolve,
     resolveMany,
-    submit,
-    reset: resetPreparation
-  } = useStructurePreparation(projectIdRef)
+    submit
+  } = activePreparation
 
   const inventory = ref<ProjectStructureInventory | null>(null)
   const loading = ref(false)
@@ -196,6 +204,12 @@
     Object.values(submittingIds.value).some(Boolean)
   )
 
+  const selectedLoading = computed(() =>
+    selectedEntry.value
+      ? Boolean(loadingIds.value[selectedEntry.value.structure.id])
+      : false
+  )
+
   const okText = computed(() => {
     if (submitting.value) {
       return t('targets.prepare.submitting')
@@ -215,6 +229,9 @@
     }
     if (!selectedEntry.value) {
       return { disabled: false }
+    }
+    if (selectedLoading.value) {
+      return { disabled: true }
     }
     const canSubmit = canSubmitPreparation(selectedState.value, selectedEntry.value.structure)
     return { disabled: !canSubmit }
@@ -263,7 +280,7 @@
       inventory.value = result
       selectedStructureId.value =
         result.entries.length === 1 ? result.entries[0]!.structure.id : ''
-      resetPreparation()
+      // 不重置共享控制器：清空会丢掉列表侧在途提交的状态与令牌，反而放过重复提交。
       void resolveMany(result.entries.map(entry => entry.structure))
     } catch {
       if (!requests.isCurrent(requestSeq)) {
@@ -295,6 +312,9 @@
   }
 
   function handleRecheck(structure: ProteinStructureDetail): void {
+    if (submitting.value) {
+      return
+    }
     selectError.value = ''
     submitError.value = ''
     void resolve(structure)
@@ -341,6 +361,10 @@
       selectError.value = t('targets.prepare.missingFileHint')
       return
     }
+    if (selectedLoading.value) {
+      selectError.value = t('targets.prepare.status.loading')
+      return
+    }
     if (!canSubmitPreparation(selectedState.value, entry.structure)) {
       selectError.value = blockReasonText(selectedState.value)
       return
@@ -359,7 +383,7 @@
       )
       return
     }
-    if (result.reason === 'busy') {
+    if (result.reason === 'busy' || result.reason === 'stale') {
       return
     }
     const latestState = states.value[entry.structure.id]

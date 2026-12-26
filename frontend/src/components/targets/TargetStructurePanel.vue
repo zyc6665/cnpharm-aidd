@@ -190,7 +190,11 @@
 
   function canPrepare(structure: ProteinStructureDetail): boolean {
     const state = props.preparationStates[structure.id]
-    if (!state || props.preparationSubmittingIds[structure.id]) {
+    if (
+      !state ||
+      props.preparationSubmittingIds[structure.id] ||
+      props.preparationLoadingIds[structure.id]
+    ) {
       return false
     }
     return canSubmitPreparation(state, structure)
