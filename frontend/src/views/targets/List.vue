@@ -16,6 +16,12 @@
         >
           {{ t('targets.list.create') }}
         </a-button>
+        <a-button
+          data-testid="create-target-with-protein-button"
+          @click="openCreateModalWithProtein"
+        >
+          {{ t('targets.list.createAndAddProtein') }}
+        </a-button>
       </template>
     </AppPageHeader>
 
@@ -124,46 +130,18 @@
       </template>
     </template>
 
-    <a-modal
+    <TargetCreateModal
       v-model:open="createModalOpen"
-      :title="t('targets.list.createTitle')"
-      :confirm-loading="creating"
-      :ok-text="t('targets.list.create')"
-      :cancel-text="t('common.cancel')"
-      @ok="handleCreate"
-    >
-      <a-form layout="vertical" class="target-create-form">
-        <a-form-item :label="t('targets.list.name')" required>
-          <a-input
-            v-model:value="form.name"
-            :placeholder="t('targets.list.namePlaceholder')"
-            data-testid="target-name-input"
-            allow-clear
-          />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.type')">
-          <a-input v-model:value="form.targetType" disabled />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.uniprot')">
-          <a-input v-model:value="form.uniprotId" placeholder="P00533" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.gene')">
-          <a-input v-model:value="form.geneName" placeholder="EGFR" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.description')">
-          <a-textarea
-            v-model:value="form.description"
-            :placeholder="t('targets.list.descriptionPlaceholder')"
-            :rows="3"
-          />
-        </a-form-item>
-      </a-form>
-    </a-modal>
+      :project-id="projectId"
+      :prefill-protein="openWithProtein"
+      @target-created="handleTargetCreatedEarly"
+      @created="handleTargetCreated"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-  import { computed, reactive, ref, watch } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -173,6 +151,7 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import TargetCreateModal from '@/components/targets/TargetCreateModal.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
@@ -183,7 +162,7 @@
     formatTargetType,
     resolveTargetErrorMessage
   } from '@/domain/targets'
-  import type { TargetSummary } from '@/types/targets'
+  import type { ProteinDetail, TargetSummary } from '@/types/targets'
 
   const DEFAULT_PAGE_SIZE = 20
 
@@ -202,16 +181,8 @@
   const loading = ref(false)
   const loadError = ref(false)
   const createModalOpen = ref(false)
-  const creating = ref(false)
+  const openWithProtein = ref(false)
   const deletingId = ref<string | null>(null)
-
-  const form = reactive({
-    name: '',
-    targetType: 'PROTEIN',
-    uniprotId: '',
-    geneName: '',
-    description: ''
-  })
 
   const columns = computed(() => [
     { title: t('targets.list.name'), key: 'name' },
@@ -263,42 +234,31 @@
   }
 
   function openCreateModal() {
-    form.name = ''
-    form.targetType = 'PROTEIN'
-    form.uniprotId = ''
-    form.geneName = ''
-    form.description = ''
+    openWithProtein.value = false
     createModalOpen.value = true
   }
 
-  async function handleCreate() {
-    const name = form.name.trim()
-    if (!name) {
-      message.warning(t('targets.list.nameRequired'))
-      return
-    }
+  function openCreateModalWithProtein() {
+    openWithProtein.value = true
+    createModalOpen.value = true
+  }
 
-    creating.value = true
-    try {
-      const response = await createTarget(projectId.value, {
-        name,
-        target_type: form.targetType,
-        uniprot_id: form.uniprotId.trim() || null,
-        gene_name: form.geneName.trim() || null,
-        description: form.description.trim() || null
-      })
-      createModalOpen.value = false
-      message.success(t('targets.list.createSuccess'))
-      await router.push({
-        name: 'TargetDetail',
-        params: { targetId: response.data.id },
-        query: projectId.value ? { project_id: projectId.value } : undefined
-      })
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.list.createFailed')))
-    } finally {
-      creating.value = false
-    }
+  /** 靶点已落库、蛋白可能还在保存：先刷新列表，取消后也能看到刚建的靶点。 */
+  function handleTargetCreatedEarly() {
+    void load()
+  }
+
+  async function handleTargetCreated(target: TargetSummary, protein?: ProteinDetail) {
+    message.success(
+      protein
+        ? t('targets.list.createAndAddProteinSuccess')
+        : t('targets.list.createSuccess')
+    )
+    await router.push({
+      name: 'TargetDetail',
+      params: { targetId: target.id },
+      query: projectId.value ? { project_id: projectId.value } : undefined
+    })
   }
 
   async function handleDelete(record: TargetSummary) {
@@ -384,9 +344,5 @@
   .targets-pagination {
     margin-top: @spacing-md;
     text-align: right;
-  }
-
-  .target-create-form {
-    padding-top: @spacing-sm;
   }
 </style>

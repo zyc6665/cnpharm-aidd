@@ -128,41 +128,23 @@
       :cancel-text="t('common.cancel')"
       @ok="handleCreateProtein"
     >
-      <a-form layout="vertical" class="protein-form">
-        <a-form-item :label="t('targets.detail.name')" required>
-          <a-input
-            v-model:value="proteinForm.name"
-            :placeholder="t('targets.detail.namePlaceholder')"
-            data-testid="protein-name-input"
-            allow-clear
-          />
-        </a-form-item>
-        <a-form-item :label="t('targets.detail.sequence')">
-          <a-textarea
-            v-model:value="proteinForm.sequence"
-            :placeholder="t('targets.detail.sequencePlaceholder')"
-            :rows="6"
-            data-testid="protein-sequence-input"
-          />
-          <p class="field-hint">{{ t('targets.detail.sequenceHint') }}</p>
-        </a-form-item>
-        <a-form-item :label="t('targets.detail.uploadFile')">
-          <a-upload
-            :file-list="sequenceUploadList"
-            accept=".fasta,.fa,.txt,.seq"
-            :before-upload="() => false"
-            :max-count="1"
-            @update:file-list="handleSequenceUploadChange"
-          >
-            <a-button data-testid="protein-upload-button">
-              {{ t('targets.detail.uploadFile') }}
-            </a-button>
-          </a-upload>
-          <p v-if="proteinForm.fileName" class="field-hint">
-            {{ t('targets.detail.fileSelected', { name: proteinForm.fileName }) }}
-          </p>
-        </a-form-item>
-      </a-form>
+      <a-alert
+        v-if="proteinSubmitError"
+        class="form-alert"
+        type="error"
+        show-icon
+        data-testid="protein-submit-error"
+        :message="proteinSubmitError"
+      />
+      <ProteinFormFields
+        v-model:name="proteinForm.name"
+        v-model:sequence-text="proteinForm.sequence"
+        :file-list="proteinForm.uploadList"
+        :name-error="proteinNameError"
+        :sequence-error="proteinSequenceError"
+        :disabled="savingProtein"
+        @update:file-list="handleSequenceFiles"
+      />
     </a-modal>
 
     <a-modal
@@ -208,6 +190,7 @@
   import AppDescriptionList from '@/components/common/AppDescriptionList.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ProteinFormFields from '@/components/targets/ProteinFormFields.vue'
   import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
   import {
     createProtein,
@@ -224,6 +207,10 @@
     buildProteinPredictPath,
     buildStructureDetailPath
   } from '@/domain/targets/project-attribution'
+  import {
+    buildProteinCreatePayload,
+    validateProteinForm
+  } from '@/domain/targets/target-form'
   import { formatOptionalText, formatPlddtMean, formatTargetDateTime, formatTargetType, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
   import type { DescriptionSection } from '@/components/common/AppDescriptionList.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
@@ -262,17 +249,58 @@
   const proteinForm = reactive({
     name: '',
     sequence: '',
-    fileName: '',
-    fileId: '',
-    uploadList: [] as UploadFile[]
+    uploadList: [] as UploadFile[],
+    uploadedFileId: ''
+  })
+  const proteinFieldErrors = reactive<{
+    proteinName: '' | 'required'
+    sequence: '' | 'required' | 'exclusive'
+  }>({ proteinName: '', sequence: '' })
+  const proteinSubmitError = ref('')
+  const proteinSequenceConflict = computed(
+    () => proteinForm.sequence.trim().length > 0 && proteinForm.uploadList.length > 0
+  )
+  const proteinNameError = computed(() =>
+    proteinFieldErrors.proteinName === 'required' ? t('targets.detail.nameRequired') : ''
+  )
+  const proteinSequenceError = computed(() => {
+    if (proteinFieldErrors.sequence === 'exclusive' || proteinSequenceConflict.value) {
+      return t('targets.detail.sequenceExclusive')
+    }
+    if (proteinFieldErrors.sequence === 'required') {
+      return t('targets.detail.sequenceRequired')
+    }
+    return ''
   })
   const structureUploadList = ref<UploadFile[]>([])
   /** 导入后直接跑结构准备：用户上传的 PDB 通常就是为了拿可对接的受体。 */
   const prepareAfterImport = ref(true)
   const structureFileName = ref('')
 
+  watch(
+    () => proteinForm.name,
+    value => {
+      if (value.trim() && proteinFieldErrors.proteinName) {
+        proteinFieldErrors.proteinName = ''
+      }
+    }
+  )
+  watch(
+    [() => proteinForm.sequence, proteinSequenceConflict],
+    () => {
+      if (proteinFieldErrors.sequence === 'exclusive' && !proteinSequenceConflict.value) {
+        proteinFieldErrors.sequence = ''
+      }
+      if (
+        proteinFieldErrors.sequence === 'required' &&
+        (proteinForm.sequence.trim().length > 0 || proteinForm.uploadList.length > 0)
+      ) {
+        proteinFieldErrors.sequence = ''
+      }
+    }
+  )
+
   const proteins = computed<ProteinDetail[]>(() => target.value?.proteins ?? [])
-  const sequenceUploadList = computed(() => proteinForm.uploadList)
 
   function structuresOf(proteinId: string): ProteinStructureDetail[] {
     return structures.value[proteinId] ?? []
@@ -351,47 +379,55 @@
   function openProteinModal() {
     proteinForm.name = ''
     proteinForm.sequence = ''
-    proteinForm.fileName = ''
-    proteinForm.fileId = ''
     proteinForm.uploadList = []
+    proteinForm.uploadedFileId = ''
+    proteinFieldErrors.proteinName = ''
+    proteinFieldErrors.sequence = ''
+    proteinSubmitError.value = ''
     proteinModalOpen.value = true
   }
 
-  function handleSequenceUploadChange(files: UploadFile[]) {
-    proteinForm.uploadList = files.slice(-1)
-    const file = proteinForm.uploadList[0]
-    proteinForm.fileName = file?.name ? String(file.name) : ''
-    if (!proteinForm.fileName) {
-      proteinForm.fileId = ''
-    }
+  function handleSequenceFiles(files: UploadFile[]) {
+    proteinForm.uploadList = files
+    proteinForm.uploadedFileId = ''
   }
 
   async function uploadSequenceFile(): Promise<string | null> {
+    if (proteinForm.uploadedFileId) {
+      return proteinForm.uploadedFileId
+    }
     const file = proteinForm.uploadList[0]?.originFileObj
     if (!file) {
       return null
     }
     try {
-      const response = await uploadFile(file)
+      const response = await uploadFile(file as File)
+      // 上传成功后缓存 file_id：后续创建蛋白失败重试时不再重复上传同一文件。
+      proteinForm.uploadedFileId = response.data.id
       return response.data.id
     } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.uploadFailed')))
+      proteinSubmitError.value = resolveTargetErrorMessage(cause, t('targets.detail.uploadFailed'))
       return null
     }
   }
 
   async function handleCreateProtein() {
-    const name = proteinForm.name.trim()
-    if (!name) {
-      message.warning(t('targets.detail.nameRequired'))
+    if (savingProtein.value) {
       return
     }
-    if (!proteinForm.sequence.trim() && proteinForm.uploadList.length === 0) {
-      message.warning(t('targets.detail.sequenceRequired'))
+    const validation = validateProteinForm({
+      name: proteinForm.name,
+      sequenceText: proteinForm.sequence,
+      hasSequenceFile: proteinForm.uploadList.length > 0
+    })
+    proteinFieldErrors.proteinName = validation.name ?? ''
+    proteinFieldErrors.sequence = validation.sequence ?? ''
+    if (validation.name || validation.sequence) {
       return
     }
 
     savingProtein.value = true
+    proteinSubmitError.value = ''
     try {
       let fileId: string | undefined
       if (!proteinForm.sequence.trim()) {
@@ -402,16 +438,20 @@
         fileId = uploaded
       }
 
-      const payload = proteinForm.sequence.trim()
-        ? { name, sequence: proteinForm.sequence.trim(), source: 'MANUAL' }
-        : { name, file_id: fileId, source: 'IMPORT' }
-
+      const payload = buildProteinCreatePayload({
+        name: proteinForm.name,
+        sequenceText: proteinForm.sequence,
+        fileId
+      })
       await createProtein(targetId.value, payload)
       proteinModalOpen.value = false
       message.success(t('targets.detail.addSuccess'))
       await load()
     } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.addFailed')))
+      proteinSubmitError.value = resolveTargetErrorMessage(
+        cause,
+        t('targets.detail.addFailed')
+      )
     } finally {
       savingProtein.value = false
     }
@@ -604,7 +644,7 @@
     font-size: @font-size-xs;
   }
 
-  .protein-form {
-    padding-top: @spacing-sm;
+  .form-alert {
+    margin-bottom: @spacing-sm;
   }
 </style>

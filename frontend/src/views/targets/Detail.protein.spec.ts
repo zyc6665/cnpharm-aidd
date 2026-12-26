@@ -1,0 +1,227 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Detail from './Detail.vue'
+
+enableAutoUnmount(afterEach)
+
+const routeState = reactive({
+  path: '/targets/t-1',
+  params: { targetId: 't-1' } as Record<string, string>,
+  query: {} as Record<string, unknown>
+})
+
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() })
+}))
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key} ${Object.values(params).join(' ')}` : key
+  })
+}))
+
+vi.mock('ant-design-vue', () => ({
+  message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }
+}))
+
+const apiMocks = vi.hoisted(() => ({
+  getTarget: vi.fn(),
+  listStructures: vi.fn(),
+  createProtein: vi.fn(),
+  importStructure: vi.fn(),
+  prepareStructure: vi.fn()
+}))
+const fileMocks = vi.hoisted(() => ({ uploadFile: vi.fn() }))
+
+vi.mock('@/api/targets', () => apiMocks)
+vi.mock('@/api/files', () => fileMocks)
+
+const stubs = {
+  RouterLink: { props: ['to'], template: '<a><slot /></a>' },
+  AppBackLink: true,
+  ResourceProjectBanner: true,
+  ProjectWorkspaceNav: true,
+  AppPageHeader: {
+    props: ['title'],
+    template: '<div><span>{{ title }}</span><slot name="actions" /></div>'
+  },
+  AppErrorState: true,
+  AppEmptyState: { template: '<div><slot /></div>' },
+  AppDescriptionList: true,
+  SkeletonDetail: true,
+  AModal: {
+    props: ['open', 'title', 'confirmLoading', 'okText', 'cancelText'],
+    emits: ['ok', 'cancel'],
+    template: `<div v-if="open" data-testid="modal">
+      <button type="button" data-testid="modal-ok" @click="$emit('ok')">{{ okText }}</button>
+      <button type="button" data-testid="modal-cancel" @click="$emit('cancel')">{{ cancelText }}</button>
+      <slot />
+    </div>`
+  },
+  AForm: { template: '<form><slot /></form>' },
+  AFormItem: {
+    props: ['label', 'validateStatus', 'help', 'required'],
+    template: '<div class="form-item"><span class="help">{{ help }}</span><slot /></div>'
+  },
+  AInput: {
+    props: ['value', 'disabled', 'placeholder'],
+    emits: ['update:value'],
+    template: `<input :value="value" :disabled="disabled" @input="$emit('update:value', $event.target.value)" />`
+  },
+  ATextarea: {
+    props: ['value', 'disabled', 'placeholder', 'rows'],
+    emits: ['update:value'],
+    template: `<textarea :value="value" :disabled="disabled" @input="$emit('update:value', $event.target.value)" />`
+  },
+  AButton: {
+    props: ['disabled', 'loading', 'type'],
+    emits: ['click'],
+    template: '<button type="button" :disabled="disabled || loading" @click="$emit(\'click\', $event)"><slot /></button>'
+  },
+  ACheckbox: {
+    props: ['checked', 'disabled'],
+    emits: ['update:checked'],
+    template: '<input type="checkbox" :checked="checked" @change="$emit(\'update:checked\', $event.target.checked)" />'
+  },
+  AUpload: {
+    props: ['fileList', 'disabled'],
+    emits: ['update:fileList'],
+    methods: {
+      selectFile(this: { $emit: (e: string, v: unknown) => void }) {
+        this.$emit('update:fileList', [
+          { name: 'seq.fasta', originFileObj: { name: 'seq.fasta' } }
+        ])
+      }
+    },
+    template: '<button type="button" data-testid="fake-upload-select" @click="selectFile"><slot /></button>'
+  },
+  AAlert: {
+    props: ['type', 'message', 'description'],
+    template: '<div role="alert">{{ message }} {{ description }}</div>'
+  },
+  ASpin: { template: '<div><slot /></div>' }
+}
+
+function renderDetail() {
+  return mount(Detail, { global: { stubs } })
+}
+
+describe('Detail 新增蛋白表单 (U11)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMocks.getTarget.mockResolvedValue({
+      data: {
+        id: 't-1',
+        project_id: 'project-1',
+        name: 'EGFR',
+        target_type: 'PROTEIN',
+        created_at: '2026-01-01T00:00:00',
+        proteins: []
+      }
+    })
+    apiMocks.listStructures.mockResolvedValue({ data: { items: [] } })
+    apiMocks.createProtein.mockResolvedValue({
+      data: { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD', sequence: 'ACDE' }
+    })
+    fileMocks.uploadFile.mockResolvedValue({ data: { id: 'file-seq-1' } })
+  })
+
+  it('空输入就地提示，同时给文本与文件时要求二选一', async () => {
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="add-protein-button"]').trigger('click')
+
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="protein-name-item"]').text()).toContain(
+      'targets.detail.nameRequired'
+    )
+    expect(wrapper.get('[data-testid="protein-sequence-item"]').text()).toContain(
+      'targets.detail.sequenceRequired'
+    )
+    expect(apiMocks.createProtein).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue('ACDEFG')
+    await wrapper.get('[data-testid="fake-upload-select"]').trigger('click')
+    expect(wrapper.get('[data-testid="protein-sequence-item"]').text()).toContain(
+      'targets.detail.sequenceExclusive'
+    )
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.createProtein).not.toHaveBeenCalled()
+    expect(fileMocks.uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('文本方式提交调用 createProtein(MANUAL)', async () => {
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="add-protein-button"]').trigger('click')
+    await wrapper.get('[data-testid="protein-name-input"]').setValue(' EGFR-KD ')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue(' ACDEFG ')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.createProtein).toHaveBeenCalledWith('t-1', {
+      name: 'EGFR-KD',
+      sequence: 'ACDEFG',
+      source: 'MANUAL'
+    })
+    expect(fileMocks.uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('文件方式：上传成功后蛋白保存失败，重试不重复上传并保留输入', async () => {
+    apiMocks.createProtein
+      .mockRejectedValueOnce({ response: { data: { message: '保存失败原因' } } })
+      .mockResolvedValueOnce({ data: { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD' } })
+
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="add-protein-button"]').trigger('click')
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="fake-upload-select"]').trigger('click')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(fileMocks.uploadFile).toHaveBeenCalledTimes(1)
+    expect(apiMocks.createProtein).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="modal"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="protein-submit-error"]').text()).toContain('保存失败原因')
+
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(fileMocks.uploadFile).toHaveBeenCalledTimes(1)
+    expect(apiMocks.createProtein).toHaveBeenCalledTimes(2)
+    expect(apiMocks.createProtein).toHaveBeenLastCalledWith('t-1', {
+      name: 'EGFR-KD',
+      file_id: 'file-seq-1',
+      source: 'IMPORT'
+    })
+    expect(wrapper.find('[data-testid="modal"]').exists()).toBe(false)
+  })
+
+  it('连续点击保存只发一次创建请求', async () => {
+    let resolveCreate!: (value: unknown) => void
+    apiMocks.createProtein.mockImplementationOnce(
+      () => new Promise(resolve => { resolveCreate = resolve })
+    )
+
+    const wrapper = renderDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="add-protein-button"]').trigger('click')
+    await wrapper.get('[data-testid="protein-name-input"]').setValue('EGFR-KD')
+    await wrapper.get('[data-testid="protein-sequence-input"]').setValue('ACDEFG')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+    await wrapper.get('[data-testid="modal-ok"]').trigger('click')
+
+    expect(apiMocks.createProtein).toHaveBeenCalledTimes(1)
+    resolveCreate({ data: { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD' } })
+    await flushPromises()
+    expect(apiMocks.createProtein).toHaveBeenCalledTimes(1)
+  })
+})
