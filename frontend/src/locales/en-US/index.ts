@@ -1299,6 +1299,7 @@ export default {
       unselect: 'Unselect',
       selectSuccess: 'Pocket selected',
       selectFailed: 'Failed to select pocket',
+      selectUnconfirmed: 'Pocket selection was submitted, but the list refresh could not be confirmed; refresh to verify',
       selectedBadge: 'Selected',
       notSelected: 'Not selected',
       multipleSelected: 'Multiple pockets are marked selected, please select one again',

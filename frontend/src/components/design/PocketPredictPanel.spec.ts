@@ -136,4 +136,59 @@ describe('PocketPredictPanel', () => {
     await flushPromises()
     expect(switching.emitted('selected')).toBeUndefined()
   })
+
+  it('重拉结果与所选不符时不 emit 旧口袋并提示未确认', async () => {
+    const { listPockets, selectPocket } = await import('@/api/targets')
+    vi.mocked(listPockets).mockReset()
+    vi.mocked(listPockets).mockImplementation(async () => ({
+      data: {
+        items: [
+          { id: 'a', rank: 1, score: 0.9, selected: true },
+          { id: 'b', rank: 2, score: 0.5, selected: false },
+        ],
+      },
+    }) as never)
+    vi.mocked(selectPocket).mockReset()
+    vi.mocked(selectPocket).mockResolvedValue({ data: { id: 'b', selected: true } } as never)
+
+    const w = mount(PocketPredictPanel, {
+      props: { structureId: 's1', projectId: 'p1' },
+      global: { plugins: [i18n], stubs }
+    })
+    await flushPromises()
+    await w.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(selectPocket).toHaveBeenCalledWith('b', true)
+    expect(w.emitted('selected')).toBeUndefined()
+    expect(w.text()).toContain(i18n.global.t('targets.pockets.selectUnconfirmed'))
+  })
+
+  it('选定后重拉失败时不 emit 旧口袋并提示未确认', async () => {
+    const { listPockets, selectPocket } = await import('@/api/targets')
+    vi.mocked(listPockets).mockReset()
+    vi.mocked(listPockets)
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            { id: 'a', rank: 1, score: 0.9, selected: true },
+            { id: 'b', rank: 2, score: 0.5, selected: false },
+          ],
+        },
+      } as never)
+      .mockRejectedValueOnce(new Error('refresh failed'))
+    vi.mocked(selectPocket).mockReset()
+    vi.mocked(selectPocket).mockResolvedValue({ data: { id: 'b', selected: true } } as never)
+
+    const w = mount(PocketPredictPanel, {
+      props: { structureId: 's1', projectId: 'p1' },
+      global: { plugins: [i18n], stubs }
+    })
+    await flushPromises()
+    await w.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(w.emitted('selected')).toBeUndefined()
+    expect(w.text()).toContain(i18n.global.t('targets.pockets.selectUnconfirmed'))
+  })
 })

@@ -64,7 +64,15 @@
       @retry="retryProjectAccess"
     />
 
-    <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="panel-error" />  </div>
+    <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="panel-error" />
+    <a-alert
+      v-else-if="selectionUnconfirmed"
+      type="warning"
+      show-icon
+      :message="t('targets.pockets.selectUnconfirmed')"
+      class="panel-error"
+      data-testid="pocket-select-unconfirmed"
+    />  </div>
 </template>
 
 <script setup lang="ts">
@@ -93,7 +101,16 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const structureIdRef = toRef(props, 'structureId')
-const { sorted, loading, error, selectingId, selected, load, select } = useStructurePockets(structureIdRef)
+const {
+  sorted,
+  loading,
+  error,
+  selectingId,
+  selectionUnconfirmed,
+  selected,
+  load,
+  select
+} = useStructurePockets(structureIdRef)
 const { predicting, error: predictError, predict } = usePocketPrediction()
 const waiting = ref(false)
 const runError = ref('')
@@ -151,6 +168,7 @@ const columns = computed(() => [
 ])
 
 const errorText = computed(() => {
+  if (selectionUnconfirmed.value) return ''
   const code = runError.value || predictError.value || error.value
   if (!code) return ''
   if (code === 'select-failed') return t('targets.pockets.selectFailed')
@@ -216,7 +234,7 @@ async function handleSelect(pocket: PocketSummary): Promise<void> {
   if (result !== 'selected') return
   if (!stillCurrent()) return
   const current = selected.value
-  if (current) emit('selected', current)
+  if (current && current.id === pocket.id) emit('selected', current)
 }
 </script>
 

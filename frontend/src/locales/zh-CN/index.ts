@@ -1295,6 +1295,7 @@ export default {
       unselect: '取消选定',
       selectSuccess: '口袋已选定',
       selectFailed: '口袋选定失败',
+      selectUnconfirmed: '口袋选定请求已提交，但列表刷新未确认，请刷新核实',
       selectedBadge: '已选定',
       notSelected: '未选定',
       multipleSelected: '检测到多个已选定的口袋，请重新选定一个',

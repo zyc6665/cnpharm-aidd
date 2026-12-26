@@ -26,7 +26,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('ant-design-vue', () => ({
-  message: { success: vi.fn(), error: vi.fn() },
+  message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }))
 
 vi.mock('@/api/targets', () => ({
@@ -209,5 +209,50 @@ describe('Pockets.vue handoff', () => {
     await flushPromises()
     expect(message.success).not.toHaveBeenCalled()
     expect(message.error).not.toHaveBeenCalled()
+  })
+
+  it('重拉结果与所选不一致时提示未确认而非成功', async () => {
+    listPocketsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'pk-1', rank: 1, score: 0.92, selected: true },
+          { id: 'pk-2', rank: 2, score: 0.5, selected: false },
+        ],
+      },
+    })
+    selectPocketMock.mockResolvedValue({ data: { id: 'pk-2', selected: true } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(selectPocketMock).toHaveBeenCalledWith('pk-2', true)
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.warning).toHaveBeenCalledWith('targets.pockets.selectUnconfirmed')
+  })
+
+  it('选定后重拉失败时提示未确认而非成功', async () => {
+    listPocketsMock
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            { id: 'pk-1', rank: 1, score: 0.92, selected: true },
+            { id: 'pk-2', rank: 2, score: 0.5, selected: false },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new Error('refresh failed'))
+    selectPocketMock.mockResolvedValue({ data: { id: 'pk-2', selected: true } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.warning).toHaveBeenCalledWith('targets.pockets.selectUnconfirmed')
   })
 })

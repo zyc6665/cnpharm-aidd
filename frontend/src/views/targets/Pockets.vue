@@ -204,6 +204,8 @@
     const result = await select(pocket.id)
     if (result === 'selected') {
       message.success(t('targets.pockets.selectSuccess'))
+    } else if (result === 'unconfirmed') {
+      message.warning(t('targets.pockets.selectUnconfirmed'))
     } else if (result === 'failed') {
       message.error(resolveTargetErrorMessage(undefined, t('targets.pockets.selectFailed')))
     }

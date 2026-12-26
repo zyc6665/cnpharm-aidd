@@ -4,8 +4,11 @@ import { findSelectedPocket, sortPocketsByScore } from '@/domain/targets'
 import { useRequestSequence } from '@/composables/useRequestSequence'
 import type { PocketSummary } from '@/types/targets'
 
-/** 选定操作的结果：调用方只在 selected 时提示成功，busy/stale 一律静默。 */
-export type PocketSelectResult = 'selected' | 'busy' | 'stale' | 'failed'
+/** 列表加载结果：选定后的重拉必须确认确实加载成功，不能吞掉失败或被新请求抢先。 */
+export type PocketLoadResult = 'loaded' | 'stale' | 'failed'
+
+/** 选定操作的结果：调用方只在 selected 时确认成功；busy/stale 静默，unconfirmed 需提示未确认。 */
+export type PocketSelectResult = 'selected' | 'busy' | 'stale' | 'failed' | 'unconfirmed'
 
 /**
  * 某结构下的口袋列表 + 选定（供既有 Pockets 页与「上游接力条」同源复用）。
@@ -19,39 +22,53 @@ export function useStructurePockets(structureId: Ref<string>) {
   const loading: Ref<boolean> = ref(false)
   const error: Ref<string> = ref('')
   const selectingId: Ref<string> = ref('')
+  /** 选定请求已被接受、但重拉失败/过期/结果不符时的未确认反馈。 */
+  const selectionUnconfirmed: Ref<boolean> = ref(false)
   const listRequests = useRequestSequence()
   const selectRequests = useRequestSequence()
 
-  // 切换结构：旧结构上的选定回执作废，并释放旧结构的在途锁（旧 finally 不再有清理权）。
-  watch(structureId, () => {
-    selectRequests.invalidate()
-    selectingId.value = ''
-  })
+  // 切换结构：同步清空旧结构列表与反馈，旧选定/加载回执全部作废，并释放旧结构的在途锁。
+  watch(
+    structureId,
+    () => {
+      selectRequests.invalidate()
+      listRequests.invalidate()
+      selectingId.value = ''
+      loading.value = false
+      error.value = ''
+      selectionUnconfirmed.value = false
+      pockets.value = []
+    },
+    { flush: 'sync' }
+  )
 
   const sorted: ComputedRef<PocketSummary[]> = computed(() => sortPocketsByScore(pockets.value))
   const selected: ComputedRef<PocketSummary | null> = computed(() => findSelectedPocket(pockets.value))
 
-  async function load(): Promise<void> {
+  async function load(): Promise<PocketLoadResult> {
     const requestedStructureId = structureId.value
     if (!requestedStructureId) {
-      return
+      return 'stale'
     }
     const requestSeq = listRequests.next()
     loading.value = true
     error.value = ''
+    selectionUnconfirmed.value = false
     try {
       const response = await listPockets(requestedStructureId)
       // 路由切换结构后迟到的旧响应不能覆盖新结构的数据。
       if (!listRequests.isCurrent(requestSeq) || requestedStructureId !== structureId.value) {
-        return
+        return 'stale'
       }
       pockets.value = response.data.items
+      return 'loaded'
     } catch {
       if (!listRequests.isCurrent(requestSeq) || requestedStructureId !== structureId.value) {
-        return
+        return 'stale'
       }
       error.value = 'load-failed'
       pockets.value = []
+      return 'failed'
     } finally {
       if (listRequests.isCurrent(requestSeq)) {
         loading.value = false
@@ -70,14 +87,20 @@ export function useStructurePockets(structureId: Ref<string>) {
     const selectSeq = selectRequests.next()
     selectingId.value = pocketId
     error.value = ''
+    selectionUnconfirmed.value = false
     try {
       await selectPocket(pocketId, true)
       if (!selectRequests.isCurrent(selectSeq) || requestedStructureId !== structureId.value) {
         return 'stale'
       }
-      await load()
+      const reloadResult = await load()
       if (!selectRequests.isCurrent(selectSeq) || requestedStructureId !== structureId.value) {
         return 'stale'
+      }
+      // 重拉失败、被新请求抢先或结果与用户所选的 pocket 不符：不能报告已确认。
+      if (reloadResult !== 'loaded' || selected.value?.id !== pocketId) {
+        selectionUnconfirmed.value = true
+        return 'unconfirmed'
       }
       return 'selected'
     } catch {
@@ -93,5 +116,15 @@ export function useStructurePockets(structureId: Ref<string>) {
     }
   }
 
-  return { pockets, sorted, selected, loading, error, selectingId, load, select }
+  return {
+    pockets,
+    sorted,
+    selected,
+    loading,
+    error,
+    selectingId,
+    selectionUnconfirmed,
+    load,
+    select
+  }
 }
