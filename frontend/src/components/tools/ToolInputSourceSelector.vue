@@ -27,7 +27,11 @@
       </a-radio-group>
     </div>
 
-    <div v-if="activeValue" class="tool-input-source__body" :data-source="activeValue">
+    <div
+      v-if="activeValue && ($slots[activeValue] || (sourceEmpty && emptyHint))"
+      class="tool-input-source__body"
+      :data-source="activeValue"
+    >
       <p
         v-if="sourceEmpty && emptyHint"
         class="tool-input-source__empty"
