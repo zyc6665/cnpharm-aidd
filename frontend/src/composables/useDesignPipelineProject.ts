@@ -349,13 +349,15 @@ export function useDesignPipelineProject() {
     }
   )
 
+  const projectIdsKey = computed(() => projects.value.map(project => project.id).join('\u0000'))
+
   // 项目列表刷新/重试成功（或失败状态结束）后：校验当前直链项目，或为无 project_id 补默认项目。
+  // 监听项目 ID 集合而非仅长度：列表同长度换项/移除当前项目时必须重新校验，不能沿用旧的 valid。
   watch(
-    [() => projects.value.length, projectsLoading, projectsError],
+    [projectIdsKey, projectsLoading, projectsError],
     () => {
       if (unmounted || !isDesignRoute() || projectsLoading.value) return
       if (projectId.value) {
-        if (projectAccess.value === 'valid') return
         if (projectsError.value) return
         const access = getProjectAccess(projectId.value)
         if (access === 'invalid') {
@@ -365,9 +367,17 @@ export function useDesignPipelineProject() {
           }
           return
         }
-        if (access === 'unconfirmed') return
-        projectAccess.value = 'valid'
-        if (!stage.value && !stageLoading.value) void loadStage(projectId.value)
+        if (access === 'unconfirmed') {
+          if (projectAccess.value !== 'unconfirmed') {
+            resetProjectScopedState()
+            projectAccess.value = 'unconfirmed'
+          }
+          return
+        }
+        if (projectAccess.value !== 'valid') {
+          projectAccess.value = 'valid'
+          if (!stage.value && !stageLoading.value) void loadStage(projectId.value)
+        }
         return
       }
       if (projectsError.value) return

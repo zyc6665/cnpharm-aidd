@@ -439,4 +439,80 @@ describe('Pipeline 真实路由行为', () => {
     expect(hrefs.length).toBe(7)
     for (const href of hrefs) expect(href).toContain('project_id=p1')
   })
+
+  it('复审 项目列表刷新移除原有效项目后不再当有效，提示不可用并隐藏入口', async () => {
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+    expect(shortcutHrefs(w).length).toBe(7)
+
+    vi.mocked(listProjects).mockResolvedValue({ data: { items: [projects[1]] } } as never)
+    await refreshActiveProjects()
+    await settle()
+
+    expect(router.currentRoute.value.query.project_id).toBe('p1')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-shortcuts"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="design-stage-card"]').length).toBe(0)
+  })
+
+  it('复审 项目列表同长度换项时也会重新校验，不能因提前 return 继续把旧项目当有效', async () => {
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [projects[0], projects[1]] }
+    } as never)
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+    expect(shortcutHrefs(w).length).toBe(7)
+
+    // 同长度（2 项）但 p1 已被替换成 p3。
+    vi.mocked(listProjects).mockResolvedValue({
+      data: { items: [projects[1], projects[2]] }
+    } as never)
+    await refreshActiveProjects()
+    await settle()
+
+    expect(router.currentRoute.value.query.project_id).toBe('p1')
+    expect(w.find('[data-testid="design-pipeline-invalid-project"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-shortcuts"]').exists()).toBe(false)
+  })
+
+  it('复审 项目列表失败与阶段失败分开：阶段 503 仍保留七入口，重试阶段不影响列表提示', async () => {
+    const router = createTestRouter()
+    await router.push({ path: '/design', query: { project_id: 'p1' } })
+    await router.isReady()
+    const w = mountPipeline(router)
+    await settle()
+
+    vi.mocked(listProjects).mockRejectedValueOnce({
+      response: { data: { message: '项目列表暂时不可用' } }
+    })
+    await refreshActiveProjects()
+    await settle()
+
+    vi.mocked(getProjectStage).mockRejectedValueOnce({
+      response: { data: { message: '阶段统计暂时不可用' } }
+    })
+    await w.find('select').setValue('p2')
+    await settle()
+
+    expect(w.find('[data-testid="design-pipeline-projects-warning"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-error"]').text()).toContain('阶段统计暂时不可用')
+    let hrefs = shortcutHrefs(w)
+    expect(hrefs.length).toBe(7)
+    for (const href of hrefs) expect(href).toContain('project_id=p2')
+
+    vi.mocked(getProjectStage).mockResolvedValue(stagePayload(4) as never)
+    await w.find('[data-testid="design-pipeline-retry"]').trigger('click')
+    await settle()
+    expect(w.findAll('[data-testid="design-stage-card"]').length).toBe(5)
+    expect(w.find('[data-testid="design-pipeline-projects-warning"]').exists()).toBe(true)
+    hrefs = shortcutHrefs(w)
+    expect(hrefs.length).toBe(7)
+    for (const href of hrefs) expect(href).toContain('project_id=p2')
+  })
 })
