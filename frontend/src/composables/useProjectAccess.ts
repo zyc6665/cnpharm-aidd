@@ -1,6 +1,7 @@
 import { computed, ref, toValue, watch, type ComputedRef, type MaybeRef, type Ref } from 'vue'
 import { listProjects } from '@/api/projects'
 import {
+  PROJECT_ACCESS_REASON_KEYS,
   resolveProjectAccessState,
   type ProjectAccessState,
   type ProjectAccessStatus,
@@ -33,6 +34,13 @@ export interface UseProjectAccessResult {
   allowed: ComputedRef<boolean>
   blockedReasonKey: ComputedRef<string>
   retryable: ComputedRef<boolean>
+  /** 同项目的 write 动作（带 project_id 上传项目文件、写靶点/结构）判定，与 action 独立。 */
+  writeStatus: ComputedRef<ProjectAccessStatus>
+  writeAccess: ComputedRef<ProjectAccessState>
+  canWrite: ComputedRef<boolean>
+  /** 项目内文件上传被阻断时的原因（运行时角色不足映射为 uploadWriteForbidden）；可上传时为 ''。 */
+  uploadWriteBlockedReasonKey: ComputedRef<string>
+  uploadWriteRetryable: ComputedRef<boolean>
   loadProjects: () => Promise<void>
   retry: () => Promise<void>
 }
@@ -98,6 +106,24 @@ export function useProjectAccess(options: UseProjectAccessOptions): UseProjectAc
     })
   )
 
+  const writeAccess = computed<ProjectAccessState>(() =>
+    resolveProjectAccessState({
+      projectId: projectId.value,
+      project: project.value,
+      loading: loading.value,
+      loadFailed: loadFailed.value,
+      loaded: loaded.value,
+      action: 'write',
+      required: required.value
+    })
+  )
+  const uploadWriteBlockedReasonKey = computed(() => {
+    const state = writeAccess.value
+    if (state.allowed) return ''
+    if (state.status === 'forbidden') return 'tools.access.uploadWriteForbidden'
+    return state.reasonKey || PROJECT_ACCESS_REASON_KEYS.unknown
+  })
+
   watch(projectId, id => {
     if (!id) return
     if (projects.value.some(item => item.id === id)) return
@@ -121,6 +147,11 @@ export function useProjectAccess(options: UseProjectAccessOptions): UseProjectAc
     allowed: computed(() => access.value.allowed),
     blockedReasonKey: computed(() => access.value.reasonKey),
     retryable: computed(() => access.value.retryable),
+    writeStatus: computed(() => writeAccess.value.status),
+    writeAccess,
+    canWrite: computed(() => writeAccess.value.allowed),
+    uploadWriteBlockedReasonKey,
+    uploadWriteRetryable: computed(() => writeAccess.value.retryable),
     loadProjects,
     retry: loadProjects
   }

@@ -965,4 +965,129 @@ describe('MdSubmit', () => {
     expect(nav.push).not.toHaveBeenCalled()
     expect(vm.submitting).toBe(false)
   })
+
+  it('blocks project-scoped protein upload for run-only role and recalculates on project/source switch', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [
+        { id: 'p1', name: 'Runner Project', role: 'runner', status: 'active' },
+        { id: 'p3', name: 'Editor Project', role: 'editor', status: 'active' }
+      ] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; targetId?: string; proteinId?: string; structureId?: string }
+      structures: typeof structure[]
+      proteinSource: 'project' | 'upload'
+      uploadedProteinFileId: string | null
+      canSubmit: boolean
+      handleProteinBeforeUpload: (file: File) => Promise<boolean>
+      handleProjectSelect: (value: unknown) => void
+      handleSubmit: () => Promise<void>
+    }
+    vm.form.projectId = 'p1'
+    vm.form.targetId = 't1'
+    vm.form.proteinId = 'pr1'
+    vm.structures = [structure]
+    vm.form.structureId = 's1'
+    await flushPromises()
+
+    // 项目结构来源只需要 run：runner 可提交，不显示无写入权限提示。
+    expect(vm.canSubmit).toBe(true)
+    expect(wrapper.find('[data-testid="md-upload-write-notice"]').exists()).toBe(false)
+
+    // 切到本地上传来源：项目内上传需要 write，就地提示并阻断上传与提交。
+    vm.proteinSource = 'upload'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="md-upload-write-notice"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+    expect(wrapper.find('[data-testid="md-submit-missing-hint"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+    expect(vm.canSubmit).toBe(false)
+
+    const pdb = new File(['ATOM'], 'runner.pdb')
+    expect(await vm.handleProteinBeforeUpload(pdb)).toBe(false)
+    expect(api.uploadFile).not.toHaveBeenCalled()
+    expect(feedback.warning).toHaveBeenCalledWith('tools.access.uploadWriteForbidden')
+    await vm.handleSubmit()
+    expect(api.submitMdTask).not.toHaveBeenCalled()
+
+    // 切到 editor 项目后重新计算：上传放行并带上新 project_id。
+    vm.handleProjectSelect('p3')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="md-upload-write-notice"]').exists()).toBe(false)
+    expect(await vm.handleProteinBeforeUpload(pdb)).toBe(false)
+    expect(api.uploadFile).toHaveBeenCalledTimes(1)
+    expect(api.uploadFile.mock.calls[0]![1]).toEqual({ project_id: 'p3' })
+    expect(vm.uploadedProteinFileId).toBe('lig-file-1')
+
+    // 切回 runner 项目：清掉旧上传并重新禁用提交。
+    api.uploadFile.mockClear()
+    vm.handleProjectSelect('p1')
+    await flushPromises()
+    expect(vm.uploadedProteinFileId).toBeNull()
+    expect(wrapper.find('[data-testid="md-upload-write-notice"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+    expect(vm.canSubmit).toBe(false)
+  })
+
+  it('keeps ligand local upload (private file) allowed for run-only role', async () => {
+    nav.query = { project_id: 'p1' }
+    api.listProjects.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Runner Project', role: 'runner', status: 'active' }] }
+    })
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string; targetId?: string; proteinId?: string; structureId?: string }
+      structures: typeof structure[]
+      ligandSource: 'upload' | 'artifact'
+      ligandFileId: string | null
+      uploadingLigand: boolean
+      canSubmit: boolean
+      handleLigandBeforeUpload: (file: File) => Promise<boolean>
+      handleSubmit: () => Promise<void>
+    }
+    vm.form.projectId = 'p1'
+    vm.form.targetId = 't1'
+    vm.form.proteinId = 'pr1'
+    vm.structures = [structure]
+    vm.form.structureId = 's1'
+    vm.ligandSource = 'upload'
+    await flushPromises()
+
+    await vm.handleLigandBeforeUpload(new File(['mol'], 'lig.sdf'))
+    await flushPromises()
+    expect(api.uploadFile).toHaveBeenCalledTimes(1)
+    expect(api.uploadFile.mock.calls[0]!.length).toBe(1)
+    expect(vm.ligandFileId).toBe('lig-file-1')
+    expect(vm.uploadingLigand).toBe(false)
+    expect(vm.canSubmit).toBe(true)
+    await vm.handleSubmit()
+    expect(api.submitMdTask).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', ligandFileId: 'lig-file-1' })
+    )
+  })
+
+  it('leaves private upload without a project unchanged', async () => {
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      form: { projectId?: string }
+      proteinSource: 'project' | 'upload'
+      uploadedProteinFileId: string | null
+      handleProteinBeforeUpload: (file: File) => Promise<boolean>
+    }
+    vm.form.projectId = undefined
+    vm.proteinSource = 'upload'
+    await flushPromises()
+    expect(await vm.handleProteinBeforeUpload(new File(['ATOM'], 'private.pdb'))).toBe(false)
+    expect(api.uploadFile).toHaveBeenCalledTimes(1)
+    expect(api.uploadFile.mock.calls[0]![1]).toEqual({ project_id: undefined })
+    expect(vm.uploadedProteinFileId).toBe('lig-file-1')
+  })
 })

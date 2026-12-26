@@ -1358,6 +1358,7 @@ export default {
       projectUnknown: 'Unable to confirm project access — please retry',
       runForbidden: 'Your project role cannot submit tasks (runner or above required)',
       writeForbidden: 'Your project role cannot submit (editor or owner required)',
+      uploadWriteForbidden: 'Your project role cannot upload files into this project (editor or owner required). Reuse existing project files/artifacts or switch projects.',
       toolUnknown: 'Unable to confirm tool availability — please retry',
       toolUnavailable: 'This tool is unavailable or not accessible',
       retry: 'Retry'

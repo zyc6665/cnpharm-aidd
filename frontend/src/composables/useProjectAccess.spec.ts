@@ -152,4 +152,57 @@ describe('useProjectAccess', () => {
     await flushPromises()
     expect(access.status.value).toBe('allowed')
   })
+
+  it('splits run and write roles for project-scoped uploads (runner run-only vs editor/owner)', async () => {
+    const loader = vi.fn().mockResolvedValue([
+      project('p-runner', 'runner'),
+      project('p-editor', 'editor'),
+      project('p-viewer', 'viewer')
+    ])
+    const projectId = ref('p-runner')
+    const access = useProjectAccess({ projectId, loader })
+    await flushPromises()
+
+    expect(access.status.value).toBe('allowed')
+    expect(access.allowed.value).toBe(true)
+    expect(access.canWrite.value).toBe(false)
+    expect(access.writeStatus.value).toBe('forbidden')
+    expect(access.uploadWriteBlockedReasonKey.value).toBe('tools.access.uploadWriteForbidden')
+    expect(access.uploadWriteRetryable.value).toBe(true)
+
+    projectId.value = 'p-editor'
+    await flushPromises()
+    expect(access.canWrite.value).toBe(true)
+    expect(access.uploadWriteBlockedReasonKey.value).toBe('')
+
+    projectId.value = 'p-viewer'
+    await flushPromises()
+    expect(access.allowed.value).toBe(false)
+    expect(access.canWrite.value).toBe(false)
+    expect(access.uploadWriteBlockedReasonKey.value).toBe('tools.access.uploadWriteForbidden')
+  })
+
+  it('blocks project-scoped uploads while loading/after failure but leaves no-project usage alone', async () => {
+    const loader = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce([project('p1', 'runner')])
+    const access = useProjectAccess({ projectId: 'p1', loader })
+    await flushPromises()
+    expect(access.canWrite.value).toBe(false)
+    expect(access.uploadWriteBlockedReasonKey.value).toBe('tools.access.projectUnknown')
+
+    await Promise.all([access.retry()])
+    await flushPromises()
+    expect(access.uploadWriteBlockedReasonKey.value).toBe('tools.access.uploadWriteForbidden')
+
+    const noProject = useProjectAccess({
+      projectId: '',
+      required: false,
+      loader: vi.fn().mockResolvedValue([])
+    })
+    await flushPromises()
+    expect(noProject.canWrite.value).toBe(true)
+    expect(noProject.uploadWriteBlockedReasonKey.value).toBe('')
+  })
 })

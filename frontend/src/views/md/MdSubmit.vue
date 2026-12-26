@@ -99,14 +99,27 @@
             </template>
               <template #upload>
             <a-form-item :label="t('md.submit.proteinUploadLabel')" required>
+            <ToolAccessNotice
+              v-if="uploadWriteBlockedReasonKey"
+              :reason-key="uploadWriteBlockedReasonKey"
+              :retryable="uploadWriteRetryable"
+              :retrying="projectAccessLoading"
+              test-id="md-upload-write-notice"
+              retry-test-id="md-upload-write-retry"
+              @retry="retryUploadWriteAccess"
+            />
             <div class="md-submit__ligand-row">
               <a-upload
                 :before-upload="handleProteinBeforeUpload"
                 :show-upload-list="false"
                 :accept="PROTEIN_ACCEPT"
-                :disabled="submitting || uploadingProtein"
+                :disabled="submitting || uploadingProtein || projectFileUploadBlocked"
               >
-                <a-button :loading="uploadingProtein" :disabled="submitting" data-testid="md-protein-upload-btn">
+                <a-button
+                  :loading="uploadingProtein"
+                  :disabled="submitting || projectFileUploadBlocked"
+                  data-testid="md-protein-upload-btn"
+                >
                   {{ t('md.submit.proteinUploadButton') }}
                 </a-button>
               </a-upload>
@@ -522,6 +535,15 @@
   })
   const projects = projectAccess.projects
   const projectAccessLoading = projectAccess.loading
+  /** 带 project_id 上传项目文件需要 write（editor/owner）；仅 run 的角色就地提示并阻断上传。 */
+  const uploadWriteBlockedReasonKey = computed(() =>
+    form.projectId ? projectAccess.uploadWriteBlockedReasonKey.value : ''
+  )
+  const projectFileUploadBlocked = computed(() => Boolean(uploadWriteBlockedReasonKey.value))
+  const uploadWriteRetryable = projectAccess.uploadWriteRetryable
+  async function retryUploadWriteAccess(): Promise<void> {
+    await projectAccess.retry()
+  }
   const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
   const ligandSourceOptions = computed(() =>
     buildToolInputSourceOptions([
@@ -894,6 +916,9 @@
   const submitMissingHint = computed(() => {
     if (submitBlockedReasonKey.value) return ''
     if (!form.projectId) return t('md.submit.projectRequired')
+    if (proteinSource.value === 'upload' && projectFileUploadBlocked.value) {
+      return t(uploadWriteBlockedReasonKey.value)
+    }
     if (!complexFileId.value) {
       return t(
         proteinSource.value === 'upload'
@@ -912,6 +937,7 @@
       Boolean(form.projectId && complexFileId.value) &&
       projectAccess.allowed.value &&
       toolStatus.value === 'ready' &&
+      !(proteinSource.value === 'upload' && projectFileUploadBlocked.value) &&
       validateParameters(parameterSchema.value, formParams.value).length === 0
   )
 
@@ -1295,6 +1321,10 @@
   }
 
   async function handleProteinBeforeUpload(file: File): Promise<boolean> {
+    if (projectFileUploadBlocked.value) {
+      message.warning(t(uploadWriteBlockedReasonKey.value))
+      return false
+    }
     const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
     if (extension !== 'pdb') {
       message.error(t('md.submit.proteinFormatUnsupported'))
@@ -1374,6 +1404,10 @@
     if (submitting.value) return
     if (submitBlockedReasonKey.value) {
       message.warning(t(submitBlockedReasonKey.value))
+      return
+    }
+    if (proteinSource.value === 'upload' && projectFileUploadBlocked.value) {
+      message.warning(t(uploadWriteBlockedReasonKey.value))
       return
     }
     if (!form.projectId) {

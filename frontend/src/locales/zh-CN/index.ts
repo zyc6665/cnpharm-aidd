@@ -1354,6 +1354,7 @@ export default {
       projectUnknown: '无法确认当前项目权限，请重试',
       runForbidden: '当前项目角色无权提交任务（需要运行及以上权限）',
       writeForbidden: '当前项目角色无权提交（需要编辑及以上权限）',
+      uploadWriteForbidden: '当前项目角色无写入项目文件的权限（需要编辑及以上），请改用项目已有文件或产物，或更换项目。',
       toolUnknown: '无法确认工具是否可用，请重试',
       toolUnavailable: '当前工具不可用或无权访问',
       retry: '重试'
