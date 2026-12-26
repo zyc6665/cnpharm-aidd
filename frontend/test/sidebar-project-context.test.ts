@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   resolveActiveProjectId,
   resolveProjectSwitchTarget
@@ -11,21 +12,72 @@ function source(path: string): string {
 }
 
 describe('换项目时的落点', () => {
-  it('项目子页面：同名路由换参数，其余查询参数保留', () => {
+  it('项目子页面：同名路由换参数，只保留安全视图筛选，旧项目与资源参数不带入', () => {
     const target = resolveProjectSwitchTarget(
       {
         name: 'ProjectTargets',
         path: '/projects/old/targets',
         params: { projectId: 'old' },
-        query: { foo: '1' }
+        query: {
+          view: 'running',
+          status: 'succeeded',
+          project_id: 'old',
+          foo: '1',
+          file_id: 'file-old',
+          artifact_id: 'artifact-old',
+          target_id: 'target-old',
+          from: 'overview',
+          candidate_set_id: 'set-old'
+        }
       },
       'new'
     )
     expect(target).toEqual({
       name: 'ProjectTargets',
       params: { projectId: 'new' },
-      query: { foo: '1' }
+      query: { view: 'running', status: 'succeeded' }
     })
+  })
+
+  it('真实路由：同名项目子页面换项目后仅保留安全筛选，任意 query 与旧资源参数不复活', async () => {
+    const Empty = { template: '<div />' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/projects/:projectId', name: 'ProjectOverview', component: Empty },
+        { path: '/projects/:projectId/targets', name: 'ProjectTargets', component: Empty }
+      ]
+    })
+    await router.push({
+      path: '/projects/old/targets',
+      query: {
+        view: 'running',
+        status: 'succeeded',
+        project_id: 'old',
+        foo: '1',
+        file_id: 'file-old',
+        artifact_id: 'artifact-old',
+        target_id: 'target-old',
+        from: 'overview',
+        candidate_set_id: 'set-old'
+      }
+    })
+    const current = router.currentRoute.value
+    const target = resolveProjectSwitchTarget(
+      {
+        name: typeof current.name === 'string' ? current.name : null,
+        path: current.path,
+        params: current.params as Record<string, unknown>,
+        query: current.query as Record<string, unknown>
+      },
+      'new'
+    )
+    await router.push(target as Parameters<typeof router.push>[0])
+    const next = router.currentRoute.value
+    expect(next.name).toBe('ProjectTargets')
+    expect(next.params).toEqual({ projectId: 'new' })
+    expect(next.query).toEqual({ view: 'running', status: 'succeeded' })
+    expect(next.fullPath).toBe('/projects/new/targets?view=running&status=succeeded')
   })
 
   it('用查询参数携带项目的页面：只换查询参数', () => {
