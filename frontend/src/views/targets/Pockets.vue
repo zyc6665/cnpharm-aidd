@@ -4,7 +4,11 @@
       :fallback="backLink"
       :parent-label="t('targets.pockets.backToStructure')"
     />
-    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+    />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.pockets.title')" :subtitle="t('targets.pockets.subtitle')">
@@ -164,7 +168,9 @@
   const {
     projectId,
     mismatch,
+    ownershipUnknown,
     applyProject,
+    markUnknown,
     reset: resetProject
   } = useResourceProjectSync()
 
@@ -256,9 +262,9 @@
       // 资源归属优先于查询串：直接链接带错项目时纠正并提示。
       applyProject(resolvedProjectId)
     } catch {
-      // 上下文反查失败不阻塞口袋表格与残基查看
+      // 上下文反查失败不阻塞口袋表格与残基查看，但归属不能确认时需要清理不可信参数。
       if (requests.isCurrent(requestSeq)) {
-        resetProject()
+        markUnknown()
       }
     } finally {
       if (requests.isCurrent(requestSeq)) {

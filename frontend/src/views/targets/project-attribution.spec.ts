@@ -7,6 +7,7 @@ import PocketResidues from './PocketResidues.vue'
 import Pockets from './Pockets.vue'
 import Predict from './Predict.vue'
 import StructureDetail from './StructureDetail.vue'
+import StructureImportModal from '@/components/targets/StructureImportModal.vue'
 
 enableAutoUnmount(afterEach)
 
@@ -85,8 +86,8 @@ const AppBackLinkStub = {
 
 const ResourceProjectBannerStub = {
   name: 'ResourceProjectBanner',
-  props: ['projectId', 'mismatch'],
-  template: `<div data-testid="banner-stub" :data-project-id="projectId" :data-mismatch="String(Boolean(mismatch))" />`
+  props: ['projectId', 'mismatch', 'ownershipUnknown'],
+  template: `<div data-testid="banner-stub" :data-project-id="projectId" :data-mismatch="String(Boolean(mismatch))" :data-ownership-unknown="String(Boolean(ownershipUnknown))" />`
 }
 
 const commonStubs = {
@@ -164,7 +165,8 @@ function bannerProps(wrapper: ReturnType<typeof mountPage>) {
   const banner = wrapper.find('[data-testid="banner-stub"]')
   return {
     projectId: banner.attributes('data-project-id'),
-    mismatch: banner.attributes('data-mismatch')
+    mismatch: banner.attributes('data-mismatch'),
+    ownershipUnknown: banner.attributes('data-ownership-unknown')
   }
 }
 
@@ -211,7 +213,7 @@ describe('U10 跨页面项目归属', () => {
       path: '/targets/t-1',
       query: { project_id: 'project-real' }
     })
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     const links = wrapper.findAll('.router-link').map(link => link.attributes('data-to'))
     expect(links).toContain('/proteins/pr-1/predict?project_id=project-real')
     expect(links).toContain('/structures/s-1?project_id=project-real')
@@ -258,7 +260,7 @@ describe('U10 跨页面项目归属', () => {
 
     expect(wrapper.text()).toContain('Target-B')
     expect(wrapper.text()).not.toContain('Target-A')
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-b', mismatch: 'false' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-b', mismatch: 'false', ownershipUnknown: 'false' })
   })
 
   it('结构预测页：沿蛋白 → 靶点恢复项目，返回靶点也带 project_id', async () => {
@@ -277,7 +279,7 @@ describe('U10 跨页面项目归属', () => {
       path: '/proteins/pr-1/predict',
       query: { project_id: 'project-real' }
     })
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     expect(wrapper.get('[data-testid="predict-project-link"]').attributes('data-to')).toBe(
       '/projects/project-real'
     )
@@ -318,7 +320,7 @@ describe('U10 跨页面项目归属', () => {
       path: '/structures/s-1',
       query: { project_id: 'project-real' }
     })
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     const links = wrapper.findAll('.router-link').map(link => link.attributes('data-to'))
     expect(links).toContain('/targets/t-1?project_id=project-real')
     expect(links).toContain('/structures/s-1/pockets?project_id=project-real')
@@ -345,7 +347,7 @@ describe('U10 跨页面项目归属', () => {
     oldContext.resolve({ data: { id: 'pr-old', target_id: 't-old', name: 'Old' } })
     await flushPromises()
 
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-new', mismatch: 'false' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-new', mismatch: 'false', ownershipUnknown: 'false' })
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
       '/targets/t-new?project_id=project-new'
     )
@@ -371,7 +373,7 @@ describe('U10 跨页面项目归属', () => {
       path: '/structures/s-1/pockets',
       query: { project_id: 'project-real' }
     })
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
       '/structures/s-1?project_id=project-real'
     )
@@ -399,7 +401,7 @@ describe('U10 跨页面项目归属', () => {
       path: '/pockets/pk-1/residues',
       query: { project_id: 'project-real' }
     })
-    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true' })
+    expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
       '/structures/s-1/pockets?project_id=project-real'
     )
@@ -421,7 +423,232 @@ describe('U10 跨页面项目归属', () => {
     expect(wrapper.get('[data-testid="residue-context-error"]').text()).toContain(
       'targets.project.contextError'
     )
-    expect(replaceMock).not.toHaveBeenCalled()
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'false'
+    })
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/pockets/pk-1/residues',
+      query: {}
+    })
+  })
+
+  it('靶点详情：mismatch 时清理旧项目文件/产物/来源参数，只保留合法站内返回路径与冷静深链', async () => {
+    setRoute(
+      '/targets/t-1',
+      { targetId: 't-1' },
+      {
+        project_id: 'project-wrong',
+        file_id: 'file-old',
+        artifact_id: 'artifact-old',
+        source: 'project-old',
+        import: 'pr-1',
+        redirect: '/projects/project-real/targets',
+        from: 'https://evil.example/steal'
+      }
+    )
+    apiMocks.getTarget.mockResolvedValue({
+      data: {
+        id: 't-1',
+        project_id: 'project-real',
+        name: 'EGFR',
+        target_type: 'PROTEIN',
+        created_at: '2026-01-01T00:00:00',
+        proteins: [{ id: 'pr-1', target_id: 't-1', name: 'EGFR-KD' }]
+      }
+    })
+
+    const wrapper = mountPage(Detail)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: {
+        project_id: 'project-real',
+        redirect: '/projects/project-real/targets'
+      }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: 'project-real',
+      mismatch: 'true',
+      ownershipUnknown: 'false'
+    })
+    expect(wrapper.findComponent(StructureImportModal).props('open')).toBe(false)
+    const links = wrapper.findAll('.router-link').map(link => link.attributes('data-to'))
+    expect(links).toContain('/proteins/pr-1/predict?project_id=project-real')
+    expect(links.some(link => String(link).includes('project-wrong'))).toBe(false)
+  })
+
+  it('靶点详情：资源归属缺失时不把 query 当已验证归属，提示归属未知并跳过深链动作', async () => {
+    setRoute(
+      '/targets/t-1',
+      { targetId: 't-1' },
+      {
+        project_id: 'project-query',
+        file_id: 'file-old',
+        import: 'pr-1',
+        redirect: '/projects/safe/targets'
+      }
+    )
+    apiMocks.getTarget.mockResolvedValue({
+      data: {
+        id: 't-1',
+        project_id: '',
+        name: 'EGFR',
+        target_type: 'PROTEIN',
+        created_at: '2026-01-01T00:00:00',
+        proteins: [{ id: 'pr-1', target_id: 't-1', name: 'EGFR-KD' }]
+      }
+    })
+    apiMocks.listStructures.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 's-1',
+            protein_id: 'pr-1',
+            source_type: 'IMPORTED',
+            created_at: '2026-01-01T00:00:00'
+          }
+        ]
+      }
+    })
+
+    const wrapper = mountPage(Detail)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { redirect: '/projects/safe/targets' }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+    expect(wrapper.findComponent(StructureImportModal).props('open')).toBe(false)
+    const links = wrapper.findAll('.router-link').map(link => link.attributes('data-to'))
+    expect(links).toContain('/proteins/pr-1/predict')
+    expect(links).toContain('/structures/s-1')
+    expect(links.some(link => String(link).includes('project-query'))).toBe(false)
+  })
+
+  it('靶点详情：加载失败时清理未验证项目参数并提示归属未知/可重试', async () => {
+    setRoute(
+      '/targets/t-1',
+      { targetId: 't-1' },
+      { project_id: 'project-query', file_id: 'file-old', redirect: '/projects/safe/targets' }
+    )
+    apiMocks.getTarget.mockRejectedValue(new Error('forbidden'))
+
+    const wrapper = mountPage(Detail)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/targets/t-1',
+      query: { redirect: '/projects/safe/targets' }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+  })
+
+  it('结构预测页：归属缺失时不沿用查询项目，提示未知并去掉跨页参数', async () => {
+    setRoute(
+      '/proteins/pr-1/predict',
+      { proteinId: 'pr-1' },
+      { project_id: 'project-query', file_id: 'file-old', redirect: '/workspace' }
+    )
+    apiMocks.getProtein.mockResolvedValue({
+      data: { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD', seq_length: 12, sequence: 'ACDEFGHIKLMN' }
+    })
+    apiMocks.getTarget.mockResolvedValue({ data: { id: 't-1' } })
+
+    const wrapper = mountPage(Predict)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/proteins/pr-1/predict',
+      query: { redirect: '/workspace' }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+    expect(wrapper.find('[data-testid="predict-project-link"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
+      '/targets/t-1'
+    )
+  })
+
+  it('结构详情页：mismatch 时只保留实际项目与合法站内返回路径', async () => {
+    setRoute(
+      '/structures/s-1',
+      { structureId: 's-1' },
+      {
+        project_id: 'project-wrong',
+        file_id: 'file-old',
+        artifact_id: 'artifact-old',
+        source: 'old-source',
+        import: 'pr-1',
+        redirect: '/projects/project-real/targets',
+        back: '//evil.example/escape'
+      }
+    )
+    apiMocks.getStructure.mockResolvedValue({
+      data: { id: 's-1', protein_id: 'pr-1', source_type: 'IMPORTED', pockets: [] }
+    })
+    apiMocks.getProtein.mockResolvedValue({ data: { id: 'pr-1', target_id: 't-1', name: 'EGFR-KD' } })
+    apiMocks.getTarget.mockResolvedValue({ data: { id: 't-1', project_id: 'project-real' } })
+
+    const wrapper = mountPage(StructureDetail)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/structures/s-1',
+      query: {
+        project_id: 'project-real',
+        redirect: '/projects/project-real/targets'
+      }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: 'project-real',
+      mismatch: 'true',
+      ownershipUnknown: 'false'
+    })
+  })
+
+  it('口袋页：归属链失败时清理未验证项目与不可信参数，交接不携带查询项目', async () => {
+    setRoute(
+      '/structures/s-1/pockets',
+      { structureId: 's-1' },
+      { project_id: 'project-wrong', file_id: 'file-old', redirect: '/projects/safe/targets' }
+    )
+    apiMocks.listPockets.mockResolvedValue({
+      data: { items: [{ id: 'pk-1', structure_id: 's-1', rank: 1, score: -8, selected: true }] }
+    })
+    apiMocks.getStructure.mockResolvedValue({ data: { id: 's-1', protein_id: 'pr-1' } })
+    apiMocks.getProtein.mockResolvedValue({ data: { id: 'pr-1', target_id: 't-1' } })
+    apiMocks.getTarget.mockRejectedValue(new Error('forbidden'))
+
+    const wrapper = mountPage(Pockets)
+    await flushPromises()
+
+    expect(replaceMock).toHaveBeenCalledWith({
+      path: '/structures/s-1/pockets',
+      query: { redirect: '/projects/safe/targets' }
+    })
+    expect(bannerProps(wrapper)).toEqual({
+      projectId: '',
+      mismatch: 'false',
+      ownershipUnknown: 'true'
+    })
+    const screeningButton = wrapper.get('[data-testid="pockets-handoff-screening"]')
+    expect(screeningButton.attributes('disabled')).toBeDefined()
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('靶点列表：只展示当前项目的记录，切换项目后忽略旧请求', async () => {

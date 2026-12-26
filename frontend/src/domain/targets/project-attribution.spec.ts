@@ -6,7 +6,10 @@ import {
   buildProteinPredictPath,
   buildStructureDetailPath,
   buildTargetDetailPath,
+  isSameQueryRecord,
   resolveResourceProject,
+  sanitizeResourceSyncQuery,
+  sanitizeUnknownOwnershipQuery,
   shouldSyncProjectQuery,
   withProjectQuery
 } from './project-attribution'
@@ -26,27 +29,47 @@ describe('resolveResourceProject', () => {
       projectId: 'proj-actual',
       actualProjectId: 'proj-actual',
       queryProjectId: 'proj-query',
-      mismatch: true
+      verified: true,
+      mismatch: true,
+      ownershipUnknown: false,
+      queryIgnored: false
     })
   })
 
   it('查询串与资源一致时不算 mismatch', () => {
     expect(resolveResourceProject('proj-1', 'proj-1')).toMatchObject({
       projectId: 'proj-1',
-      mismatch: false
+      verified: true,
+      mismatch: false,
+      ownershipUnknown: false,
+      queryIgnored: false
     })
   })
 
-  it('查询串缺失时使用资源归属；资源缺失时回退查询串', () => {
+  it('资源归属缺失时不把查询串当成已验证归属', () => {
+    expect(resolveResourceProject('', 'proj-query')).toEqual({
+      projectId: '',
+      actualProjectId: '',
+      queryProjectId: 'proj-query',
+      verified: false,
+      mismatch: false,
+      ownershipUnknown: true,
+      queryIgnored: true
+    })
+    expect(resolveResourceProject(undefined, undefined)).toMatchObject({
+      projectId: '',
+      verified: false,
+      ownershipUnknown: true,
+      queryIgnored: false
+    })
+  })
+
+  it('查询串缺失时使用资源归属', () => {
     expect(resolveResourceProject('proj-1', undefined)).toMatchObject({
       projectId: 'proj-1',
+      verified: true,
       mismatch: false
     })
-    expect(resolveResourceProject('', 'proj-query')).toMatchObject({
-      projectId: 'proj-query',
-      mismatch: false
-    })
-    expect(resolveResourceProject(undefined, undefined).projectId).toBe('')
   })
 
   it('数组/空白查询值按首个非空字符串处理', () => {
@@ -58,13 +81,69 @@ describe('resolveResourceProject', () => {
   })
 })
 
-describe('查询串同步与跨页链接', () => {
-  it('withProjectQuery 保留其它键并覆盖 project_id', () => {
+describe('查询串同步、清理与跨页链接', () => {
+  it('withProjectQuery 保留其它键并覆盖 project_id（仅非 mismatch 的正常同步使用）', () => {
     expect(withProjectQuery({ prepare: '1', project_id: 'old' }, 'new')).toEqual({
       prepare: '1',
       project_id: 'new'
     })
     expect(withProjectQuery(undefined, 'p1')).toEqual({ project_id: 'p1' })
+  })
+
+  it('mismatch 清理只保留实际项目与合法站内返回路径，不继承旧项目参数', () => {
+    expect(
+      sanitizeResourceSyncQuery(
+        {
+          project_id: 'old',
+          file_id: 'file-old',
+          artifact_id: 'artifact-old',
+          source: 'project-old',
+          task_id: 'task-old',
+          import: 'pr-old',
+          addProtein: '1',
+          prepare: '1',
+          create: 'with-protein',
+          redirect: '/projects/new/targets?tab=1',
+          returnTo: '/structures/s-new',
+          from: '/projects/new/results',
+          back: '//evil.example/path',
+          extra: 'unknown'
+        },
+        'new'
+      )
+    ).toEqual({
+      project_id: 'new',
+      redirect: '/projects/new/targets?tab=1',
+      returnTo: '/structures/s-new',
+      from: '/projects/new/results'
+    })
+  })
+
+  it('归属未知清理移除 project_id 与不可信参数，保留合法站内返回路径', () => {
+    expect(
+      sanitizeUnknownOwnershipQuery({
+        project_id: 'query-project',
+        file_id: 'file-old',
+        artifact_id: 'artifact-old',
+        source: 'old-source',
+        import: 'pr-1',
+        redirect: '/workspace',
+        returnTo: '/projects/p1/targets',
+        from: 'https://evil.example/path',
+        back: '/\\evil',
+        other: '/projects/p1'
+      })
+    ).toEqual({
+      redirect: '/workspace',
+      returnTo: '/projects/p1/targets'
+    })
+  })
+
+  it('isSameQueryRecord 识别等价查询串，避免无意义 replace', () => {
+    expect(isSameQueryRecord({ project_id: 'p1' }, { project_id: 'p1' })).toBe(true)
+    expect(isSameQueryRecord({ project_id: ['p1'] }, { project_id: 'p1' })).toBe(true)
+    expect(isSameQueryRecord({}, { project_id: 'p1' })).toBe(false)
+    expect(isSameQueryRecord({ project_id: 'p2' }, { project_id: 'p1' })).toBe(false)
   })
 
   it('shouldSyncProjectQuery 只在需要修正时返回 true', () => {
@@ -102,7 +181,7 @@ describe('ResourceProjectBanner', () => {
           RouterLink: { props: ['to'], template: '<a :to="to"><slot /></a>' },
           AAlert: {
             props: ['message', 'description'],
-            template: '<div role="alert">{{ message }} {{ description }}</div>'
+            template: '<div role="alert">{{ message }} {{ description }}<slot name="action" /></div>'
           }
         }
       }
@@ -117,6 +196,33 @@ describe('ResourceProjectBanner', () => {
     )
     expect(wrapper.get('[data-testid="project-attribution-mismatch"]').text()).toContain(
       'targets.project.mismatch'
+    )
+  })
+
+  it('归属未知时提示并引导核实，不展示项目归属链接', async () => {
+    const { default: ResourceProjectBanner } = await import(
+      '../../components/targets/ResourceProjectBanner.vue'
+    )
+    const wrapper = mount(ResourceProjectBanner, {
+      props: { projectId: '', ownershipUnknown: true },
+      global: {
+        stubs: {
+          RouterLink: { props: ['to'], template: '<a :to="to"><slot /></a>' },
+          AAlert: {
+            props: ['message', 'description'],
+            template: '<div role="alert">{{ message }} {{ description }}<slot name="action" /></div>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="resource-project-banner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="project-ownership-unknown"]').text()).toContain(
+      'targets.project.unknown'
+    )
+    expect(wrapper.get('[data-testid="project-unknown-verify-link"]').attributes('to')).toBe(
+      '/workspace'
     )
   })
 })

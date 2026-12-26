@@ -1056,6 +1056,10 @@ export default {
         'The project was restored from the resource owner and the URL was updated. Data from other projects is never shown.',
       contextError: 'Could not confirm which project owns this resource yet',
       contextErrorHint: 'Refresh and retry; no data from other projects is shown before ownership is confirmed.',
+      unknown: 'Ownership unknown: this resource is not confirmed to belong to any project yet',
+      unknownHint:
+        'Refresh and retry, or re-enter from the project overview to verify ownership. The project parameter in the URL is not trusted, to avoid mixing project data.',
+      verify: 'Verify in project overview',
     },
     createProject: {
       createOnly: 'Create project only',

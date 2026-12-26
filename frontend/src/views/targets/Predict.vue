@@ -4,7 +4,11 @@
       :fallback="backLink"
       :parent-label="t('targets.predict.backToTarget')"
     />
-    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+    />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.predict.title')" :subtitle="t('targets.predict.subtitle')" />
@@ -129,7 +133,9 @@
   const {
     projectId,
     mismatch,
+    ownershipUnknown,
     applyProject,
+    markUnknown,
     reset: resetProject
   } = useResourceProjectSync()
 
@@ -203,7 +209,7 @@
       loadError.value = true
       protein.value = null
       targetId.value = ''
-      resetProject()
+      markUnknown()
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

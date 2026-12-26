@@ -4,7 +4,11 @@
       :fallback="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
       :parent-label="t('targets.backToProject')"
     />
-    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+    />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader
@@ -211,7 +215,9 @@
   const {
     projectId,
     mismatch,
+    ownershipUnknown,
     applyProject,
+    markUnknown,
     reset: resetProject
   } = useResourceProjectSync()
 
@@ -336,8 +342,11 @@
       }
       target.value = response.data
       // 以资源实际归属恢复项目；查询串里不一致的项目会被纠正并提示。
-      applyProject(response.data.project_id)
-      consumeDeepLinkAction(response.data.proteins ?? [])
+      const resolvedProjectId = applyProject(response.data.project_id)
+      // 归属已验证且非 mismatch 时才消费深链动作；mismatch/未确认不继承来源参数。
+      if (resolvedProjectId && !mismatch.value) {
+        consumeDeepLinkAction(response.data.proteins ?? [])
+      }
       await loadStructures(response.data.proteins ?? [], requestSeq)
     } catch {
       if (!requests.isCurrent(requestSeq)) {
@@ -345,7 +354,7 @@
       }
       loadError.value = true
       target.value = null
-      resetProject()
+      markUnknown()
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

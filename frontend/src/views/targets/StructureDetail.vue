@@ -4,7 +4,11 @@
       :fallback="backLink"
       :parent-label="t('targets.structure.backToTarget')"
     />
-    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown && !contextError"
+    />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.structure.title')" :subtitle="t('targets.structure.subtitle')">
@@ -52,7 +56,13 @@
         data-testid="structure-context-error"
         :message="t('targets.project.contextError')"
         :description="t('targets.project.contextErrorHint')"
-      />
+      >
+        <template #action>
+          <router-link to="/workspace" data-testid="structure-context-verify-link">
+            {{ t('targets.project.verify') }}
+          </router-link>
+        </template>
+      </a-alert>
       <div class="structure-layout">
         <section class="preview-column" data-testid="structure-preview">
           <h2 class="section-title">{{ t('targets.structure.preview') }}</h2>
@@ -247,7 +257,9 @@
   const {
     projectId,
     mismatch,
+    ownershipUnknown,
     applyProject,
+    markUnknown,
     reset: resetProject
   } = useResourceProjectSync()
   const {
@@ -340,7 +352,7 @@
       backTargetId.value = ''
       backProteinName.value = ''
       contextError.value = true
-      resetProject()
+      markUnknown()
     }
   }
 
@@ -384,7 +396,7 @@
       structureFiles.value = []
       backTargetId.value = ''
       backProteinName.value = ''
-      resetProject()
+      markUnknown()
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

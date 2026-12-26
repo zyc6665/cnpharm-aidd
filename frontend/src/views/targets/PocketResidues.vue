@@ -4,7 +4,11 @@
       :fallback="backLink"
       :parent-label="t('targets.residues.backToPockets')"
     />
-    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown && !contextError"
+    />
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader
@@ -44,7 +48,13 @@
         data-testid="residue-context-error"
         :message="t('targets.project.contextError')"
         :description="t('targets.project.contextErrorHint')"
-      />
+      >
+        <template #action>
+          <router-link to="/workspace" data-testid="residue-context-verify-link">
+            {{ t('targets.project.verify') }}
+          </router-link>
+        </template>
+      </a-alert>
       <p v-if="residues.length" class="residue-hint" data-testid="residues-ranking-hint">
         按口袋内评分从高到低排列。
       </p>
@@ -129,7 +139,9 @@
   const {
     projectId,
     mismatch,
+    ownershipUnknown,
     applyProject,
+    markUnknown,
     reset: resetProject
   } = useResourceProjectSync()
 
@@ -198,7 +210,7 @@
     } catch {
       if (requests.isCurrent(requestSeq)) {
         contextError.value = true
-        resetProject()
+        markUnknown()
       }
     }
   }
@@ -233,6 +245,7 @@
         await resolveProjectContext(resolvedStructureId, requestSeq)
       } else {
         contextError.value = true
+        markUnknown()
       }
     } catch {
       if (!requests.isCurrent(requestSeq)) {
@@ -240,6 +253,7 @@
       }
       loadError.value = true
       residues.value = []
+      markUnknown()
     } finally {
       if (requests.isCurrent(requestSeq)) {
         loading.value = false

@@ -1053,6 +1053,10 @@ export default {
       mismatchHint: '已按该资源的实际归属恢复项目并更新网址，不会展示其他项目的数据。',
       contextError: '暂时无法确认该资源的所属项目',
       contextErrorHint: '请刷新重试；确认归属前不会展示其他项目的数据。',
+      unknown: '归属未知：尚未确认该资源属于哪个项目',
+      unknownHint:
+        '请刷新重试，或从项目总览重新进入核实归属；为避免串用数据，不会采用网址中的项目参数。',
+      verify: '去项目总览核实',
     },
     createProject: {
       createOnly: '仅创建项目',

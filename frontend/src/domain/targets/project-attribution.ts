@@ -3,22 +3,31 @@
  *
  * 详情类路由（`/targets/:id`、`/structures/:id` 等）路径里没有项目编号，
  * 侧边栏与项目导航只能从 `?project_id=` 或资源自身归属恢复项目。原则：
- * 1. 资源实际归属（由后端返回的 `project_id`）优先，绝不信任查询串里带了什么；
- * 2. 查询串里的项目与资源归属不一致时只提示 mismatch，并按实际归属修正网址；
- * 3. 所有跨页链接都带上 `project_id`，刷新/后退后仍能恢复归属。
+ * 1. 只有后端返回的资源实际归属（`project_id`）才是已验证归属；资源未确认时
+ *    不把查询串里的 `project_id` 当作已验证归属用于跨页操作或写入；
+ * 2. 查询串里的项目与资源归属不一致（mismatch）时按实际归属修正网址，且只保留
+ *    实际项目与合法站内返回路径，不继承旧项目的文件/产物/来源参数与深链动作；
+ * 3. 所有跨页链接都带已验证的 `project_id`，刷新/后退后仍能恢复归属。
  */
+import { safeInternalPath } from '@/utils/sso'
 
 export type QueryRecord = Record<string, unknown>
 
 export interface ResourceProjectResolution {
-  /** 最终采用的项目编号：资源实际归属优先，缺失时才回退查询串。 */
+  /** 最终采用的项目编号：只取资源实际归属；未确认时为空串。 */
   projectId: string
   /** 后端返回的资源实际归属。 */
   actualProjectId: string
   /** 网址查询串里带来的 `project_id`。 */
   queryProjectId: string
-  /** 两者都存在且不同：直接链接带了别的项目，不能串用。 */
+  /** 是否拿到了后端确认的资源归属。 */
+  verified: boolean
+  /** 实际归属与查询串同时存在且不同：直接链接带了别的项目，不能串用。 */
   mismatch: boolean
+  /** 资源归属未确认（actualProjectId 缺失）：必须提示归属未知并引导核实。 */
+  ownershipUnknown: boolean
+  /** 查询串带了 project_id 但资源归属未确认：该值被忽略，不得作为归属使用。 */
+  queryIgnored: boolean
 }
 
 export function normalizeQueryText(value: unknown): string {
@@ -35,16 +44,99 @@ export function normalizeQueryText(value: unknown): string {
 export function resolveResourceProject(actual: unknown, query: unknown): ResourceProjectResolution {
   const actualProjectId = normalizeQueryText(actual)
   const queryProjectId = normalizeQueryText(query)
+  const verified = actualProjectId.length > 0
   return {
-    projectId: actualProjectId || queryProjectId,
+    projectId: actualProjectId,
     actualProjectId,
     queryProjectId,
-    mismatch: Boolean(actualProjectId && queryProjectId && actualProjectId !== queryProjectId)
+    verified,
+    mismatch: Boolean(verified && queryProjectId && actualProjectId !== queryProjectId),
+    ownershipUnknown: !verified,
+    queryIgnored: !verified && queryProjectId.length > 0
   }
 }
 
 function isQueryRecord(value: unknown): value is QueryRecord {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 允许在 mismatch / 归属未知时保留的返回路径参数键（值必须是合法站内路径）。 */
+export const SAFE_RETURN_QUERY_KEYS = [
+  'returnTo',
+  'return_to',
+  'redirect',
+  'from',
+  'back'
+] as const
+
+/** 只保留值仍是合法站内路径的返回参数；外链、`//host`、反斜杠一律丢弃。 */
+export function preserveSafeReturnPaths(query: unknown): QueryRecord {
+  const source = isQueryRecord(query) ? query : {}
+  const next: QueryRecord = {}
+  for (const key of SAFE_RETURN_QUERY_KEYS) {
+    const raw = source[key]
+    if (typeof raw !== 'string') {
+      continue
+    }
+    const safe = safeInternalPath(raw)
+    if (safe) {
+      next[key] = safe
+    }
+  }
+  return next
+}
+
+/**
+ * mismatch 时重写查询串：只保留实际项目编号与合法站内返回路径。
+ *
+ * 旧项目的文件/产物/来源参数（`file_id`、`artifact_id`、`source`、`task_id` 等）
+ * 以及依赖旧来源的深链动作（`import`、`addProtein`、`prepare`、`create` 等）
+ * 一律不继承，避免把旧项目数据带进新归属页面。
+ */
+export function sanitizeResourceSyncQuery(query: unknown, actualProjectId: string): QueryRecord {
+  const next = preserveSafeReturnPaths(query)
+  const normalized = actualProjectId.trim()
+  if (normalized) {
+    next.project_id = normalized
+  }
+  return next
+}
+
+/** 归属未知时重写查询串：移除 project_id 与不可信来源参数，仅保留合法站内返回路径。 */
+export function sanitizeUnknownOwnershipQuery(query: unknown): QueryRecord {
+  return preserveSafeReturnPaths(query)
+}
+
+function canonicalQueryValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .map(item => (item == null ? '' : String(item)))
+      .filter(item => item.length > 0)
+      .join('\u0000')
+  }
+  if (value == null) {
+    return ''
+  }
+  return String(value).trim()
+}
+
+/** 判断当前路由查询串与目标查询串是否等价（用于避免无意义的 replace）。 */
+export function isSameQueryRecord(current: unknown, next: QueryRecord): boolean {
+  const currentRecord = isQueryRecord(current) ? current : {}
+  const currentKeys = Object.keys(currentRecord)
+    .filter(key => canonicalQueryValue(currentRecord[key]).length > 0)
+    .sort()
+  const nextKeys = Object.keys(next)
+    .filter(key => canonicalQueryValue(next[key]).length > 0)
+    .sort()
+  if (currentKeys.length !== nextKeys.length) {
+    return false
+  }
+  return currentKeys.every(
+    (key, index) =>
+      key === nextKeys[index] &&
+      canonicalQueryValue(currentRecord[key]) === canonicalQueryValue(next[key])
+  )
 }
 
 /** 复制查询串并把 `project_id` 改成给定值（保留其余键，不修改入参）。 */
