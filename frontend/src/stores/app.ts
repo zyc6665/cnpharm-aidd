@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { setLocale as syncI18nLocale } from '@/locales'
+import { safeLocalStorage } from '@/utils/safe-storage'
 
 export type Locale = 'zh-CN' | 'en-US'
 export type Theme = 'light' | 'dark'
@@ -9,12 +10,8 @@ export const LOCALE_STORAGE_KEY = 'cpumodel_locale'
 export const THEME_STORAGE_KEY = 'cpumodel_theme'
 
 const getInitialLocale = (): Locale => {
-  try {
-    return localStorage.getItem(LOCALE_STORAGE_KEY) === 'en-US' ? 'en-US' : 'zh-CN'
-  } catch {
-    // 隐私模式等禁用存储的场景：退回默认中文。
-    return 'zh-CN'
-  }
+  // 隐私模式等禁用存储的场景：安全封装返回 null，退回默认中文。
+  return safeLocalStorage.getItem(LOCALE_STORAGE_KEY) === 'en-US' ? 'en-US' : 'zh-CN'
 }
 
 /**
@@ -24,11 +21,7 @@ const getInitialLocale = (): Locale => {
  * 刻意不跟随 `prefers-color-scheme`：演示与验收截图需要一致观感。
  */
 export const resolveInitialTheme = (): Theme => {
-  try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
-  } catch {
-    return 'light'
-  }
+  return safeLocalStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
 }
 
 const getInitialTheme = (): Theme => resolveInitialTheme()
@@ -60,11 +53,8 @@ export const useAppStore = defineStore('app', () => {
       document.documentElement.setAttribute('data-theme', newTheme)
     }
     // 不写存储的话，用户切到暗色后刷新一次就回浅色——这是评审时发现的缺陷。
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, newTheme)
-    } catch {
-      // 存储不可用时仅本次会话生效，不阻断界面切换。
-    }
+    // 存储不可用时仅本次会话生效，不阻断界面切换。
+    safeLocalStorage.setItem(THEME_STORAGE_KEY, newTheme)
   }
 
   const toggleTheme = () => {
