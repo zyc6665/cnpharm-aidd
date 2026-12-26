@@ -5,6 +5,7 @@
       <a-button
         size="small"
         :loading="predicting || waiting"
+        :disabled="!projectAccessAllowed"
         data-testid="pocket-predict-button"
         @click="handlePredict"
       >
@@ -53,6 +54,16 @@
       </a-table>
     </a-spin>
 
+    <ToolAccessNotice
+      v-if="submitBlockedReasonKey"
+      :reason-key="submitBlockedReasonKey"
+      :retryable="projectAccessRetryable"
+      :retrying="projectAccessLoading"
+      test-id="pocket-access-notice"
+      retry-test-id="pocket-access-retry"
+      @retry="retryProjectAccess"
+    />
+
     <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="panel-error" />  </div>
 </template>
 
@@ -64,13 +75,17 @@ import { usePocketPrediction } from '@/composables/usePocketPrediction'
 import { useStructurePockets } from '@/composables/useStructurePockets'
 import { waitForTaskCompletion } from '@/composables/useTaskCompletion'
 import { useModelOptions } from '@/composables/useModelOptions'
+import { useOperationGuard } from '@/composables/useOperationGuard'
+import { useProjectAccess } from '@/composables/useProjectAccess'
 import ModelSelect from '@/components/design/ModelSelect.vue'
 import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
+import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
+import { listProjects } from '@/api/projects'
 import { buildDefaultValues, normalizeParameters, validateParameters, type ParameterValues } from '@/domain/tools/parameterSchema'
 import { POCKET_PREDICT_TOOL_SLUG } from '@/types/design'
 import type { PocketSummary } from '@/types/targets'
 
-const props = defineProps<{ structureId: string }>()
+const props = withDefaults(defineProps<{ structureId: string; projectId?: string }>(), { projectId: '' })
 const emit = defineEmits<{
   (event: 'selected', pocket: PocketSummary): void
   (event: 'predicted', taskId: string): void
@@ -83,6 +98,29 @@ const { predicting, error: predictError, predict } = usePocketPrediction()
 const waiting = ref(false)
 const runError = ref('')
 const pocketParams = ref<ParameterValues>({})
+/** 口袋预测写结构（后端 require_target_write_access）：需要 editor/owner。 */
+const projectAccess = useProjectAccess({
+  projectId: () => props.projectId ?? '',
+  action: 'write',
+  loader: async () => (await listProjects()).data.items ?? []
+})
+const projectAccessLoading = projectAccess.loading
+const projectAccessRetryable = projectAccess.retryable
+const projectAccessAllowed = computed(() => projectAccess.allowed.value)
+const submitBlockedReasonKey = computed(() =>
+  projectAccess.allowed.value
+    ? ''
+    : projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+)
+const runGuard = useOperationGuard()
+const currentRunKey = computed(() => `${props.projectId ?? ''}|${props.structureId ?? ''}`)
+watch(currentRunKey, () => {
+  runGuard.invalidate()
+  waiting.value = false
+})
+async function retryProjectAccess(): Promise<void> {
+  await projectAccess.retry()
+}
 
 // 口袋预测模型：同类可自由选择，默认 lvpocket；参数 schema 随模型切换。
 const {
@@ -125,34 +163,57 @@ watch(structureIdRef, () => void load(), { immediate: true })
 
 async function handlePredict(): Promise<void> {
   if (!props.structureId) return
+  if (predicting.value || waiting.value) return
+  if (!projectAccess.allowed.value) {
+    runError.value = 'predict-failed'
+    return
+  }
   runError.value = ''
   const schema = selectedOption.value?.parameterSchema ?? null
   if (validateParameters(schema, pocketParams.value).length > 0) {
     runError.value = 'predict-failed'
     return
   }
+  const opId = runGuard.begin()
+  const projectSnapshot = props.projectId ?? ''
+  const structureSnapshot = props.structureId
+  const stillCurrent = () =>
+    runGuard.isCurrent(opId) &&
+    (props.projectId ?? '') === projectSnapshot &&
+    props.structureId === structureSnapshot
   const taskId = await predict(
-    props.structureId,
+    structureSnapshot,
     selectedSlug.value,
     normalizeParameters(schema, pocketParams.value)
   )
+  if (!stillCurrent()) return
   if (!taskId) return
   emit('predicted', taskId)
   waiting.value = true
   try {
     const result = await waitForTaskCompletion(taskId)
+    if (!stillCurrent()) return
     if (result.ok) {
       await load()
     } else {
       runError.value = result.status === 'timeout' ? 'predict-timeout' : 'predict-failed'
     }
   } finally {
-    waiting.value = false
+    if (stillCurrent()) waiting.value = false
   }
 }
 
 async function handleSelect(pocket: PocketSummary): Promise<void> {
+  if (!projectAccess.allowed.value) return
+  const opId = runGuard.begin()
+  const projectSnapshot = props.projectId ?? ''
+  const structureSnapshot = props.structureId
+  const stillCurrent = () =>
+    runGuard.isCurrent(opId) &&
+    (props.projectId ?? '') === projectSnapshot &&
+    props.structureId === structureSnapshot
   await select(pocket.id)
+  if (!stillCurrent()) return
   const current = selected.value
   if (current) emit('selected', current)
 }
