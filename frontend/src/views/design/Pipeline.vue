@@ -6,17 +6,20 @@
       <template #actions>
         <a-space>
           <a-select
-            v-model:value="projectId"
+            :value="projectId || undefined"
             :options="projectOptions"
+            :loading="projectsLoading"
+            show-search
+            option-filter-prop="label"
             :placeholder="t('design.pipeline.projectPlaceholder')"
             class="project-select"
             data-testid="design-pipeline-project"
-            @change="onProjectChange"
+            @change="handleProjectSelect"
           />
           <a-button
             :disabled="!projectId"
             data-testid="design-pipeline-continue"
-            @click="showGuided = !showGuided"
+            @click="toggleGuided"
           >
             {{ showGuided ? t('design.pipeline.hideFlow') : t('design.pipeline.continueFlow') }}
           </a-button>
@@ -28,74 +31,156 @@
     </AppPageHeader>
 
     <AppInlineError
-      v-if="loadError"
-      data-testid="design-pipeline-error"
-      :title="t('design.pipeline.loadError')"
+      v-if="projectsError && !projectId && !projectsLoading"
+      data-testid="design-pipeline-projects-error"
+      :title="t('projectWorkspace.pipeline.projectLoadFailed')"
       :description="t('common.listStates.errorDescription')"
     >
-      <a-button size="small" @click="reload">{{ t('common.listStates.retry') }}</a-button>
+      <a-button size="small" @click="reloadProjects">{{ t('common.listStates.retry') }}</a-button>
     </AppInlineError>
 
-    <a-empty v-else-if="!projects.length && !loading" :description="t('design.pipeline.noProject')">
+    <a-empty
+      v-else-if="!projectId && !projectsLoading"
+      :description="t('design.pipeline.noProject')"
+      data-testid="design-pipeline-no-project"
+    >
       <a-button type="primary" @click="goProjects">{{ t('design.pipeline.goProjects') }}</a-button>
     </a-empty>
 
-    <a-spin v-else :spinning="loading">
-      <div v-if="nextStage" class="next-hint" data-testid="design-pipeline-next">
-        {{ t('design.pipeline.nextHint', { stage: t(nextStage.labelKey) }) }}
-      </div>
+    <a-spin v-else-if="!projectId" :spinning="projectsLoading" />
 
-      <div class="pipeline-board">
-        <div
-          v-for="stage in stages"
-          :key="stage.key"
-          class="stage-card"
-          :class="`is-${stage.readiness}`"
-          data-testid="design-stage-card"
-        >
-          <div class="stage-top">
-            <span class="stage-order">STEP 0{{ stage.order }}</span>
-            <span class="stage-badge">{{ t(`design.pipeline.readiness.${stage.readiness}`) }}</span>
-          </div>
-          <h4 class="stage-name">{{ t(stage.labelKey) }}</h4>
-          <p class="stage-count" data-testid="design-stage-missing-count">
-            {{ t('design.pipeline.stageCount', { count: stage.count }) }}
-          </p>
-          <a-button
-            :type="stage.readiness === 'ready' ? 'default' : 'primary'"
-            class="stage-action"
-            @click="goStage(stage)"
+    <template v-else>
+      <a-alert
+        v-if="projectsError"
+        class="project-alert"
+        type="warning"
+        show-icon
+        :message="t('projectWorkspace.pipeline.projectLoadFailed')"
+        data-testid="design-pipeline-projects-warning"
+      />
+
+      <!-- 工具入口始终可见：阶段统计只影响下方摘要区，不隐藏直达入口。 -->
+      <section class="design-shortcuts" data-testid="design-pipeline-shortcuts">
+        <div class="shortcuts-head">
+          <span class="shortcuts-title">{{ t('projectWorkspace.pipeline.shortcutsTitle') }}</span>
+          <span
+            v-if="!showGuided"
+            class="shortcuts-hint"
+            data-testid="design-pipeline-direct-hint"
           >
-            {{ stage.readiness === 'ready' ? t('design.pipeline.viewStage') : t('design.pipeline.goStage') }}
-          </a-button>
+            {{ t('projectWorkspace.pipeline.nonGuidedHint') }}
+          </span>
         </div>
-      </div>
-
-      <div class="design-shortcuts" data-testid="design-pipeline-shortcuts">
-        <div
-          v-for="group in designNavGroups"
-          :key="group.groupKey"
-          class="shortcut-group"
-        >
-          <span class="shortcut-group__label">{{ t(group.labelKey) }}</span>
-          <div class="shortcut-group__items">
-            <router-link
-              v-for="item in group.items"
-              :key="item.key"
-              :to="item.to"
-              class="shortcut-link"
-              :data-testid="`design-shortcut-${item.key}`"
-            >
-              {{ t(item.labelKey) }}
-            </router-link>
+        <div class="shortcut-groups">
+          <div v-for="group in designNavGroups" :key="group.groupKey" class="shortcut-group">
+            <span class="shortcut-group__label">{{ t(group.labelKey) }}</span>
+            <div class="shortcut-group__items">
+              <router-link
+                v-for="item in group.items"
+                :key="item.key"
+                :to="item.to"
+                class="shortcut-link"
+                :data-testid="`design-shortcut-${item.key}`"
+              >
+                {{ t(item.labelKey) }}
+              </router-link>
+            </div>
+          </div>
+          <div class="shortcut-group">
+            <span class="shortcut-group__label">{{ t('projectWorkspace.pipeline.prepareGroup') }}</span>
+            <div class="shortcut-group__items">
+              <router-link
+                :to="structurePreparePath"
+                class="shortcut-link"
+                data-testid="design-pipeline-structure-prepare"
+              >
+                {{ t('projectWorkspace.pipeline.structurePrepare') }}
+              </router-link>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
+
+      <section class="stage-summary" data-testid="design-stage-summary">
+        <AppInlineError
+          v-if="stageError"
+          data-testid="design-pipeline-error"
+          :title="t('design.pipeline.loadError')"
+          :description="t('projectWorkspace.pipeline.stageSummaryErrorHint')"
+        >
+          <a-button size="small" data-testid="design-pipeline-retry" @click="retryStage">
+            {{ t('projectWorkspace.pipeline.retryStage') }}
+          </a-button>
+        </AppInlineError>
+        <a-spin v-else :spinning="stageLoading">
+          <div
+            v-if="showGuided && nextStage"
+            class="next-hint"
+            data-testid="design-pipeline-next"
+          >
+            {{ t('design.pipeline.nextHint', { stage: t(nextStage.labelKey) }) }}
+          </div>
+
+          <div class="pipeline-board">
+            <div
+              v-for="stage in stages"
+              :key="stage.key"
+              class="stage-card"
+              :class="[`is-${stage.readiness}`, { 'is-guided': showGuided }]"
+              data-testid="design-stage-card"
+            >
+              <div class="stage-top">
+                <span class="stage-order">STEP 0{{ stage.order }}</span>
+                <span v-if="showGuided" class="stage-badge">
+                  {{ t(`design.pipeline.readiness.${stage.readiness}`) }}
+                </span>
+              </div>
+              <h4 class="stage-name">{{ t(stage.labelKey) }}</h4>
+              <p class="stage-count" data-testid="design-stage-missing-count">
+                {{ t('design.pipeline.stageCount', { count: stage.count }) }}
+              </p>
+              <a-space class="stage-actions">
+                <a-button
+                  :type="showGuided && stage.readiness !== 'ready' ? 'primary' : 'default'"
+                  class="stage-action"
+                  :data-testid="`design-stage-use-${stage.key}`"
+                  @click="goStage(stage)"
+                >
+                  {{
+                    showGuided
+                      ? t('design.pipeline.goStage')
+                      : t('projectWorkspace.pipeline.useTool')
+                  }}
+                </a-button>
+                <a-button
+                  type="link"
+                  size="small"
+                  :data-testid="`design-stage-guide-${stage.key}`"
+                  @click="startGuidedFrom(stage)"
+                >
+                  {{ t('projectWorkspace.pipeline.guidedFromStage') }}
+                </a-button>
+              </a-space>
+            </div>
+          </div>
+        </a-spin>
+      </section>
 
       <div v-if="showGuided && projectId" class="guided-wrap" data-testid="design-pipeline-guided">
-        <GuidedWorkflow :key="focusStage || 'default'" :project-id="projectId" :initial-step="focusStep" />
+        <div class="guided-head">
+          <span class="guided-title">{{ t('projectWorkspace.pipeline.guidedTitle') }}</span>
+          <a-button
+            size="small"
+            data-testid="design-pipeline-exit-guided"
+            @click="exitGuided"
+          >
+            {{ t('projectWorkspace.pipeline.exitGuided') }}
+          </a-button>
+        </div>
+        <!-- key 带项目编号与会话序号：切换项目时整块重挂，旧项目填写的输入不会带进新项目。 -->
+        <GuidedWorkflow :key="guidedKey" :project-id="projectId" :initial-step="guidedInitialStep" />
       </div>
-    </a-spin>
+    </template>
   </main>
 </template>
 
@@ -108,35 +193,97 @@ import AppInlineError from '@/components/common/AppInlineError.vue'
 import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
 import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
 import GuidedWorkflow from '@/views/workflow/GuidedWorkflow.vue'
-import { listDesignProjects } from '@/api/design'
 import { getProjectStage } from '@/api/decisions'
+import { useActiveProject } from '@/composables/useActiveProject'
+import { useRequestSequence } from '@/composables/useRequestSequence'
 import { buildDesignNavGroups } from '@/domain/design/navigation'
-import { buildDesignStages, firstMissingStage, type DesignStageState } from '@/domain/design/pipeline'
-import { buildProjectFlowViewTabs } from '@/domain/projects'
+import {
+  buildDesignStages,
+  firstMissingStage,
+  type DesignStageKey,
+  type DesignStageState
+} from '@/domain/design/pipeline'
+import {
+  buildProjectFlowViewTabs,
+  buildProjectStructurePreparePath
+} from '@/domain/projects'
 import type { ProjectStage } from '@/types/decisions'
-import type { ResearchProject } from '@/types/projects'
+
+const LAST_PROJECT_STORAGE_KEY = 'design:lastProjectId'
+/** 五个阶段卡片对应流程引导（7 步）里的起始步骤，支持从中间开始。 */
+const GUIDED_STEP_BY_STAGE: Record<DesignStageKey, number> = {
+  structure: 0,
+  pocket: 1,
+  molecule: 2,
+  evaluation: 4,
+  validation: 6
+}
 
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const {
+  projects,
+  loading: projectsLoading,
+  loadFailed: projectsError,
+  ensureProjects,
+  refresh: refreshProjects
+} = useActiveProject()
 
-const projects = ref<ResearchProject[]>([])
-const projectId = ref('')
+const projectId = ref<string>(
+  typeof route.query.project_id === 'string' ? route.query.project_id.trim() : ''
+)
 const stage = ref<ProjectStage | null>(null)
-const loading = ref(false)
-const loadError = ref(false)
+const stageLoading = ref(false)
+const stageError = ref(false)
 const showGuided = ref(false)
+const guidedInitialStep = ref(0)
+/** 每次切换项目 / 重开引导递增，保证 GuidedWorkflow 重挂并清掉旧输入。 */
+const sessionEpoch = ref(0)
+const stageRequests = useRequestSequence()
 
 const projectOptions = computed(() => projects.value.map(p => ({ value: p.id, label: p.name })))
 const stages = computed<DesignStageState[]>(() => buildDesignStages(stage.value, projectId.value))
 const nextStage = computed<DesignStageState | null>(() => firstMissingStage(stages.value))
 const designNavGroups = computed(() => buildDesignNavGroups(projectId.value))
 const flowViewTabs = computed(() => buildProjectFlowViewTabs(projectId.value))
-const focusStage = computed(() => {
-  const raw = route.query.focus
-  return typeof raw === 'string' ? raw : ''
-})
-const focusStep = computed(() => (focusStage.value === 'pocket' ? 1 : 0))
+const structurePreparePath = computed(() => buildProjectStructurePreparePath(projectId.value))
+const guidedKey = computed(
+  () => `${projectId.value}:${sessionEpoch.value}:${guidedInitialStep.value}`
+)
+
+function resolveFocusStep(value: unknown): number | null {
+  if (typeof value !== 'string' || !value) return null
+  return value in GUIDED_STEP_BY_STAGE ? GUIDED_STEP_BY_STAGE[value as DesignStageKey] : null
+}
+
+function readStoredProjectId(): string {
+  try {
+    return typeof localStorage !== 'undefined'
+      ? (localStorage.getItem(LAST_PROJECT_STORAGE_KEY) ?? '')
+      : ''
+  } catch {
+    return ''
+  }
+}
+
+function rememberProject(id: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LAST_PROJECT_STORAGE_KEY, id)
+    }
+  } catch {
+    // 存储不可用时仅影响下次默认项目，不影响当前选择。
+  }
+}
+
+function resetProjectScopedState(): void {
+  stageRequests.invalidate()
+  stage.value = null
+  stageError.value = false
+  stageLoading.value = false
+  sessionEpoch.value += 1
+}
 
 function goStage(target: DesignStageState): void {
   void router.push(target.primaryPath)
@@ -151,79 +298,196 @@ function goAdvanced(): void {
   void router.push(projectId.value ? `/projects/${projectId.value}/workflow` : '/workflow')
 }
 
-function onProjectChange(value: unknown): void {
-  if (typeof value === 'string') void loadStage(value)
+function routePath(): string {
+  return route.path || '/design'
+}
+
+function pushQuery(id: string, extras: Record<string, unknown> = {}): Record<string, unknown> {
+  return { ...(route.query as Record<string, unknown>), project_id: id, ...extras }
 }
 
 async function loadStage(id: string): Promise<void> {
-  if (!id) return
-  loading.value = true
-  loadError.value = false
+  if (!id) {
+    stageRequests.invalidate()
+    stage.value = null
+    stageLoading.value = false
+    stageError.value = false
+    return
+  }
+  const seq = stageRequests.next()
+  stageLoading.value = true
+  stageError.value = false
   try {
     const response = await getProjectStage(id)
+    // 迟到的旧项目响应直接丢弃：页面只显示当前项目的数据。
+    if (!stageRequests.isCurrent(seq) || projectId.value !== id) return
     stage.value = response.data
-    localStorage.setItem('design:lastProjectId', id)
+    rememberProject(id)
   } catch {
-    loadError.value = true
+    if (!stageRequests.isCurrent(seq) || projectId.value !== id) return
     stage.value = null
+    stageError.value = true
   } finally {
-    loading.value = false
+    if (stageRequests.isCurrent(seq) && projectId.value === id) {
+      stageLoading.value = false
+    }
   }
+}
+
+async function selectProject(
+  id: string,
+  options: { push: boolean; clearFocus?: boolean }
+): Promise<void> {
+  if (!id) return
+  const changed = id !== projectId.value
+  if (changed) {
+    resetProjectScopedState()
+    projectId.value = id
+    guidedInitialStep.value = 0
+    void loadStage(id)
+  }
+  const extras: Record<string, unknown> = options.clearFocus ? { focus: undefined } : {}
+  const target = { path: routePath(), query: pushQuery(id, extras) }
+  try {
+    if (options.push) await router.push(target)
+    else await router.replace(target)
+  } catch {
+    // 网址同步失败时保持页内选择，仍可继续操作。
+  }
+}
+
+function handleProjectSelect(value: unknown): void {
+  if (typeof value !== 'string' || !value) return
+  if (value === projectId.value) return
+  void selectProject(value, { push: true, clearFocus: true })
+}
+
+function reloadProjects(): void {
+  refreshProjects()
+}
+
+function retryStage(): void {
+  if (projectId.value) void loadStage(projectId.value)
+}
+
+function toggleGuided(): void {
+  if (!projectId.value) return
+  if (showGuided.value) {
+    exitGuided()
+    return
+  }
+  guidedInitialStep.value = resolveFocusStep(route.query.focus) ?? 0
+  sessionEpoch.value += 1
+  showGuided.value = true
+}
+
+function exitGuided(): void {
+  showGuided.value = false
+  guidedInitialStep.value = 0
+  if (route.query.focus !== undefined) {
+    void router.replace({
+      path: routePath(),
+      query: pushQuery(projectId.value, { focus: undefined })
+    })
+  }
+}
+
+/** 从中间某一步开始流程引导：同步 focus 查询，刷新后仍停在该步。 */
+function startGuidedFrom(target: DesignStageState): void {
+  if (!projectId.value) return
+  guidedInitialStep.value = GUIDED_STEP_BY_STAGE[target.key] ?? 0
+  sessionEpoch.value += 1
+  showGuided.value = true
+  void router.replace({
+    path: routePath(),
+    query: pushQuery(projectId.value, { focus: target.key })
+  })
 }
 
 function resolveInitialProjectId(): string {
-  const query = route.query.project_id
-  if (typeof query === 'string' && query) return query
-  const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('design:lastProjectId') : null
-  if (stored) return stored
+  const queryProjectId = typeof route.query.project_id === 'string'
+    ? route.query.project_id.trim()
+    : ''
+  if (queryProjectId) return queryProjectId
+  const stored = readStoredProjectId()
+  if (stored && (projects.value.some(project => project.id === stored) || projectsError.value)) {
+    return stored
+  }
   return projects.value[0]?.id ?? ''
 }
 
-async function loadProjects(): Promise<void> {
-  loading.value = true
-  loadError.value = false
-  try {
-    projects.value = await listDesignProjects()
-  } catch {
-    loadError.value = true
-    projects.value = []
-  } finally {
-    loading.value = false
-  }
-}
-
-async function reload(): Promise<void> {
-  await loadProjects()
-  const id = projectId.value || resolveInitialProjectId()
-  projectId.value = id
-  if (id) await loadStage(id)
-}
-
-onMounted(async () => {
-  await loadProjects()
-  projectId.value = resolveInitialProjectId()
-  if (projectId.value) await loadStage(projectId.value)
-  if (focusStage.value === 'structure' || focusStage.value === 'pocket') {
-    showGuided.value = true
-  }
-})
-
-// 已在 /design 页时，点击侧栏「结构预测/口袋预测」只改 query（path 不变），
-// 组件不会重新挂载；监听 query 变化，聚焦对应阶段并展开引导。
+// 侧栏切换、快捷链接或浏览器前进/后退改了网址：以网址为准同步页内选择。
 watch(
-  () => [route.query.focus, route.query.project_id],
-  ([focusQuery, projectQuery]) => {
-    const focus = typeof focusQuery === 'string' ? focusQuery : ''
-    if (focus === 'structure' || focus === 'pocket') {
-      showGuided.value = true
+  () => route.query.project_id,
+  raw => {
+    const nextId = typeof raw === 'string' ? raw.trim() : ''
+    if (!nextId) {
+      const fallback = resolveInitialProjectId()
+      if (fallback) {
+        if (fallback !== projectId.value) {
+          resetProjectScopedState()
+          projectId.value = fallback
+          guidedInitialStep.value = resolveFocusStep(route.query.focus) ?? 0
+          void loadStage(fallback)
+        }
+        void router.replace({ path: routePath(), query: pushQuery(fallback) })
+      } else {
+        resetProjectScopedState()
+        projectId.value = ''
+        showGuided.value = false
+      }
+      return
     }
-    const pid = typeof projectQuery === 'string' ? projectQuery : ''
-    if (pid && pid !== projectId.value) {
-      projectId.value = pid
-      void loadStage(pid)
-    }
+    if (nextId === projectId.value) return
+    resetProjectScopedState()
+    projectId.value = nextId
+    const focusStep = resolveFocusStep(route.query.focus)
+    guidedInitialStep.value = focusStep ?? 0
+    if (focusStep !== null) showGuided.value = true
+    void loadStage(nextId)
   }
 )
+
+watch(
+  () => route.query.focus,
+  raw => {
+    const step = resolveFocusStep(raw)
+    if (step === null) return
+    guidedInitialStep.value = step
+    showGuided.value = true
+  }
+)
+
+onMounted(async () => {
+  const initialFocusStep = resolveFocusStep(route.query.focus)
+  if (initialFocusStep !== null) {
+    guidedInitialStep.value = initialFocusStep
+    showGuided.value = true
+  }
+  await ensureProjects()
+  if (projectId.value) {
+    const focusStep = resolveFocusStep(route.query.focus)
+    if (focusStep !== null) {
+      guidedInitialStep.value = focusStep
+      showGuided.value = true
+    }
+    await loadStage(projectId.value)
+    return
+  }
+  const initial = resolveInitialProjectId()
+  if (!initial) return
+  projectId.value = initial
+  const focusStep = resolveFocusStep(route.query.focus)
+  guidedInitialStep.value = focusStep ?? 0
+  if (focusStep !== null) showGuided.value = true
+  // 不带 project_id 进入 /design 时把默认选择写回网址，刷新与侧栏归属保持一致。
+  try {
+    await router.replace({ path: routePath(), query: pushQuery(initial) })
+  } catch {
+    // 忽略网址同步失败，页内仍可用当前项目。
+  }
+  await loadStage(initial)
+})
 </script>
 
 <style scoped lang="less">
@@ -234,8 +498,16 @@ watch(
   margin: 0 auto;
   padding: @spacing-xl @spacing-lg @spacing-xxl;
 
+  .project-alert {
+    margin-bottom: @spacing-md;
+  }
+
   .project-select {
     width: 260px;
+  }
+
+  .stage-summary {
+    margin-top: @spacing-lg;
   }
 
   .next-hint {
@@ -311,19 +583,62 @@ watch(
     width: 100%;
   }
 
+  .stage-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
   .guided-wrap {
     margin-top: @spacing-lg;
   }
 
+  .guided-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-sm;
+  }
+
+  .guided-title {
+    color: @text-primary;
+    font-size: @font-size-md;
+    font-weight: @font-weight-semibold;
+  }
+
   .design-shortcuts {
     display: flex;
-    flex-wrap: wrap;
-    gap: @spacing-md;
-    margin-top: @spacing-lg;
+    flex-direction: column;
+    gap: @spacing-sm;
     padding: @spacing-md;
     border: 1px solid @border-color;
     border-radius: @border-radius-lg;
     background: @bg-surface;
+  }
+
+  .shortcuts-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: @spacing-md;
+    flex-wrap: wrap;
+  }
+
+  .shortcuts-title {
+    color: @text-primary;
+    font-size: @font-size-md;
+    font-weight: @font-weight-semibold;
+  }
+
+  .shortcuts-hint {
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+
+  .shortcut-groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-md;
   }
 
   .shortcut-group {
