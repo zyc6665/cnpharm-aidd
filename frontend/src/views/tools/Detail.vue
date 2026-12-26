@@ -26,7 +26,7 @@
               </div>
 
               <div
-                v-if="userStore.isLoggedIn && hasArtifactInputs"
+                v-if="userStore.isLoggedIn && (hasArtifactInputs || Boolean(currentProjectId))"
                 class="tool-project-context"
                 data-testid="tool-project-context"
               >

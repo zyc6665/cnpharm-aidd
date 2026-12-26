@@ -822,4 +822,17 @@ describe('ToolDetail run preparation preview', () => {
     expect(createTask).not.toHaveBeenCalled()
     expect(routerPush).not.toHaveBeenCalled()
   })
+
+  it('shows the synced project selector on project-scoped tool entries without artifact inputs', async () => {
+    routeState.params = { id: 'tool-lvpocket' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolDetail()
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="tool-project-context"]').exists()).toBe(true)
+    const select = wrapper.find('[data-testid="tool-project-context-select"]')
+    expect(select.exists()).toBe(true)
+    expect((select.element as HTMLSelectElement).value).toBe('project-1')
+  })
 })
