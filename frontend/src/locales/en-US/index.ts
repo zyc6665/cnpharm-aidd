@@ -1047,6 +1047,16 @@ export default {
     loadFailedHint: 'Check your network and project permissions, then retry.',
     notFound: 'Record not found',
     notFoundHint: 'The record may have been deleted, or your account has no access.',
+    project: {
+      label: 'Project',
+      belongsTo: 'Project',
+      openOverview: 'Back to project overview',
+      mismatch: 'The project in this link does not match the resource owner',
+      mismatchHint:
+        'The project was restored from the resource owner and the URL was updated. Data from other projects is never shown.',
+      contextError: 'Could not confirm which project owns this resource yet',
+      contextErrorHint: 'Refresh and retry; no data from other projects is shown before ownership is confirmed.',
+    },
     list: {
       title: 'Targets & Structures',
       subtitle: 'Manage targets, protein sequences and structures in this project',

@@ -62,7 +62,7 @@
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <router-link
-                :to="`/targets/${record.id}`"
+                :to="buildTargetDetailPath(record.id, projectId)"
                 class="target-name"
                 data-testid="target-name-link"
               >
@@ -83,7 +83,7 @@
               {{ formatTargetDateTime(record.created_at) }}
             </template>
             <template v-else-if="column.key === 'actions'">
-              <router-link :to="`/targets/${record.id}`">
+              <router-link :to="buildTargetDetailPath(record.id, projectId)">
                 <a-button type="link" size="small" data-testid="target-view-detail">
                   {{ t('targets.viewDetail') }}
                 </a-button>
@@ -163,7 +163,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, reactive, ref } from 'vue'
+  import { computed, reactive, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -174,7 +174,9 @@
   import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
+  import { buildTargetDetailPath } from '@/domain/targets/project-attribution'
   import {
     formatOptionalText,
     formatTargetDateTime,
@@ -191,6 +193,7 @@
 
   const projectId = computed(() => String(route.params.projectId || ''))
   const flowViewTabs = computed(() => buildProjectFlowViewTabs(projectId.value))
+  const requests = useRequestSequence()
 
   const targets = ref<TargetSummary[]>([])
   const total = ref(0)
@@ -223,21 +226,34 @@
     if (!projectId.value) {
       return
     }
+    const requestSeq = requests.next()
+    const requestedProjectId = projectId.value
     loading.value = true
     loadError.value = false
     try {
-      const response = await listTargets(projectId.value, {
+      const response = await listTargets(requestedProjectId, {
         page: page.value,
         page_size: pageSize.value
       })
-      targets.value = response.data.items
+      if (!requests.isCurrent(requestSeq) || requestedProjectId !== projectId.value) {
+        return
+      }
+      // 直接链接/切项目时，只展示归属当前项目的记录，不串用其他项目数据。
+      targets.value = response.data.items.filter(
+        item => !item.project_id || item.project_id === requestedProjectId
+      )
       total.value = response.data.total
     } catch {
+      if (!requests.isCurrent(requestSeq) || requestedProjectId !== projectId.value) {
+        return
+      }
       loadError.value = true
       targets.value = []
       total.value = 0
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
@@ -273,7 +289,11 @@
       })
       createModalOpen.value = false
       message.success(t('targets.list.createSuccess'))
-      await router.push({ name: 'TargetDetail', params: { targetId: response.data.id } })
+      await router.push({
+        name: 'TargetDetail',
+        params: { targetId: response.data.id },
+        query: projectId.value ? { project_id: projectId.value } : undefined
+      })
     } catch (cause) {
       message.error(resolveTargetErrorMessage(cause, t('targets.list.createFailed')))
     } finally {
@@ -303,9 +323,15 @@
     }
   }
 
-  onMounted(() => {
-    void load()
-  })
+  // 同一路由切换 projectId（侧边栏换项目）时组件不会重建，必须监听参数重拉。
+  watch(
+    projectId,
+    () => {
+      page.value = 1
+      void load()
+    },
+    { immediate: true }
+  )
 </script>
 
 <style scoped lang="less">

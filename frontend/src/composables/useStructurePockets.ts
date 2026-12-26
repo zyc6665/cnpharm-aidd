@@ -1,6 +1,7 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { listPockets, selectPocket } from '@/api/targets'
 import { findSelectedPocket, sortPocketsByScore } from '@/domain/targets'
+import { useRequestSequence } from '@/composables/useRequestSequence'
 import type { PocketSummary } from '@/types/targets'
 
 /**
@@ -12,37 +13,61 @@ export function useStructurePockets(structureId: Ref<string>) {
   const loading: Ref<boolean> = ref(false)
   const error: Ref<string> = ref('')
   const selectingId: Ref<string> = ref('')
+  const requests = useRequestSequence()
 
   const sorted: ComputedRef<PocketSummary[]> = computed(() => sortPocketsByScore(pockets.value))
   const selected: ComputedRef<PocketSummary | null> = computed(() => findSelectedPocket(pockets.value))
 
   async function load(): Promise<void> {
-    if (!structureId.value) {
+    const requestedStructureId = structureId.value
+    if (!requestedStructureId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     error.value = ''
     try {
-      const response = await listPockets(structureId.value)
+      const response = await listPockets(requestedStructureId)
+      // 路由切换结构后迟到的旧响应不能覆盖新结构的数据。
+      if (!requests.isCurrent(requestSeq) || requestedStructureId !== structureId.value) {
+        return
+      }
       pockets.value = response.data.items
     } catch {
+      if (!requests.isCurrent(requestSeq) || requestedStructureId !== structureId.value) {
+        return
+      }
       error.value = 'load-failed'
       pockets.value = []
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
   async function select(pocketId: string): Promise<void> {
+    if (selectingId.value) {
+      return
+    }
+    const requestSeq = requests.next()
     selectingId.value = pocketId
     error.value = ''
     try {
       await selectPocket(pocketId, true)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       await load()
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       error.value = 'select-failed'
     } finally {
-      selectingId.value = ''
+      if (requests.isCurrent(requestSeq)) {
+        selectingId.value = ''
+      }
     }
   }
 

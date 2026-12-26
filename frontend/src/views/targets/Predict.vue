@@ -4,6 +4,8 @@
       :fallback="backLink"
       :parent-label="t('targets.predict.backToTarget')"
     />
+    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.predict.title')" :subtitle="t('targets.predict.subtitle')" />
 
@@ -41,6 +43,16 @@
         </a-descriptions-item>
         <a-descriptions-item :label="t('targets.detail.seqLength')">
           {{ protein?.seq_length ?? '-' }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="t('targets.project.label')">
+          <router-link
+            v-if="projectId"
+            :to="buildProjectOverviewPath(projectId)"
+            data-testid="predict-project-link"
+          >
+            {{ t('targets.project.openOverview') }}
+          </router-link>
+          <span v-else>-</span>
         </a-descriptions-item>
       </a-descriptions>
 
@@ -88,9 +100,17 @@
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
-  import { getProtein } from '@/api/targets'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import { getProtein, getTarget } from '@/api/targets'
   import { useStructurePrediction } from '@/composables/useStructurePrediction'
   import { useModelOptions } from '@/composables/useModelOptions'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import {
+    buildProjectOverviewPath,
+    buildTargetDetailPath
+  } from '@/domain/targets/project-attribution'
   import { STRUCTURE_PREDICT_TOOL_SLUG } from '@/types/design'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import type { ProteinDetail } from '@/types/targets'
@@ -102,8 +122,16 @@
 
   const proteinId = computed(() => String(route.params.proteinId || ''))
   const protein = ref<ProteinDetail | null>(null)
+  const targetId = ref('')
   const loading = ref(false)
   const loadError = ref(false)
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    applyProject,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   const hiddenParams: Record<string, ParameterFieldOverride> = {
     sequence: { hidden: true },
@@ -136,25 +164,50 @@
     return !protein.value.sequence || protein.value.sequence.trim().length === 0
   })
 
-  const backLink = computed(() => {
-    const targetId = protein.value?.target_id
-    return targetId ? `/targets/${targetId}` : '/'
-  })
+  const backLink = computed(() =>
+    targetId.value ? buildTargetDetailPath(targetId.value, projectId.value) : '/workspace'
+  )
 
   async function load() {
-    if (!proteinId.value) {
+    const requestedProteinId = proteinId.value
+    if (!requestedProteinId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    protein.value = null
+    targetId.value = ''
+    resetProject()
     try {
-      const response = await getProtein(proteinId.value)
-      protein.value = response.data
+      const proteinResponse = await getProtein(requestedProteinId)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const loadedProtein = proteinResponse.data
+      if (!loadedProtein.target_id) {
+        throw new Error('protein target missing')
+      }
+      const targetResponse = await getTarget(loadedProtein.target_id)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      protein.value = loadedProtein
+      targetId.value = targetResponse.data.id || loadedProtein.target_id
+      // 归属以资源实际挂载的靶点 → 项目为准，查询串只做核对。
+      applyProject(targetResponse.data.project_id)
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       loadError.value = true
       protein.value = null
+      targetId.value = ''
+      resetProject()
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
@@ -172,8 +225,15 @@
     await router.push({ name: 'TaskDetail', params: { id: taskId } })
   }
 
+  watch(
+    proteinId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
+
   onMounted(() => {
-    void load()
     void loadModels()
   })
 </script>

@@ -1045,6 +1045,15 @@ export default {
     loadFailedHint: '请确认网络与项目权限后重试。',
     notFound: '未找到对应记录',
     notFoundHint: '记录可能已被删除，或当前账号无权访问。',
+    project: {
+      label: '所属项目',
+      belongsTo: '所属项目',
+      openOverview: '返回项目总览',
+      mismatch: '链接中的项目参数与资源实际归属不一致',
+      mismatchHint: '已按该资源的实际归属恢复项目并更新网址，不会展示其他项目的数据。',
+      contextError: '暂时无法确认该资源的所属项目',
+      contextErrorHint: '请刷新重试；确认归属前不会展示其他项目的数据。',
+    },
     list: {
       title: '靶点与结构',
       subtitle: '管理项目下的靶点、蛋白序列与结构',

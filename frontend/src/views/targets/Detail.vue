@@ -1,9 +1,11 @@
 <template>
   <main class="target-detail-page" data-testid="target-detail-page">
     <AppBackLink
-      :fallback="`/projects/${projectId}`"
+      :fallback="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
       :parent-label="t('targets.backToProject')"
     />
+    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader
       :title="target ? target.name : t('targets.detail.title')"
@@ -24,7 +26,7 @@
       :title="t('targets.loadFailed')"
       :description="t('targets.loadFailedHint')"
       :action-text="t('targets.backToProject')"
-      :to="projectId ? `/projects/${projectId}` : '/'"
+      :to="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
     />
 
     <template v-else>
@@ -72,7 +74,7 @@
                     </span>
                   </div>
                   <div class="protein-actions">
-                    <router-link :to="`/proteins/${protein.id}/predict`">
+                    <router-link :to="buildProteinPredictPath(protein.id, projectId)">
                       <a-button size="small" data-testid="protein-predict-entry">
                         {{ t('targets.detail.predict') }}
                       </a-button>
@@ -101,7 +103,7 @@
                   <ul v-else class="structure-list">
                     <li v-for="structure in structuresOf(protein.id)" :key="structure.id">
                       <router-link
-                        :to="`/structures/${structure.id}`"
+                        :to="buildStructureDetailPath(structure.id, projectId)"
                         data-testid="structure-link"
                       >
                         {{ formatOptionalText(structure.source_type) }}
@@ -195,7 +197,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, reactive, ref } from 'vue'
+  import { computed, reactive, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { message } from 'ant-design-vue'
   import type { UploadFile } from 'ant-design-vue'
@@ -205,6 +207,8 @@
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import AppDescriptionList from '@/components/common/AppDescriptionList.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
   import {
     createProtein,
     getTarget,
@@ -213,6 +217,13 @@
     listStructures
   } from '@/api/targets'
   import { uploadFile } from '@/api/files'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import {
+    buildProjectOverviewPath,
+    buildProteinPredictPath,
+    buildStructureDetailPath
+  } from '@/domain/targets/project-attribution'
   import { formatOptionalText, formatPlddtMean, formatTargetDateTime, formatTargetType, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
   import type { DescriptionSection } from '@/components/common/AppDescriptionList.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
@@ -228,7 +239,13 @@
   const { t } = useI18n()
 
   const targetId = computed(() => String(route.params.targetId || ''))
-  const projectId = computed(() => target.value?.project_id || '')
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    applyProject,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   const target = ref<TargetSummary | null>(null)
   const structures = ref<Record<string, ProteinStructureDetail[]>>({})
@@ -268,8 +285,9 @@
     return `${sequence.slice(0, SEQUENCE_PREVIEW_LENGTH)}…`
   }
 
-  async function loadStructures(proteinList: ProteinDetail[]) {
+  async function loadStructures(proteinList: ProteinDetail[], requestSeq: number) {
     if (proteinList.length === 0) {
+      structures.value = {}
       return
     }
     structuresLoading.value = true
@@ -280,29 +298,53 @@
           return [protein.id, response.data.items] as const
         })
       )
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       structures.value = Object.fromEntries(entries)
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       structures.value = {}
     } finally {
-      structuresLoading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        structuresLoading.value = false
+      }
     }
   }
 
   async function load() {
-    if (!targetId.value) {
+    const requestedTargetId = targetId.value
+    if (!requestedTargetId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    target.value = null
+    structures.value = {}
+    resetProject()
     try {
-      const response = await getTarget(targetId.value)
+      const response = await getTarget(requestedTargetId)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       target.value = response.data
-      await loadStructures(response.data.proteins ?? [])
+      // 以资源实际归属恢复项目；查询串里不一致的项目会被纠正并提示。
+      applyProject(response.data.project_id)
+      await loadStructures(response.data.proteins ?? [], requestSeq)
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       loadError.value = true
       target.value = null
+      resetProject()
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
@@ -415,9 +457,13 @@
     }
   }
 
-  onMounted(() => {
-    void load()
-  })
+  watch(
+    targetId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
 
 
   const infoSections = computed<DescriptionSection[]>(() => {

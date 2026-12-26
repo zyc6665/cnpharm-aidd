@@ -4,6 +4,8 @@
       :fallback="backLink"
       :parent-label="t('targets.structure.backToTarget')"
     />
+    <ResourceProjectBanner :project-id="projectId" :mismatch="mismatch" />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.structure.title')" :subtitle="t('targets.structure.subtitle')">
       <template #actions>
@@ -39,6 +41,15 @@
     <SkeletonDetail v-else-if="loading && !structure" />
 
     <template v-else-if="structure">
+      <a-alert
+        v-if="contextError"
+        class="context-alert"
+        type="warning"
+        show-icon
+        data-testid="structure-context-error"
+        :message="t('targets.project.contextError')"
+        :description="t('targets.project.contextErrorHint')"
+      />
       <div class="structure-layout">
         <section class="preview-column" data-testid="structure-preview">
           <h2 class="section-title">{{ t('targets.structure.preview') }}</h2>
@@ -69,7 +80,7 @@
             <a-descriptions-item :label="t('targets.structure.protein')">
               <router-link
                 v-if="backTargetId"
-                :to="`/targets/${backTargetId}`"
+                :to="buildTargetDetailPath(backTargetId, projectId)"
                 data-testid="structure-target-link"
                 :title="structure.protein_id"
               >
@@ -109,7 +120,7 @@
               </h2>
               <router-link
                 v-if="pockets.length > 0"
-                :to="`/structures/${structure.id}/pockets`"
+                :to="buildStructurePocketsPath(structure.id, projectId)"
                 data-testid="view-all-pockets"
               >
                 {{ t('targets.structure.viewAllPockets') }}
@@ -125,7 +136,7 @@
             <ul v-else class="pocket-list">
               <li v-for="pocket in pockets" :key="pocket.id" class="pocket-item">
                 <router-link
-                  :to="`/pockets/${pocket.id}/residues`"
+                  :to="buildPocketResiduesPath(pocket.id, projectId)"
                   data-testid="pocket-residues-link"
                 >
                   <span class="pocket-rank">#{{ pocket.rank ?? '-' }}</span>
@@ -150,7 +161,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -159,13 +170,23 @@
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import StructureArtifactPreview from '@/components/artifacts/StructureArtifactPreview.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
   import {
     getProtein,
     getStructure,
     getStructurePdbManifest,
+    getTarget,
     prepareStructure
   } from '@/api/targets'
   import { usePocketPrediction } from '@/composables/usePocketPrediction'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import {
+    buildPocketResiduesPath,
+    buildStructurePocketsPath,
+    buildTargetDetailPath
+  } from '@/domain/targets/project-attribution'
   import { formatPocketScore, pocketScoreTone, sortPocketsByScore } from '@/domain/targets'
   import { STRUCTURE_PREVIEW_FILE_ROLES, buildStructurePreviewArtifact, formatOptionalText, formatPlddtMean, formatSourceType, formatToolRef, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
   import type {
@@ -184,7 +205,15 @@
   const structureFiles = ref<StructureFileLink[]>([])
   const loading = ref(false)
   const loadError = ref(false)
+  const contextError = ref(false)
   const preparing = ref(false)
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    applyProject,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   // 与「上游接力条」共用同一套口袋预测提交逻辑。
   const { predicting: pocketSubmitting, predict: predictPocketsTask } = usePocketPrediction()
@@ -206,46 +235,89 @@
 
   const previewFileRoles = [...STRUCTURE_PREVIEW_FILE_ROLES]
 
-  async function loadFiles(id: string) {
+  async function loadFiles(id: string, requestSeq: number) {
     try {
       const response = await getStructurePdbManifest(id)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       structureFiles.value = response.data.files
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       structureFiles.value = []
     }
   }
 
-  async function loadTargetContext(proteinId: string) {
+  async function loadTargetContext(proteinId: string, requestSeq: number): Promise<void> {
     try {
-      const response = await getProtein(proteinId)
-      backTargetId.value = response.data.target_id
-      backProteinName.value = response.data.name
+      const proteinResponse = await getProtein(proteinId)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const protein = proteinResponse.data
+      if (!protein.target_id) {
+        throw new Error('protein target missing')
+      }
+      const targetResponse = await getTarget(protein.target_id)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      backTargetId.value = targetResponse.data.id || protein.target_id
+      backProteinName.value = protein.name
+      // 通过蛋白 → 靶点 → 项目恢复归属；直接链接带了别的项目时按实际归属纠正。
+      applyProject(targetResponse.data.project_id)
+      contextError.value = false
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       backTargetId.value = ''
       backProteinName.value = ''
+      contextError.value = true
+      resetProject()
     }
   }
 
   async function load() {
-    if (!structureId.value) {
+    const requestedStructureId = structureId.value
+    if (!requestedStructureId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    contextError.value = false
+    structure.value = null
+    structureFiles.value = []
+    backTargetId.value = ''
+    backProteinName.value = ''
+    resetProject()
     try {
-      const response = await getStructure(structureId.value)
+      const response = await getStructure(requestedStructureId)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       structure.value = response.data
-      backTargetId.value = ''
       await Promise.all([
-        loadFiles(response.data.id),
-        loadTargetContext(response.data.protein_id)
+        loadFiles(response.data.id, requestSeq),
+        loadTargetContext(response.data.protein_id, requestSeq)
       ])
     } catch {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       loadError.value = true
       structure.value = null
       structureFiles.value = []
+      backTargetId.value = ''
+      backProteinName.value = ''
+      resetProject()
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
@@ -277,12 +349,16 @@
   }
 
   const backLink = computed(() =>
-    backTargetId.value ? `/targets/${backTargetId.value}` : '/'
+    backTargetId.value ? buildTargetDetailPath(backTargetId.value, projectId.value) : '/workspace'
   )
 
-  onMounted(() => {
-    void load()
-  })
+  watch(
+    structureId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
 </script>
 
 <style scoped lang="less">
@@ -302,6 +378,10 @@
     &:hover {
       color: @accent-color;
     }
+  }
+
+  .context-alert {
+    margin-bottom: @spacing-md;
   }
 
   .structure-layout {
