@@ -102,7 +102,7 @@ test('screening accepts valid inline SMILES, rejects empty library, and submits 
   const state = { uploadedFiles: 0, submittedTask: null as Record<string, unknown> | null }
   await installMocks(page, state)
   await page.goto(`/screen?project_id=${projectId}`)
-  await page.getByTestId('screen-config-receptor-source').getByText(/从项目|project/i).click()
+  await page.getByTestId('screen-config-receptor-source-project').click()
   await page.getByTestId('screen-config-target').locator('.ant-select-selector').click()
   await page.locator('.ant-select-item-option-content', { hasText: 'STAT6' }).click()
   await page.getByTestId('screen-config-protein').locator('.ant-select-selector').click()
@@ -110,7 +110,7 @@ test('screening accepts valid inline SMILES, rejects empty library, and submits 
   await page.getByTestId('screen-config-structure').locator('.ant-select-selector').click()
   await page.locator('.ant-select-item-option-content', { hasText: 'struct-1' }).click()
 
-  await page.getByTestId('screen-config-ligand-source').getByText(/手动|inline/i).click()
+  await page.getByTestId('screen-config-ligand-source-inline').click()
   await expect(page.getByTestId('screen-config-submit')).toBeDisabled()
   await page.getByTestId('screen-config-inline-smiles').fill('CCO\nnot smiles')
   await expect(page.getByTestId('screen-config-inline-preview').locator('code')).toHaveCount(1)
