@@ -1,9 +1,16 @@
 <template>
   <main class="structure-pockets-page" data-testid="structure-pockets-page">
     <AppBackLink
-      :fallback="`/structures/${structureId}`"
+      :fallback="backLink"
       :parent-label="t('targets.pockets.backToStructure')"
     />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
+    />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.pockets.title')" :subtitle="t('targets.pockets.subtitle')">
       <template #actions>
@@ -18,7 +25,7 @@
       :title="t('targets.loadFailed')"
       :description="t('targets.loadFailedHint')"
       :action-text="t('targets.pockets.backToStructure')"
-      :to="`/structures/${structureId}`"
+      :to="backLink"
     />
 
     <SkeletonList v-else-if="loading && pockets.length === 0" :count="4" />
@@ -33,36 +40,13 @@
         data-testid="pockets-multiple-selected"
       />
 
-      <div v-if="selectedPocket" class="pocket-summary-bar" data-testid="pockets-selected-summary">
-        <p class="pocket-summary">
-          {{ t('targets.pockets.selectedBadge') }}：{{ t('targets.pockets.rank') }}
-          #{{ selectedPocket.rank ?? '-' }} ·
-          {{ t('targets.pockets.score') }} {{ formatPocketScore(selectedPocket.score) }} ·
-          {{ t('targets.pockets.center') }} {{ formatPocketCenter(selectedPocket.center) }} ·
-          {{ t('targets.pockets.volume') }} {{ formatPocketVolume(selectedPocket.volume) }}
-        </p>
-        <div class="pocket-summary-actions">
-          <a-button
-            size="small"
-            type="primary"
-            :loading="contextLoading"
-            :disabled="contextLoading || !contextReady"
-            data-testid="pockets-handoff-generation"
-            @click="goToGeneration(selectedPocket)"
-          >
-            {{ t('targets.pockets.useForGeneration') }}
-          </a-button>
-          <a-button
-            size="small"
-            :loading="contextLoading"
-            :disabled="contextLoading || !contextReady"
-            data-testid="pockets-handoff-screening"
-            @click="goToScreening(selectedPocket)"
-          >
-            {{ t('targets.pockets.useForScreening') }}
-          </a-button>
-        </div>
-      </div>
+      <PocketHandoffBar
+        :pocket="selectedPocket"
+        :loading="contextLoading"
+        :ready="contextReady"
+        @generation="selectedPocket && goToGeneration(selectedPocket)"
+        @screening="selectedPocket && goToScreening(selectedPocket)"
+      />
 
       <AppEmptyState
         v-if="pockets.length === 0"
@@ -127,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -135,8 +119,15 @@
   import AppErrorState from '@/components/common/AppErrorState.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
-  import { getProtein, getStructure, getTarget } from '@/api/targets'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import PocketHandoffBar from '@/components/targets/PocketHandoffBar.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import { getStructure } from '@/api/targets'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { resolveStructureOwnership } from '@/domain/targets/ownership'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
   import { useStructurePockets } from '@/composables/useStructurePockets'
+  import { buildStructureDetailPath } from '@/domain/targets/project-attribution'
   import {
     formatPocketCenter,
     formatPocketScore,
@@ -153,6 +144,16 @@
   const { t } = useI18n()
 
   const structureId = computed(() => String(route.params.structureId || ''))
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    ownershipUnknown,
+    ownershipUnknownReason,
+    applyProject,
+    markUnknown,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   // 与「上游接力条」共用同一套口袋列表/选定逻辑。
   const {
@@ -181,16 +182,24 @@
   ])
 
   async function handleSelect(pocket: PocketSummary) {
-    await select(pocket.id)
-    if (error.value) {
-      message.error(resolveTargetErrorMessage(undefined, t('targets.pockets.selectFailed')))
-    } else {
+    const result = await select(pocket.id)
+    if (result === 'selected') {
       message.success(t('targets.pockets.selectSuccess'))
+    } else if (result === 'unconfirmed') {
+      message.warning(t('targets.pockets.selectUnconfirmed'))
+    } else if (result === 'failed') {
+      message.error(resolveTargetErrorMessage(undefined, t('targets.pockets.selectFailed')))
     }
   }
 
+  const backLink = computed(() => buildStructureDetailPath(structureId.value, projectId.value))
+
   function handleRowClick(record: PocketSummary) {
-    void router.push({ name: 'PocketResidues', params: { pocketId: record.id } })
+    void router.push({
+      name: 'PocketResidues',
+      params: { pocketId: record.id },
+      query: projectId.value ? { project_id: projectId.value } : undefined
+    })
   }
 
   function customRow(record: PocketSummary) {
@@ -210,24 +219,44 @@
     Boolean(resolvedContext.value.projectId && resolvedContext.value.targetId && resolvedContext.value.proteinId)
   )
 
-  async function resolvePocketContext(): Promise<void> {
-    if (!structureId.value) return
+  async function resolvePocketContext(requestSeq: number): Promise<void> {
+    const requestedStructureId = structureId.value
+    if (!requestedStructureId) return
     contextLoading.value = true
+    resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+    resetProject()
     try {
-      const { data: structure } = await getStructure(structureId.value)
-      const proteinId = structure.protein_id ?? ''
-      if (!proteinId) return
-      resolvedContext.value.proteinId = proteinId
-      const { data: protein } = await getProtein(proteinId)
-      const targetId = protein.target_id ?? ''
-      if (!targetId) return
-      resolvedContext.value.targetId = targetId
-      const { data: target } = await getTarget(targetId)
-      resolvedContext.value.projectId = target.project_id ?? ''
-    } catch {
-      // 上下文反查失败不阻塞口袋表格与残基查看
+      const { data: structure } = await getStructure(requestedStructureId)
+      if (!requests.isCurrent(requestSeq)) return
+      const ownership = await resolveStructureOwnership(structure.protein_id ?? '', {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.project.contextError')
+      })
+      if (!requests.isCurrent(requestSeq)) return
+      if (!ownership.ok) {
+        markUnknown(ownership.reason)
+        return
+      }
+      resolvedContext.value = {
+        projectId: ownership.projectId,
+        targetId: ownership.targetId,
+        proteinId: ownership.proteinId
+      }
+      // 资源归属优先于查询串：直接链接带错项目时纠正并提示。
+      if (!applyProject(ownership.projectId)) {
+        resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+        markUnknown(t('targets.project.ownerChainIncomplete'))
+      }
+    } catch (cause) {
+      // 上下文反查失败不阻塞口袋表格与残基查看，但归属不能确认时需要清理不可信参数。
+      if (requests.isCurrent(requestSeq)) {
+        resolvedContext.value = { projectId: '', targetId: '', proteinId: '' }
+        markUnknown(resolveTargetErrorMessage(cause, t('targets.project.contextError')))
+      }
     } finally {
-      contextLoading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        contextLoading.value = false
+      }
     }
   }
 
@@ -260,10 +289,15 @@
     void router.push({ name: 'ScreenConfig', query: buildPocketHandoffQuery(pocket) })
   }
 
-  onMounted(() => {
-    void load()
-    void resolvePocketContext()
-  })
+  watch(
+    structureId,
+    () => {
+      const requestSeq = requests.next()
+      void load()
+      void resolvePocketContext(requestSeq)
+    },
+    { immediate: true }
+  )
 </script>
 
 <style scoped lang="less">
@@ -296,20 +330,6 @@
     justify-content: space-between;
     gap: @spacing-sm @spacing-md;
     margin: 0 0 @spacing-sm;
-  }
-
-  .pocket-summary {
-    margin: 0;
-    color: @text-secondary;
-    font-family: @font-family-mono;
-    font-size: @font-size-sm;
-  }
-
-  .pocket-summary-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: @spacing-xs;
   }
 
   .pocket-empty {
