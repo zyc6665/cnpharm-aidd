@@ -8,13 +8,27 @@
 
     <AppPageHeader :title="t('targets.list.title')" :subtitle="t('targets.list.subtitle')">
       <template #actions>
-        <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
+        <a-button :loading="loading" data-testid="targets-refresh-button" @click="refreshAll">
+          {{ t('targets.refresh') }}
+        </a-button>
+        <a-button
+          data-testid="open-structure-prepare-button"
+          @click="prepareDialogOpen = true"
+        >
+          {{ t('targets.prepare.toolEntry') }}
+        </a-button>
         <a-button
           type="primary"
           data-testid="create-target-button"
           @click="openCreateModal"
         >
           {{ t('targets.list.create') }}
+        </a-button>
+        <a-button
+          data-testid="create-target-with-protein-button"
+          @click="openCreateModalWithProtein"
+        >
+          {{ t('targets.list.createAndAddProtein') }}
         </a-button>
       </template>
     </AppPageHeader>
@@ -24,7 +38,7 @@
       data-testid="targets-list-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.backToProject')"
       :to="`/projects/${projectId}`"
     />
@@ -57,12 +71,14 @@
           :data-source="targets"
           :loading="loading"
           :pagination="false"
+          :expanded-row-keys="expandedKeys"
           row-key="id"
+          @expand="handleTableExpand"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <router-link
-                :to="`/targets/${record.id}`"
+                :to="buildTargetDetailPath(record.id, projectId)"
                 class="target-name"
                 data-testid="target-name-link"
               >
@@ -83,31 +99,66 @@
               {{ formatTargetDateTime(record.created_at) }}
             </template>
             <template v-else-if="column.key === 'actions'">
-              <router-link :to="`/targets/${record.id}`">
-                <a-button type="link" size="small" data-testid="target-view-detail">
-                  {{ t('targets.viewDetail') }}
-                </a-button>
-              </router-link>
-              <a-popconfirm
-                :title="t('targets.list.deleteConfirm', { name: record.name })"
-                :description="t('targets.list.deleteConfirmContent')"
-                :ok-text="t('common.delete')"
-                :cancel-text="t('common.cancel')"
-                :ok-button-props="{ danger: true }"
-                :disabled="deletingId !== null"
-                @confirm="handleDelete(record)"
+              <a-button
+                type="link"
+                size="small"
+                data-testid="target-expand-button"
+                @click="toggleExpand(record)"
               >
-                <a-button
-                  type="link"
-                  size="small"
-                  danger
-                  :loading="deletingId === record.id"
-                  data-testid="target-delete-button"
-                >
-                  {{ t('common.delete') }}
+                {{ isExpanded(record.id) ? t('targets.tree.collapse') : t('targets.tree.expand') }}
+              </a-button>
+              <a-dropdown trigger="click">
+                <a-button size="small" data-testid="target-more-button">
+                  {{ t('targets.list.moreActions') }}
                 </a-button>
-              </a-popconfirm>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="detail">
+                      <router-link :to="buildTargetDetailPath(record.id, projectId)">
+                        {{ t('targets.viewDetail') }}
+                      </router-link>
+                    </a-menu-item>
+                    <a-menu-item key="delete">
+                      <a-popconfirm
+                        :title="t('targets.list.deleteConfirm', { name: record.name })"
+                        :description="t('targets.list.deleteConfirmContent')"
+                        :ok-text="t('common.delete')"
+                        :cancel-text="t('common.cancel')"
+                        :ok-button-props="{ danger: true }"
+                        :disabled="deletingId !== null"
+                        @confirm="handleDelete(record)"
+                      >
+                        <a-button
+                          type="link"
+                          size="small"
+                          danger
+                          :loading="deletingId === record.id"
+                          data-testid="target-delete-button"
+                        >
+                          {{ t('common.delete') }}
+                        </a-button>
+                      </a-popconfirm>
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </template>
+          </template>
+
+          <template #expandedRowRender="{ record }">
+            <TargetStructurePanel
+              :key="`${record.id}-${treeRefreshToken}`"
+              :project-id="projectId"
+              :target-id="record.id"
+              :preparation-states="preparationStates"
+              :preparation-loading-ids="preparationLoadingIds"
+              :preparation-submitting-ids="preparationSubmittingIds"
+              @structures-loaded="handleStructuresLoaded"
+              @prepare="handlePrepareStructure"
+              @recheck="handleRecheckStructure"
+              @import-structure="handleOpenImportFromTree"
+              @add-protein="handleAddProteinFromTree(record)"
+            />
           </template>
         </a-table>
 
@@ -124,46 +175,32 @@
       </template>
     </template>
 
-    <a-modal
+    <TargetCreateModal
       v-model:open="createModalOpen"
-      :title="t('targets.list.createTitle')"
-      :confirm-loading="creating"
-      :ok-text="t('targets.list.create')"
-      :cancel-text="t('common.cancel')"
-      @ok="handleCreate"
-    >
-      <a-form layout="vertical" class="target-create-form">
-        <a-form-item :label="t('targets.list.name')" required>
-          <a-input
-            v-model:value="form.name"
-            :placeholder="t('targets.list.namePlaceholder')"
-            data-testid="target-name-input"
-            allow-clear
-          />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.type')">
-          <a-input v-model:value="form.targetType" disabled />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.uniprot')">
-          <a-input v-model:value="form.uniprotId" placeholder="P00533" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.gene')">
-          <a-input v-model:value="form.geneName" placeholder="EGFR" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('targets.list.description')">
-          <a-textarea
-            v-model:value="form.description"
-            :placeholder="t('targets.list.descriptionPlaceholder')"
-            :rows="3"
-          />
-        </a-form-item>
-      </a-form>
-    </a-modal>
+      :project-id="projectId"
+      :prefill-protein="openWithProtein"
+      @target-created="handleTargetCreatedEarly"
+      @created="handleTargetCreated"
+    />
+
+    <StructurePrepareDialog
+      v-model:open="prepareDialogOpen"
+      :project-id="projectId"
+      @create-target="openPreparedCreateTarget"
+    />
+
+    <StructureImportModal
+      v-model:open="importModalOpen"
+      :protein-id="importProteinId"
+      :project-id="projectId"
+      @imported="handleTreeImportDirty"
+      @completed="handleTreeImportCompleted"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, reactive, ref } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
@@ -173,8 +210,16 @@
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import StructureImportModal from '@/components/targets/StructureImportModal.vue'
+  import StructurePrepareDialog from '@/components/targets/StructurePrepareDialog.vue'
+  import TargetCreateModal from '@/components/targets/TargetCreateModal.vue'
+  import TargetStructurePanel from '@/components/targets/TargetStructurePanel.vue'
   import { createTarget, deleteTarget, listTargets } from '@/api/targets'
+  import { useTargetCreateEntry } from '@/composables/useTargetCreateEntry'
+  import { useTargetListData } from '@/composables/useTargetListData'
+  import { useTargetListPreparation } from '@/composables/useTargetListPreparation'
   import { buildProjectFlowViewTabs } from '@/domain/projects'
+  import { buildTargetDetailPath } from '@/domain/targets/project-attribution'
   import {
     formatOptionalText,
     formatTargetDateTime,
@@ -183,31 +228,62 @@
   } from '@/domain/targets'
   import type { TargetSummary } from '@/types/targets'
 
-  const DEFAULT_PAGE_SIZE = 20
-
   const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
 
   const projectId = computed(() => String(route.params.projectId || ''))
   const flowViewTabs = computed(() => buildProjectFlowViewTabs(projectId.value))
+  const {
+    targets,
+    total,
+    page,
+    pageSize,
+    loading,
+    loadError,
+    loadErrorDetail,
+    load,
+    handlePageChange
+  } = useTargetListData(projectId)
 
-  const targets = ref<TargetSummary[]>([])
-  const total = ref(0)
-  const page = ref(1)
-  const pageSize = ref(DEFAULT_PAGE_SIZE)
-  const loading = ref(false)
-  const loadError = ref(false)
-  const createModalOpen = ref(false)
-  const creating = ref(false)
   const deletingId = ref<string | null>(null)
 
-  const form = reactive({
-    name: '',
-    targetType: 'PROTEIN',
-    uniprotId: '',
-    geneName: '',
-    description: ''
+  const {
+    preparationStates,
+    preparationLoadingIds,
+    preparationSubmittingIds,
+    expandedKeys,
+    prepareDialogOpen,
+    importModalOpen,
+    importProteinId,
+    treeRefreshToken,
+    isExpanded,
+    toggleExpand,
+    handleTableExpand,
+    handleStructuresLoaded,
+    handlePrepareStructure,
+    handleRecheckStructure,
+    handleOpenImportFromTree,
+    handleTreeImportDirty,
+    handleTreeImportCompleted,
+    handleAddProteinFromTree,
+    refreshAll
+  } = useTargetListPreparation(projectId, { reload: () => load() })
+
+  const {
+    createModalOpen,
+    openWithProtein,
+    openCreateModal,
+    openCreateModalWithProtein,
+    handleTargetCreatedEarly,
+    handleTargetCreated,
+    openPreparedCreateTarget
+  } = useTargetCreateEntry({
+    projectId,
+    reload: () => load(),
+    onPrepareShortcut: () => {
+      prepareDialogOpen.value = true
+    }
   })
 
   const columns = computed(() => [
@@ -216,70 +292,8 @@
     { title: t('targets.list.uniprot'), key: 'uniprot', width: 160 },
     { title: t('targets.list.gene'), key: 'gene', width: 140 },
     { title: t('targets.createdAt'), key: 'createdAt', width: 190 },
-    { title: t('targets.actions'), key: 'actions', width: 110 }
+    { title: t('targets.actions'), key: 'actions', width: 210 }
   ])
-
-  async function load() {
-    if (!projectId.value) {
-      return
-    }
-    loading.value = true
-    loadError.value = false
-    try {
-      const response = await listTargets(projectId.value, {
-        page: page.value,
-        page_size: pageSize.value
-      })
-      targets.value = response.data.items
-      total.value = response.data.total
-    } catch {
-      loadError.value = true
-      targets.value = []
-      total.value = 0
-    } finally {
-      loading.value = false
-    }
-  }
-
-  function handlePageChange(nextPage: number) {
-    page.value = nextPage
-    void load()
-  }
-
-  function openCreateModal() {
-    form.name = ''
-    form.targetType = 'PROTEIN'
-    form.uniprotId = ''
-    form.geneName = ''
-    form.description = ''
-    createModalOpen.value = true
-  }
-
-  async function handleCreate() {
-    const name = form.name.trim()
-    if (!name) {
-      message.warning(t('targets.list.nameRequired'))
-      return
-    }
-
-    creating.value = true
-    try {
-      const response = await createTarget(projectId.value, {
-        name,
-        target_type: form.targetType,
-        uniprot_id: form.uniprotId.trim() || null,
-        gene_name: form.geneName.trim() || null,
-        description: form.description.trim() || null
-      })
-      createModalOpen.value = false
-      message.success(t('targets.list.createSuccess'))
-      await router.push({ name: 'TargetDetail', params: { targetId: response.data.id } })
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.list.createFailed')))
-    } finally {
-      creating.value = false
-    }
-  }
 
   async function handleDelete(record: TargetSummary) {
     // 删除会连带蛋白、结构、口袋与残基（后端 delete_target_cascade），
@@ -303,9 +317,6 @@
     }
   }
 
-  onMounted(() => {
-    void load()
-  })
 </script>
 
 <style scoped lang="less">
@@ -358,9 +369,5 @@
   .targets-pagination {
     margin-top: @spacing-md;
     text-align: right;
-  }
-
-  .target-create-form {
-    padding-top: @spacing-sm;
   }
 </style>
