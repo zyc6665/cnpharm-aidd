@@ -47,6 +47,80 @@ describe('WorkflowCanvasBoard', () => {
     }
   })
 
+  it('工具栏按钮使用本地化文案、补齐数据测试标识并随宽度换行', () => {
+    const source = readFileSync(resolve('src/components/workflow/WorkflowCanvasBoard.vue'), 'utf8')
+
+    for (const marker of [
+      'data-testid="canvas-zoom-out"',
+      'data-testid="canvas-zoom-in"',
+      'data-testid="canvas-reset-zoom"',
+      'data-testid="canvas-fit-view"',
+      'canvas-toolbar__controls',
+      'wrap',
+    ]) {
+      expect(source).toContain(marker)
+    }
+
+    expect(source).toContain('flex-wrap: wrap')
+  })
+
+  it('自由画布标题显示本地化名称而不是内部键', () => {
+    const wrapper = mount(WorkflowCanvasBoard, {
+      props: { preset: canvasPreset },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AButton: { template: '<button><slot /></button>' },
+          ASpace: { template: '<div><slot /></div>' },
+          ATag: { template: '<span><slot /></span>' },
+          ZoomInOutlined: true,
+          ZoomOutOutlined: true,
+        },
+      },
+    })
+
+    expect(wrapper.find('.canvas-toolbar h3').text()).toBe('未命名流程')
+    expect(wrapper.text()).not.toContain('free Flow Name')
+  })
+
+  it('四个缩放控件可点击并生效', async () => {
+    const wrapper = mount(WorkflowCanvasBoard, {
+      props: { preset: canvasPreset },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AButton: {
+            emits: ['click'],
+            template: '<button @click="$emit(\'click\')"><slot /></button>',
+          },
+          ASpace: { template: '<div class="ant-space"><slot /></div>' },
+          ATag: { template: '<span><slot /></span>' },
+          ZoomInOutlined: true,
+          ZoomOutOutlined: true,
+        },
+      },
+      attachTo: document.body,
+    })
+    const zoomText = () => wrapper.find('[data-testid="canvas-zoom-value"]').text()
+
+    await wrapper.find('[data-testid="canvas-reset-zoom"]').trigger('click')
+    expect(zoomText()).toBe('100%')
+
+    await wrapper.find('[data-testid="canvas-zoom-in"]').trigger('click')
+    expect(zoomText()).toBe('110%')
+
+    await wrapper.find('[data-testid="canvas-zoom-out"]').trigger('click')
+    expect(zoomText()).toBe('100%')
+
+    const viewport = wrapper.find('.canvas-viewport').element as HTMLElement
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 800 })
+    await wrapper.find('[data-testid="canvas-fit-view"]').trigger('click')
+    expect(zoomText()).toBe('112%')
+
+    wrapper.unmount()
+  })
+
   it('拖动画布空白区域时应平移视口', async () => {
     const wrapper = mount(WorkflowCanvasBoard, {
       props: { preset: canvasPreset },
