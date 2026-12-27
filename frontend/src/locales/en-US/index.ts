@@ -227,6 +227,7 @@ export default {
       status: {
         draft: 'Draft',
         active: 'Active',
+        paused: 'Paused',
         completed: 'Completed',
         archived: 'Archived',
         frozen: 'Frozen'
@@ -254,6 +255,7 @@ export default {
       description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
       cta: 'Sign In',
       secondary: 'Browse Tools',
+      loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
       previewLabel: 'UI illustration',
     },
     values: {
@@ -537,7 +539,10 @@ export default {
       zoomIn: 'Zoom In',
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
-      connecting: 'Connecting'
+      connecting: 'Connecting',
+      freeFlowName: 'Untitled Flow',
+      freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
+      freePresetName: 'Free Canvas'
     },
     canvasNode: {
       titleFallback: 'Untitled Node',
@@ -1013,6 +1018,7 @@ export default {
     ssoUnavailable: 'Single sign-on is not configured. Please contact your administrator.',
     passwordLoginDisabled: 'Password login is disabled. Please use single sign-on.',
     backToLogin: 'Back to login',
+    reauthenticate: 'Sign in again',
     validation: {
       accountRequired: 'Please enter account',
       usernameRequired: 'Please enter username',
@@ -1172,6 +1178,7 @@ export default {
       unselect: 'Unselect',
       selectSuccess: 'Pocket selected',
       selectFailed: 'Failed to select pocket',
+      selectUnconfirmed: 'Pocket selection was submitted, but the list refresh could not be confirmed; refresh to verify',
       selectedBadge: 'Selected',
       notSelected: 'Not selected',
       multipleSelected: 'Multiple pockets are marked selected, please select one again',
@@ -3527,6 +3534,8 @@ export default {
     runningTasks: 'Running',
     attentionTasks: 'Needs Attention',
     historyTasks: 'History',
+    recentResultsTasks: 'Recently Completed',
+    recentResultsFilterTag: 'Recently Completed',
     // Status
     status: {
       pending: 'Pending',
@@ -3806,7 +3815,8 @@ export default {
     noTasks: 'No tasks',
     noRunningTasks: 'No running tasks',
     noAttentionTasks: 'No failed tasks need attention',
-    noHistoryTasks: 'No history tasks'
+    noHistoryTasks: 'No history tasks',
+    noRecentResults: 'No recently completed tasks'
   },
 
   // User Center
@@ -4493,6 +4503,72 @@ export default {
       modelChoiceBeta: 'Beta',
       modelChoiceAlphaBeta: 'Alpha + Beta',
       modelChoiceAlphaAndBeta: 'Alpha and Beta'
+    }
+  },
+
+  // Project overview and single-step tool page (P0 project group namespace)
+  projectWorkspace: {
+    status: {
+      draft: 'Draft',
+      active: 'Active',
+      paused: 'Paused',
+      completed: 'Completed',
+      archived: 'Archived',
+      frozen: 'Frozen',
+      pending: 'Queued',
+      queued: 'Queued',
+      running: 'Running',
+      success: 'Completed',
+      failure: 'Failed',
+      failed: 'Failed',
+      canceled: 'Canceled',
+      cancelled: 'Canceled',
+      timeout: 'Timed out',
+      unknown: 'Unknown status'
+    },
+    overview: {
+      startTitle: 'Where to start',
+      startHintEmpty: 'Pick a tool and run it directly, or add a target first; use the guided flow when you want step-by-step help.',
+      startHintExisting: 'Continue your last run first, or switch to any tool or the guided flow.',
+      continueTitle: 'Continue previous work',
+      continueTask: 'Continue latest task: {name}',
+      continueTaskHint: 'Resume where you left off.',
+      continueArtifacts: 'View existing artifacts',
+      continueArtifactsHint: '{count} artifact(s) available — open the project artifact list to view them.',
+      continueTasks: 'View previous tasks',
+      continueTasksHint: 'Task history is available — review it or run again.',
+      continueWorkflow: 'Continue project workflow',
+      continueWorkflowHint: 'Open the existing workflow canvas to edit or run.',
+      continueTargets: 'Continue targets & structures',
+      continueTargetsHint: 'Continue working on existing targets and structures.',
+      toolsTitle: 'Use a tool directly',
+      toolsHintEmpty: 'With zero targets you can still use any tool; every entry carries the current project id.',
+      toolsHint: 'All seven tool entries carry the current project id and can be switched at any time.',
+      targetsOptional: 'Add targets (optional)',
+      targetsOptionalHint: 'Register targets or protein sequences first, then pick a tool.',
+      structurePrepare: 'Prepare structure',
+      structurePrepareHint: 'Choose an existing structure, or import and prepare one.',
+      workflow: 'Open workflow canvas',
+      workflowHint: 'Chain multiple tools into a custom workflow on the canvas.',
+      guided: 'Guided flow',
+      guidedHint: 'Start from any step and exit at any time.'
+    },
+    pipeline: {
+      shortcutsTitle: 'Use a tool directly',
+      nonGuidedHint: 'Pick a tool directly; there is no need to complete earlier steps first.',
+      guidedFromStage: 'Guide from this step',
+      useTool: 'Use this tool',
+      guidedTitle: 'Guided flow',
+      exitGuided: 'Exit guide',
+      retryStage: 'Retry summary',
+      stageSummaryErrorHint: 'Only the stage summary is affected; tool entries and project context below remain usable.',
+      prepareGroup: 'Prepare',
+      structurePrepare: 'Prepare structure',
+      projectLoadFailed: 'Failed to load projects — retry, or keep using the project in the current URL.',
+      invalidProject: 'The project in this link is unavailable',
+      invalidProjectHint: 'Project {projectId} does not exist, is archived, or your account cannot access it. Pick an accessible project above or return to the workspace.',
+      retryProjects: 'Retry project list',
+      projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.'
     }
   },
 
