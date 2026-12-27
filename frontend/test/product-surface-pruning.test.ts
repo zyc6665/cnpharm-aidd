@@ -20,12 +20,8 @@ test('前端路由中不应再暴露积分中心页面', () => {
 test('个人资料与账户自助设置页已下线，旧地址重定向到收藏页', () => {
   // 集团账号的资料、改密、通知、隐私、安全、设备、注销入口随统一身份下线。
   assert.equal(existsSync(resolve(rootDir, 'src/views/user/index.vue')), false)
-  const profileSource = readSource('src/views/user/Profile.vue')
-  assert.equal(profileSource.includes('goToCredits'), false)
-  assert.equal(profileSource.includes('goToMembership'), false)
-  assert.equal(profileSource.includes("router.push('/credits')"), false)
-  assert.equal(profileSource.includes("t('user.credits')"), false)
-  assert.equal(profileSource.includes("t('user.memberStatus')"), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Profile.vue')), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Settings.vue')), false)
 
   const routerSource = readSource('src/router/index.ts')
   assert.match(routerSource, /path: '\/user',\r?\n\s*redirect: '\/user\/favorites'/)
