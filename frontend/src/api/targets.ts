@@ -8,6 +8,13 @@
  *   只有 `structurePdbUrl` 返回浏览器可直接访问的完整路径。
  */
 import { del, get, post, put } from '@/api/request'
+import { getTaskDetail, getTaskList } from '@/api/tasks'
+import type { Task } from '@/types/models'
+import {
+  PREPARATION_KEYWORD_LENGTH,
+  PREPARATION_TOOL_SLUG,
+  type PreparationTaskSnapshot
+} from '@/domain/targets/preparation'
 import type {
   PaginatedTargets,
   PocketResidueList,
@@ -117,3 +124,76 @@ export const listPocketResidues = (pocketId: string, keyOnly?: boolean) =>
     keyOnly === undefined ? undefined : { key_only: keyOnly },
     READ_OPTIONS
   )
+
+/** 准备任务候选查询上限：只取与结构 id 前 8 位匹配的最新任务。 */
+export const PREPARATION_TASK_LOOKUP_LIMIT = 20
+
+export interface PreparationTaskLookupResult {
+  tasks: PreparationTaskSnapshot[]
+  truncated: boolean
+}
+
+/** 接口边界显式适配：把后端 `Task` 归一化为准备领域模型，兼容未知状态与缺字段。 */
+export function toPreparationTaskSnapshot(task: Task): PreparationTaskSnapshot {
+  const domain =
+    task.domain && typeof task.domain === 'object' && !Array.isArray(task.domain)
+      ? { ...task.domain }
+      : null
+  return {
+    id: String(task.id),
+    // 后端契约是已知枚举，但运行时可能演进；领域保留原始字符串供未知态判定。
+    status: typeof task.status === 'string' ? task.status : '',
+    progress: typeof task.progress === 'number' ? task.progress : null,
+    created_at: task.created_at ?? null,
+    updated_at: task.updated_at ?? null,
+    error_message: task.error_message ?? null,
+    failure_diagnostics: task.failure_diagnostics ?? null,
+    domain,
+    tool_slug: task.tool_slug ?? null
+  }
+}
+
+/** 按结构查找候选准备任务（U02 核对后的临时拼装，等待后端补 structure_id 过滤）：
+ *
+ * 1. `GET /tasks?project_id=&tool_slugs=protein-preparation&keyword=<id 前 8 位>`；
+ * 2. 列表不返回 `domain`，所以逐个 `GET /tasks/{id}` 取详情，由调用方按
+ *    `domain.kind === 'structure_preparation' && domain.structure_id === structureId` 精确过滤。
+ *
+ * 任何一步失败都会抛错，由调用方标记为「状态未知」，不能当作未准备。
+ */
+export const lookupStructurePreparationTasks = async (
+  projectId: string,
+  structureId: string
+): Promise<PreparationTaskLookupResult> => {
+  const keyword = structureId.trim().slice(0, PREPARATION_KEYWORD_LENGTH)
+  const listResponse = await getTaskList(
+    {
+      project_id: projectId,
+      tool_slugs: [PREPARATION_TOOL_SLUG],
+      keyword,
+      page: 1,
+      page_size: PREPARATION_TASK_LOOKUP_LIMIT
+    },
+    { silent: true, retry: 1 }
+  )
+  const items = listResponse.data.items ?? []
+  const total = listResponse.data.total ?? items.length
+  const truncated = items.length >= PREPARATION_TASK_LOOKUP_LIMIT || total > items.length
+  const details = await Promise.all(
+    items
+      .slice(0, PREPARATION_TASK_LOOKUP_LIMIT)
+      .map(item => getTaskDetail(item.id, { silent: true, retry: 1 }))
+  )
+  return {
+    tasks: details.map(response => toPreparationTaskSnapshot(response.data)),
+    truncated
+  }
+}
+
+/** 按任务 id 读取最新任务详情（提交准备后只此一次查询，不写持久缓存）。 */
+export const fetchPreparationTaskDetail = async (
+  taskId: string
+): Promise<PreparationTaskSnapshot> => {
+  const response = await getTaskDetail(taskId, { silent: true, retry: 1 })
+  return toPreparationTaskSnapshot(response.data)
+}
