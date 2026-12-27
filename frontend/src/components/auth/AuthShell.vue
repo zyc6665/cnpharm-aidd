@@ -79,14 +79,16 @@
     justify-content: center;
     gap: @spacing-xxl;
     padding: @spacing-xxl @spacing-xl;
+    // 品牌区与卡片统一跟主题 token 走：浅色主题是浅底深字，暗色主题是深底浅字，
+    // 避免浅色主题下仍用硬编码深色渐变而出现「深底深字」。
     background:
-      radial-gradient(circle at 18% 22%, rgba(59, 130, 246, 0.16), transparent 55%),
-      linear-gradient(135deg, #07080f 0%, #0d1420 55%, #0a0d16 100%);
+      radial-gradient(circle at 18% 22%, @accent-color-light, transparent 55%),
+      linear-gradient(135deg, @bg-body 0%, @bg-surface 55%, @bg-body 100%);
   }
 
   .auth-shell__brand {
     width: min(560px, 100%);
-    color: @text-color-primary;
+    color: @text-primary;
   }
 
   .auth-shell__brand-head {
@@ -125,9 +127,9 @@
     grid-template-columns: 40px 1fr;
     gap: @spacing-sm;
     padding: @spacing-md;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid @border-color-hover;
     border-radius: @border-radius-lg;
-    background: rgba(255, 255, 255, 0.03);
+    background: @bg-hover;
 
     strong {
       display: block;
@@ -139,7 +141,7 @@
 
     p {
       margin: 0;
-      color: rgba(203, 213, 225, 0.78);
+      color: @text-secondary;
       font-size: @font-size-sm;
       line-height: @line-height-base;
     }
@@ -157,8 +159,8 @@
     max-width: 520px;
     margin: @spacing-lg 0 0;
     padding-left: @spacing-md;
-    border-left: 2px solid rgba(59, 130, 246, 0.4);
-    color: rgba(148, 163, 184, 0.9);
+    border-left: 2px solid @accent-color;
+    color: @text-secondary;
     font-size: @font-size-xs;
     line-height: @line-height-loose;
   }
@@ -179,6 +181,7 @@
 
   .auth-shell__eyebrow {
     margin: 0 0 @spacing-xs;
+    // accent-hover 在浅色下是 #1D4ED8、暗色下是 #60A5FA，两种主题都有足够对比度。
     color: @accent-color-hover;
     font-family: @font-family-mono;
     font-size: @font-size-xs;
