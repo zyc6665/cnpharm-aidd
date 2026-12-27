@@ -1,9 +1,16 @@
 <template>
   <main class="target-detail-page" data-testid="target-detail-page">
     <AppBackLink
-      :fallback="`/projects/${projectId}`"
+      :fallback="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
       :parent-label="t('targets.backToProject')"
     />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
+    />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader
       :title="target ? target.name : t('targets.detail.title')"
@@ -22,9 +29,9 @@
       data-testid="target-detail-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.backToProject')"
-      :to="projectId ? `/projects/${projectId}` : '/'"
+      :to="projectId ? buildProjectOverviewPath(projectId) : '/workspace'"
     />
 
     <template v-else>
@@ -36,389 +43,285 @@
           <AppDescriptionList :sections="infoSections" :columns="2" />
         </section>
 
-        <section class="protein-section" data-testid="protein-section">
-          <h2 class="section-title">
-            {{ t('targets.detail.proteins', { count: proteins.length }) }}
-          </h2>
-
-          <AppEmptyState
-            v-if="proteins.length === 0"
-            class="protein-empty"
-            data-testid="protein-empty"
-            :title="t('targets.detail.empty')"
-            description="一条蛋白记录对应一个靶点的氨基酸序列；有了序列才能发起结构预测或导入实测结构。"
-          >
-            <a-button type="primary" @click="openProteinModal">
-              {{ t('targets.detail.addProtein') }}
-            </a-button>
-          </AppEmptyState>
-
-          <a-spin v-else :spinning="structuresLoading">
-            <div class="protein-list">
-              <article
-                v-for="protein in proteins"
-                :key="protein.id"
-                class="protein-card"
-                data-testid="protein-card"
-              >
-                <header class="protein-card-head">
-                  <div class="protein-title">
-                    <h3>{{ protein.name }}</h3>
-                    <span class="protein-meta">
-                      {{ t('targets.detail.seqLength') }}:
-                      {{ protein.seq_length ?? '-' }}
-                      · {{ t('targets.detail.currentVersion') }}:
-                      {{ protein.current_version ?? '-' }}
-                    </span>
-                  </div>
-                  <div class="protein-actions">
-                    <router-link :to="`/proteins/${protein.id}/predict`">
-                      <a-button size="small" data-testid="protein-predict-entry">
-                        {{ t('targets.detail.predict') }}
-                      </a-button>
-                    </router-link>
-                    <a-button
-                      size="small"
-                      data-testid="protein-import-entry"
-                      @click="openImportModal(protein)"
-                    >
-                      {{ t('targets.detail.importStructure') }}
-                    </a-button>
-                  </div>
-                </header>
-
-                <p v-if="protein.sequence" class="protein-sequence">
-                  {{ truncateSequence(protein.sequence) }}
-                </p>
-
-                <div class="structure-block">
-                  <span class="structure-label">
-                    {{ t('targets.detail.structures', { count: structuresOf(protein.id).length }) }}
-                  </span>
-                  <p v-if="structuresOf(protein.id).length === 0" class="structure-empty">
-                    {{ t('targets.detail.structuresEmpty') }}
-                  </p>
-                  <ul v-else class="structure-list">
-                    <li v-for="structure in structuresOf(protein.id)" :key="structure.id">
-                      <router-link
-                        :to="`/structures/${structure.id}`"
-                        data-testid="structure-link"
-                      >
-                        {{ formatOptionalText(structure.source_type) }}
-                        · {{ formatTargetDateTime(structure.created_at) }}
-                        · pLDDT {{ formatPlddtMean(structure.plddt_mean) }}<span v-if="plddtBand(structure.plddt_mean)">（{{ t(`targets.structure.plddtBand.${plddtBand(structure.plddt_mean)}`) }}）</span>
-                      </router-link>
-                    </li>
-                  </ul>
-                </div>
-              </article>
-            </div>
-          </a-spin>
-        </section>
+        <TargetProteinList
+          :project-id="projectId"
+          :proteins="proteins"
+          :structures="structures"
+          :structure-errors="structureErrors"
+          :structures-loading="structuresLoading"
+          @add-protein="openProteinModal"
+          @import="openImportModal"
+          @retry-structures="retryProteinStructures"
+        />
       </template>
     </template>
 
-    <a-modal
+    <TargetProteinCreateModal
       v-model:open="proteinModalOpen"
-      :title="t('targets.detail.addProteinTitle')"
-      :confirm-loading="savingProtein"
-      :ok-text="t('common.save')"
-      :cancel-text="t('common.cancel')"
-      @ok="handleCreateProtein"
-    >
-      <a-form layout="vertical" class="protein-form">
-        <a-form-item :label="t('targets.detail.name')" required>
-          <a-input
-            v-model:value="proteinForm.name"
-            :placeholder="t('targets.detail.namePlaceholder')"
-            data-testid="protein-name-input"
-            allow-clear
-          />
-        </a-form-item>
-        <a-form-item :label="t('targets.detail.sequence')">
-          <a-textarea
-            v-model:value="proteinForm.sequence"
-            :placeholder="t('targets.detail.sequencePlaceholder')"
-            :rows="6"
-            data-testid="protein-sequence-input"
-          />
-          <p class="field-hint">{{ t('targets.detail.sequenceHint') }}</p>
-        </a-form-item>
-        <a-form-item :label="t('targets.detail.uploadFile')">
-          <a-upload
-            :file-list="sequenceUploadList"
-            accept=".fasta,.fa,.txt,.seq"
-            :before-upload="() => false"
-            :max-count="1"
-            @update:file-list="handleSequenceUploadChange"
-          >
-            <a-button data-testid="protein-upload-button">
-              {{ t('targets.detail.uploadFile') }}
-            </a-button>
-          </a-upload>
-          <p v-if="proteinForm.fileName" class="field-hint">
-            {{ t('targets.detail.fileSelected', { name: proteinForm.fileName }) }}
-          </p>
-        </a-form-item>
-      </a-form>
-    </a-modal>
+      :target-id="target?.id || targetId"
+      @saved="handleProteinSaved"
+    />
 
-    <a-modal
+    <StructureImportModal
       v-model:open="importModalOpen"
-      :title="t('targets.detail.importTitle')"
-      :confirm-loading="importing"
-      :ok-text="t('targets.detail.importStructure')"
-      :cancel-text="t('common.cancel')"
-      @ok="handleImportStructure"
-    >
-      <p class="field-hint">{{ t('targets.detail.importHint') }}</p>
-      <a-upload
-        :file-list="structureUploadList"
-        accept=".pdb,.cif,.mmcif"
-        :before-upload="() => false"
-        :max-count="1"
-        @update:file-list="handleStructureUploadChange"
-      >
-        <a-button data-testid="structure-upload-button">
-          {{ t('targets.detail.structureFileHint') }}
-        </a-button>
-      </a-upload>
-      <p v-if="structureFileName" class="field-hint">
-        {{ t('targets.detail.fileSelected', { name: structureFileName }) }}
-      </p>
-      <a-checkbox v-model:checked="prepareAfterImport" data-testid="structure-import-prepare">
-        {{ t('targets.detail.prepareAfterImport') }}
-      </a-checkbox>
-      <p class="field-hint">{{ t('targets.detail.prepareAfterImportHint') }}</p>
-    </a-modal>
+      :protein-id="importTargetProtein?.id || ''"
+      :project-id="projectId"
+      @imported="handleStructureImported"
+      @completed="handleImportCompleted"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, reactive, ref } from 'vue'
-  import { useRoute } from 'vue-router'
-  import { message } from 'ant-design-vue'
-  import type { UploadFile } from 'ant-design-vue'
+  import { computed, ref, watch } from 'vue'
+  import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppErrorState from '@/components/common/AppErrorState.vue'
-  import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import AppDescriptionList from '@/components/common/AppDescriptionList.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
-  import {
-    createProtein,
-    getTarget,
-    importStructure,
-    prepareStructure,
-    listStructures
-  } from '@/api/targets'
-  import { uploadFile } from '@/api/files'
-  import { formatOptionalText, formatPlddtMean, formatTargetDateTime, formatTargetType, plddtBand, resolveTargetErrorMessage } from '@/domain/targets/display'
-  import type { DescriptionSection } from '@/components/common/AppDescriptionList.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import StructureImportModal from '@/components/targets/StructureImportModal.vue'
+  import TargetProteinCreateModal from '@/components/targets/TargetProteinCreateModal.vue'
+  import TargetProteinList from '@/components/targets/TargetProteinList.vue'
+  import { getTarget, listStructures } from '@/api/targets'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import {
+    buildProjectOverviewPath,
+    normalizeQueryText,
+    withProjectQuery
+  } from '@/domain/targets/project-attribution'
+  import {
+    formatOptionalText,
+    formatTargetDateTime,
+    formatTargetType,
+    resolveTargetErrorMessage
+  } from '@/domain/targets/display'
+  import type { DescriptionSection } from '@/components/common/AppDescriptionList.vue'
   import type {
     ProteinDetail,
     ProteinStructureDetail,
     TargetSummary
   } from '@/types/targets'
 
-  const SEQUENCE_PREVIEW_LENGTH = 120
-
   const route = useRoute()
+  const router = useRouter()
   const { t } = useI18n()
 
   const targetId = computed(() => String(route.params.targetId || ''))
-  const projectId = computed(() => target.value?.project_id || '')
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    ownershipUnknown,
+    ownershipUnknownReason,
+    applyProject,
+    markUnknown,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   const target = ref<TargetSummary | null>(null)
   const structures = ref<Record<string, ProteinStructureDetail[]>>({})
+  const structureErrors = ref<Record<string, string>>({})
   const loading = ref(false)
   const structuresLoading = ref(false)
   const loadError = ref(false)
-
+  const loadErrorDetail = ref('')
   const proteinModalOpen = ref(false)
-  const savingProtein = ref(false)
   const importModalOpen = ref(false)
-  const importing = ref(false)
+  const importDirty = ref(false)
   const importTargetProtein = ref<ProteinDetail | null>(null)
 
-  const proteinForm = reactive({
-    name: '',
-    sequence: '',
-    fileName: '',
-    fileId: '',
-    uploadList: [] as UploadFile[]
-  })
-  const structureUploadList = ref<UploadFile[]>([])
-  /** 导入后直接跑结构准备：用户上传的 PDB 通常就是为了拿可对接的受体。 */
-  const prepareAfterImport = ref(true)
-  const structureFileName = ref('')
-
   const proteins = computed<ProteinDetail[]>(() => target.value?.proteins ?? [])
-  const sequenceUploadList = computed(() => proteinForm.uploadList)
 
-  function structuresOf(proteinId: string): ProteinStructureDetail[] {
-    return structures.value[proteinId] ?? []
-  }
-
-  function truncateSequence(sequence: string): string {
-    if (sequence.length <= SEQUENCE_PREVIEW_LENGTH) {
-      return sequence
-    }
-    return `${sequence.slice(0, SEQUENCE_PREVIEW_LENGTH)}…`
-  }
-
-  async function loadStructures(proteinList: ProteinDetail[]) {
+  async function loadStructures(proteinList: ProteinDetail[], requestSeq: number): Promise<void> {
     if (proteinList.length === 0) {
+      structures.value = {}
+      structureErrors.value = {}
       return
     }
     structuresLoading.value = true
     try {
-      const entries = await Promise.all(
-        proteinList.map(async (protein) => {
-          const response = await listStructures(protein.id)
-          return [protein.id, response.data.items] as const
-        })
+      const settled = await Promise.allSettled(
+        proteinList.map(async protein => ({
+          proteinId: protein.id,
+          items: (await listStructures(protein.id)).data.items ?? []
+        }))
       )
-      structures.value = Object.fromEntries(entries)
-    } catch {
-      structures.value = {}
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const nextStructures: Record<string, ProteinStructureDetail[]> = {}
+      const nextErrors: Record<string, string> = {}
+      settled.forEach((result, index) => {
+        const protein = proteinList[index]
+        if (!protein) return
+        if (result.status === 'fulfilled') {
+          nextStructures[protein.id] = result.value.items
+        } else {
+          nextStructures[protein.id] = []
+          nextErrors[protein.id] = resolveTargetErrorMessage(
+            result.reason,
+            t('targets.detail.structuresLoadFailed')
+          )
+        }
+      })
+      structures.value = nextStructures
+      structureErrors.value = nextErrors
     } finally {
-      structuresLoading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        structuresLoading.value = false
+      }
     }
   }
 
-  async function load() {
-    if (!targetId.value) {
+  async function retryProteinStructures(proteinId: string): Promise<void> {
+    const requestedTargetId = targetId.value
+    structuresLoading.value = true
+    try {
+      const response = await listStructures(proteinId)
+      if (targetId.value !== requestedTargetId) {
+        return
+      }
+      structures.value = { ...structures.value, [proteinId]: response.data.items ?? [] }
+      const nextErrors = { ...structureErrors.value }
+      delete nextErrors[proteinId]
+      structureErrors.value = nextErrors
+    } catch (cause) {
+      if (targetId.value !== requestedTargetId) {
+        return
+      }
+      structureErrors.value = {
+        ...structureErrors.value,
+        [proteinId]: resolveTargetErrorMessage(cause, t('targets.detail.structuresLoadFailed'))
+      }
+    } finally {
+      if (targetId.value === requestedTargetId) {
+        structuresLoading.value = false
+      }
+    }
+  }
+
+  async function load(): Promise<void> {
+    const requestedTargetId = targetId.value
+    if (!requestedTargetId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
+    target.value = null
+    structures.value = {}
+    structureErrors.value = {}
+    resetProject()
     try {
-      const response = await getTarget(targetId.value)
+      const response = await getTarget(requestedTargetId)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
       target.value = response.data
-      await loadStructures(response.data.proteins ?? [])
-    } catch {
+      // 以资源实际归属恢复项目；查询串里不一致的项目会被纠正并提示。
+      const resolvedProjectId = applyProject(response.data.project_id)
+      if (!resolvedProjectId) {
+        markUnknown(t('targets.project.ownerChainIncomplete'))
+      }
+      // 归属已验证且非 mismatch 时才消费深链动作；mismatch/未确认不继承来源参数。
+      if (resolvedProjectId && !mismatch.value) {
+        consumeDeepLinkAction(response.data.proteins ?? [])
+      }
+      await loadStructures(response.data.proteins ?? [], requestSeq)
+    } catch (cause) {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       target.value = null
+      markUnknown(detail)
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
-  function openProteinModal() {
-    proteinForm.name = ''
-    proteinForm.sequence = ''
-    proteinForm.fileName = ''
-    proteinForm.fileId = ''
-    proteinForm.uploadList = []
+  function openProteinModal(): void {
     proteinModalOpen.value = true
   }
 
-  function handleSequenceUploadChange(files: UploadFile[]) {
-    proteinForm.uploadList = files.slice(-1)
-    const file = proteinForm.uploadList[0]
-    proteinForm.fileName = file?.name ? String(file.name) : ''
-    if (!proteinForm.fileName) {
-      proteinForm.fileId = ''
-    }
+  async function handleProteinSaved(): Promise<void> {
+    await load()
   }
 
-  async function uploadSequenceFile(): Promise<string | null> {
-    const file = proteinForm.uploadList[0]?.originFileObj
-    if (!file) {
-      return null
-    }
-    try {
-      const response = await uploadFile(file)
-      return response.data.id
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.uploadFailed')))
-      return null
-    }
-  }
-
-  async function handleCreateProtein() {
-    const name = proteinForm.name.trim()
-    if (!name) {
-      message.warning(t('targets.detail.nameRequired'))
-      return
-    }
-    if (!proteinForm.sequence.trim() && proteinForm.uploadList.length === 0) {
-      message.warning(t('targets.detail.sequenceRequired'))
-      return
-    }
-
-    savingProtein.value = true
-    try {
-      let fileId: string | undefined
-      if (!proteinForm.sequence.trim()) {
-        const uploaded = await uploadSequenceFile()
-        if (!uploaded) {
-          return
-        }
-        fileId = uploaded
-      }
-
-      const payload = proteinForm.sequence.trim()
-        ? { name, sequence: proteinForm.sequence.trim(), source: 'MANUAL' }
-        : { name, file_id: fileId, source: 'IMPORT' }
-
-      await createProtein(targetId.value, payload)
-      proteinModalOpen.value = false
-      message.success(t('targets.detail.addSuccess'))
-      await load()
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.addFailed')))
-    } finally {
-      savingProtein.value = false
-    }
-  }
-
-  function openImportModal(protein: ProteinDetail) {
+  function openImportModal(protein: ProteinDetail): void {
     importTargetProtein.value = protein
-    structureUploadList.value = []
-    structureFileName.value = ''
+    importDirty.value = false
     importModalOpen.value = true
   }
 
-  function handleStructureUploadChange(files: UploadFile[]) {
-    structureUploadList.value = files.slice(-1)
-    const file = structureUploadList.value[0]
-    structureFileName.value = file?.name ? String(file.name) : ''
+  /** 导入一成功就标记需要刷新：即使随后准备失败或用户取消，结构也已落库。 */
+  function handleStructureImported(): void {
+    importDirty.value = true
   }
 
-  async function handleImportStructure() {
-    const file = structureUploadList.value[0]?.originFileObj
-    const protein = importTargetProtein.value
-    if (!file || !protein) {
-      message.warning(t('targets.detail.importFileRequired'))
-      return
-    }
-
-    importing.value = true
-    try {
-      const uploaded = await uploadFile(file)
-      const imported = await importStructure(protein.id, { file_id: uploaded.data.id })
-      if (prepareAfterImport.value) {
-        await prepareStructure(imported.data.id, {})
-        message.success(t('targets.detail.importAndPrepareSuccess'))
-      } else {
-        message.success(t('targets.detail.importSuccess'))
-      }
-      importModalOpen.value = false
-      await load()
-    } catch (cause) {
-      message.error(resolveTargetErrorMessage(cause, t('targets.detail.importFailed')))
-    } finally {
-      importing.value = false
-    }
+  async function handleImportCompleted(): Promise<void> {
+    importDirty.value = false
+    await load()
   }
 
-  onMounted(() => {
-    void load()
+  watch(importModalOpen, open => {
+    if (!open && importDirty.value) {
+      importDirty.value = false
+      void load()
+    }
   })
 
+  let consumedDeepLinkKey = ''
+
+  /**
+   * 结构准备弹窗/展开行深链：`?import=<proteinId>` 直接打开导入弹窗，
+   * `?addProtein=1` 直接打开新增蛋白弹窗；消费后从网址移除参数。
+   */
+  function consumeDeepLinkAction(proteinsInput: ProteinDetail[]): void {
+    const importProteinId = normalizeQueryText(route.query?.import)
+    const addProtein = normalizeQueryText(route.query?.addProtein) === '1'
+    if (!importProteinId && !addProtein) {
+      return
+    }
+    const actionKey = `${targetId.value}:${importProteinId}:${addProtein ? '1' : '0'}`
+    if (consumedDeepLinkKey === actionKey) {
+      return
+    }
+    consumedDeepLinkKey = actionKey
+    const nextQuery = withProjectQuery(route.query, projectId.value)
+    delete nextQuery.import
+    delete nextQuery.addProtein
+    void router.replace({
+      path: route.path || `/targets/${targetId.value}`,
+      query: nextQuery as LocationQueryRaw
+    })
+    if (importProteinId) {
+      const protein = proteinsInput.find(item => item.id === importProteinId)
+      if (protein) {
+        openImportModal(protein)
+      }
+      return
+    }
+    openProteinModal()
+  }
+
+  watch(
+    targetId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
 
   const infoSections = computed<DescriptionSection[]>(() => {
     const item = target.value
@@ -433,9 +336,9 @@
           { key: 'uniprot', label: t('targets.list.uniprot'), value: formatOptionalText(item.uniprot_id), mono: true },
           { key: 'gene', label: t('targets.list.gene'), value: formatOptionalText(item.gene_name) },
           { key: 'createdAt', label: t('targets.createdAt'), value: formatTargetDateTime(item.created_at) },
-          { key: 'description', label: t('targets.list.description'), value: formatOptionalText(item.description), span: 2 },
-        ],
-      },
+          { key: 'description', label: t('targets.list.description'), value: formatOptionalText(item.description), span: 2 }
+        ]
+      }
     ]
   })
 </script>
@@ -449,16 +352,6 @@
     padding: @spacing-xl @spacing-lg @spacing-xxl;
   }
 
-  .back-link {
-    display: inline-block;
-    margin-bottom: @spacing-lg;
-    color: @text-tertiary;
-
-    &:hover {
-      color: @accent-color;
-    }
-  }
-
   .target-info {
     margin-bottom: @spacing-xl;
   }
@@ -468,97 +361,5 @@
     color: @text-primary;
     font-size: @font-size-lg;
     font-weight: @font-weight-semibold;
-  }
-
-  .protein-empty {
-    padding: @spacing-xl 0;
-  }
-
-  .protein-list {
-    display: flex;
-    flex-direction: column;
-    gap: @spacing-md;
-  }
-
-  .protein-card {
-    padding: @spacing-md;
-    border: 1px solid @border-color;
-    border-radius: @border-radius-md;
-    background: @bg-surface;
-  }
-
-  .protein-card-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: @spacing-sm;
-  }
-
-  .protein-title h3 {
-    margin: 0 0 2px;
-    color: @text-primary;
-    font-size: @font-size-md;
-    font-weight: @font-weight-semibold;
-  }
-
-  .protein-meta {
-    color: @text-tertiary;
-    font-size: @font-size-xs;
-  }
-
-  .protein-actions {
-    display: flex;
-    gap: @spacing-xs;
-  }
-
-  .protein-sequence {
-    margin: @spacing-sm 0;
-    color: @text-secondary;
-    font-family: @font-family-mono;
-    font-size: @font-size-xs;
-    word-break: break-all;
-  }
-
-  .structure-block {
-    margin-top: @spacing-sm;
-    padding-top: @spacing-sm;
-    border-top: 1px dashed @border-color;
-  }
-
-  .structure-label {
-    color: @text-tertiary;
-    font-size: @font-size-xs;
-  }
-
-  .structure-empty {
-    margin: @spacing-xs 0 0;
-    color: @text-tertiary;
-    font-size: @font-size-sm;
-  }
-
-  .structure-list {
-    margin: @spacing-xs 0 0;
-    padding-left: @spacing-md;
-
-    li {
-      color: @text-secondary;
-      font-size: @font-size-sm;
-      line-height: @line-height-loose;
-    }
-
-    a {
-      color: @accent-color;
-    }
-  }
-
-  .field-hint {
-    margin: @spacing-xs 0 0;
-    color: @text-tertiary;
-    font-size: @font-size-xs;
-  }
-
-  .protein-form {
-    padding-top: @spacing-sm;
   }
 </style>
