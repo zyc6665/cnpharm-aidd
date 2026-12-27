@@ -1,6 +1,7 @@
 import { defineComponent, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RadioButton, RadioGroup } from 'ant-design-vue/es/radio'
 
 const route = reactive({ params: {} as Record<string, string>, query: {} as Record<string, string> })
 const replaceMock = vi.fn()
@@ -178,7 +179,7 @@ const ARadioGroupStub = {
 
 const AUploadStub = defineComponent({
   name: 'AUploadStub',
-  props: ['beforeUpload', 'accept', 'maxCount', 'multiple', 'fileList'],
+  props: ['beforeUpload', 'accept', 'maxCount', 'multiple', 'fileList', 'disabled'],
   template: '<div class="upload"><slot /></div>'
 })
 
@@ -281,7 +282,12 @@ describe('ScreenConfig input sources', () => {
     route.query = {}
     listPocketsMock.mockReset()
     listPocketsMock.mockResolvedValue({ data: { items: [] } })
-    if (mockModelState.optionsRef) mockModelState.optionsRef.value = []
+    if (mockModelState.optionsRef) {
+      mockModelState.optionsRef.value = [
+        { slug: 'autodock-vina-docking' },
+        { slug: 'lddm-pocket-ligand-generation' }
+      ]
+    }
     if (mockModelState.selectedSlugRef) mockModelState.selectedSlugRef.value = 'autodock-vina-docking'
     if (mockModelState.selectedOptionRef) mockModelState.selectedOptionRef.value = null
     replaceMock.mockReset()
@@ -299,7 +305,7 @@ describe('ScreenConfig input sources', () => {
     getTargetMock.mockReset()
     listStructuresMock.mockReset()
     submitToolTaskMock.mockReset()
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: '演示项目' }, { id: 'proj-a', name: '项目 A' }, { id: 'proj-b', name: '项目 B' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }, { id: 'proj-a', name: '项目 A', role: 'owner', status: 'active' }, { id: 'proj-b', name: '项目 B', role: 'owner', status: 'active' }] } })
     listCandidateSetsMock.mockResolvedValue({
       data: { items: [{ id: 'set-1', name: '候选集 A', item_count: 21 }] }
     })
@@ -350,10 +356,10 @@ describe('ScreenConfig input sources', () => {
 
   it('真实 antd RadioGroup 点击能切换工作流（P0 回归）', async () => {
     // stub 直接 $emit 裸值会掩盖 antd `update:value` / `change(target.value)` 的差异，这里挂真组件。
-    const antd = await vi.importActual<typeof import('ant-design-vue')>('ant-design-vue')
+    // 直接静态导入 antd 的 radio 子模块，避免在用例内 vi.importActual 整个 ant-design-vue 造成全量套件下超时。
     const wrapper = mountPage({}, {
-      'a-radio-group': antd.Radio.Group,
-      'a-radio-button': antd.Radio.Button
+      'a-radio-group': RadioGroup,
+      'a-radio-button': RadioButton
     })
     await flushPromises()
 
@@ -884,7 +890,7 @@ describe('ScreenConfig input sources', () => {
   })
 
   it('persists Vina screening parameters in user-scoped localStorage and restores on remount', async () => {
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'Project 1' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'Project 1', role: 'owner', status: 'active' }] } })
     submitToolTaskMock.mockResolvedValue({ id: 'task-vina-mem' })
 
     const makeTextFile = (name: string, text: string) => {
@@ -953,7 +959,7 @@ describe('ScreenConfig input sources', () => {
       structure_id: 's1',
       pocket_id: 'pk2'
     }
-    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P1' }] } })
+    listProjectsMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P1', role: 'owner', status: 'active' }] } })
     listTargetsMock.mockResolvedValue({ data: { items: [{ id: 't1', name: 'T1' }] } })
     getTargetMock.mockResolvedValue({ data: { id: 't1', proteins: [{ id: 'pr1', name: 'PR1' }] } })
     listStructuresMock.mockResolvedValue({ data: { items: [{ id: 's1', source_type: 'predicted', structure_file_id: 'sf1' }] } })
@@ -999,7 +1005,7 @@ describe('ScreenConfig input sources', () => {
       route.query = query
     })
     listProjectsMock.mockResolvedValue({
-      data: { items: [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }] }
+      data: { items: [{ id: 'p1', name: 'P1', role: 'owner', status: 'active' }, { id: 'p2', name: 'P2', role: 'owner', status: 'active' }] }
     })
     listTargetsMock.mockImplementation(async (pid: string) => ({
       data: { items: pid === 'p1' ? [{ id: 't1', name: 'T1' }] : [{ id: 't2', name: 'T2' }] }
@@ -1864,7 +1870,7 @@ describe('ScreenConfig input sources', () => {
       .find(group => group.attributes('data-testid') === 'screen-single-ligand-source')!
     // 单分子 Vina 的项目配体入口必须保留（Vina 只是不接受项目口袋/模板产物）。
     expect(singleSourceGroup.findAll('.radio-button').map(button => button.text())).toContain(
-      'screening.config.sourceProject'
+      'tools.inputSource.history'
     )
     singleSourceGroup.vm.$emit('update:value', 'project')
     await flushPromises()
@@ -2103,6 +2109,276 @@ describe('ScreenConfig input sources', () => {
     }
     expect(payload.inputBindings.protein_pdb).toBe('ver-rec-1')
     expect(payload.standardInputUploads).not.toHaveProperty('protein_pdb')
+  })
+
+  it('aborts leftover screening upload after switching project mid-upload and does not submit old files', async () => {
+    route.query = { project_id: 'p1' }
+    const makeTextFile = (name: string, text: string) => {
+      const file = new File([text], name)
+      Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+      return file
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    await (receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>)(
+      makeTextFile('receptor.pdb', 'ATOM      1  CA  GLY A   1      1.000  2.000  3.000  1.00  0.00           C\nEND\n')
+    )
+    const vm = wrapper.vm as unknown as {
+      ligandSource: string
+      inlineText: string
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+      submitting: boolean
+    }
+    vm.ligandSource = 'inline'
+    vm.inlineText = 'CCO\tethanol'
+    vm.vinaPocketCoordinates.x = 10
+    vm.vinaPocketCoordinates.y = 20
+    vm.vinaPocketCoordinates.z = 30
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+
+    let resolveUpload: (value: { data: { id: string } }) => void = () => undefined
+    uploadFileMock.mockImplementation(() => new Promise(resolve => { resolveUpload = resolve }))
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-config-project-select"]').setValue('proj-b')
+    await flushPromises()
+    resolveUpload({ data: { id: 'file-old-project' } })
+    await flushPromises()
+
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(vm.submitting).toBe(false)
+  })
+
+  it('ignores a stale screening submit receipt after switching project and back (A -> B -> A)', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-ligands',
+      filename: 'generated_molecules.csv',
+      receptor_file_id: 'file-receptor',
+      receptor_filename: 'receptor.pdb',
+      center_x: '1.5',
+      center_y: '2.5',
+      center_z: '3.5'
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+
+    let resolveSubmit: (value: { id: string }) => void = () => undefined
+    submitToolTaskMock.mockImplementation(() => new Promise(resolve => { resolveSubmit = resolve }))
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(submitToolTaskMock.mock.calls[0]![0]).toMatchObject({ projectId: 'p1' })
+
+    route.query = { project_id: 'proj-b' }
+    await flushPromises()
+    route.query = { project_id: 'p1' }
+    await flushPromises()
+    resolveSubmit({ id: 'task-stale' })
+    await flushPromises()
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { submitting: boolean }).submitting).toBe(false)
+  })
+
+  it('blocks project-scoped upload paths for run-only role before submit, but allows reusing project assets (GNINA)', async () => {
+    route.query = { project_id: 'p1' }
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'gnina-docking' }
+    ]
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Runner Project', role: 'runner', status: 'active' }] }
+    })
+    const pocketArtifact = artifactFixture('pocket', 'pocket')
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [pocketArtifact], total: 1 } })
+    submitToolTaskMock.mockResolvedValue({ id: 'task-runner-gnina' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    // runner：项目内上传被就地提示无写入权限，上传按钮禁用
+    expect(wrapper.find('[data-testid="screen-upload-write-notice"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    expect(receptorUpload.props('disabled')).toBe(true)
+    const receptorBefore = receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>
+    const receptorFile = new File(['ATOM'], 'blocked.pdb')
+    await receptorBefore(receptorFile)
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect((wrapper.vm as unknown as { receptorFile: File | null }).receptorFile).toBeNull()
+
+    // 切换到 GNINA，全部复用项目数据（受体/候选集/口袋产物 + 中心坐标），只需 run 即可提交
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('gnina')
+    await flushPromises()
+    await wrapper.findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+      .vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+    await wrapper.findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-ligand-source')!
+      .vm.$emit('update:value', 'candidate')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-candidate-set"]').setValue('set-1')
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    vm.vinaPocketCoordinates.x = 10
+    vm.vinaPocketCoordinates.y = 20
+    vm.vinaPocketCoordinates.z = 30
+    await flushPromises()
+    await wrapper.findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-pocket-source')!
+      .vm.$emit('update:value', 'project')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-pocket-artifact"]').setValue('version-pocket')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-submit-missing-hint"]').exists()).toBe(false)
+    const submit = wrapper.find('[data-testid="screen-config-submit"]')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(submitToolTaskMock.mock.calls[0]![0]).toMatchObject({
+      toolSlug: 'gnina-docking',
+      projectId: 'p1',
+      inputBindings: { binding_pocket: 'version-pocket' }
+    })
+  })
+
+  it('recalculates upload requirement when switching engine/source: Vina synthesized pocket upload blocks runner, GNINA reusing upstream files allows', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-ligands',
+      filename: 'generated_molecules.csv',
+      receptor_file_id: 'file-receptor',
+      receptor_filename: 'receptor.pdb',
+      center_x: '1.5',
+      center_y: '2.5',
+      center_z: '3.5'
+    }
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'gnina-docking' }
+    ]
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Runner Project', role: 'runner', status: 'active' }] }
+    })
+    submitToolTaskMock.mockResolvedValue({ id: 'task-runner-engine' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    // Vina 即使全部复用上游文件，也会合成 pocket_center.pdb 上传到项目 → runner 被前置阻断
+    expect(wrapper.find('[data-testid="screen-upload-write-notice"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+    await (wrapper.vm as unknown as { handleSubmit: () => Promise<void> }).handleSubmit()
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="screen-config-error"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+
+    // 切到 GNINA：复用上游受体/配体 + 坐标（不同步上传口袋），只需 run → 放行
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('gnina')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(submitToolTaskMock.mock.calls[0]![0]).toMatchObject({ toolSlug: 'gnina-docking', projectId: 'p1' })
+
+    // 切回 Vina：重新阻断（来源/引擎切换即时重算）
+    await wrapper.find('[data-testid="screening-engine-select"]').setValue('vina')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-config-submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="screen-access-notice"]').text()).toContain(
+      'tools.access.uploadWriteForbidden'
+    )
+  })
+
+  it('recalculates write permission when switching project between runner and editor roles', async () => {
+    route.query = { project_id: 'p1' }
+    listProjectsMock.mockResolvedValue({
+      data: { items: [
+        { id: 'p1', name: 'Runner Project', role: 'runner', status: 'active' },
+        { id: 'p2', name: 'Editor Project', role: 'editor', status: 'active' }
+      ] }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const receptorUpload = () => wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    expect(wrapper.find('[data-testid="screen-upload-write-notice"]').exists()).toBe(true)
+    expect(receptorUpload().props('disabled')).toBe(true)
+    await (receptorUpload().props('beforeUpload') as (file: File) => Promise<boolean>)(new File(['ATOM'], 'p1.pdb'))
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+
+    route.query = { project_id: 'p2' }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-upload-write-notice"]').exists()).toBe(false)
+    expect(receptorUpload().props('disabled')).toBe(false)
+    await (receptorUpload().props('beforeUpload') as (file: File) => Promise<boolean>)(new File(['ATOM'], 'p2.pdb'))
+    await flushPromises()
+    expect((wrapper.vm as unknown as { receptorFile: File | null }).receptorFile?.name).toBe('p2.pdb')
+  })
+
+  it('keeps uploads unchanged when no project is attached (private upload path)', async () => {
+    route.query = {}
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="screen-upload-write-notice"]').exists()).toBe(false)
+    const receptorUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
+    expect(receptorUpload.props('disabled')).toBe(false)
+    await (receptorUpload.props('beforeUpload') as (file: File) => Promise<boolean>)(
+      new File(['ATOM'], 'private.pdb')
+    )
+    const vm = wrapper.vm as unknown as {
+      ligandSource: string
+      inlineText: string
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    vm.ligandSource = 'inline'
+    vm.inlineText = 'CCO\tethanol'
+    vm.vinaPocketCoordinates.x = 1
+    vm.vinaPocketCoordinates.y = 2
+    vm.vinaPocketCoordinates.z = 3
+    await flushPromises()
+    const submit = wrapper.find('[data-testid="screen-config-submit"]')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    await flushPromises()
+    expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+    expect(uploadFileMock.mock.calls.length).toBeGreaterThan(0)
+    for (const call of uploadFileMock.mock.calls) {
+      expect(call.length).toBe(1)
+    }
   })
 })
 

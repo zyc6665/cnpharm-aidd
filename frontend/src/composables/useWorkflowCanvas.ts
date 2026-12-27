@@ -90,10 +90,16 @@ export function useWorkflowCanvas(input: {
   })
 
   const canvasPresetOptions = computed(() => {
-    return WORKFLOW_CANVAS_PRESETS.map(preset => ({
-      value: preset.id,
-      label: formatKey(preset.nameKey)
-    }))
+    return [
+      {
+        value: FREE_WORKFLOW_CANVAS_PRESET.id,
+        label: formatKey('workflow.canvas.freePresetName')
+      },
+      ...WORKFLOW_CANVAS_PRESETS.map(preset => ({
+        value: preset.id,
+        label: formatKey(preset.nameKey)
+      }))
+    ]
   })
 
   function normalizeWorkflowTool(tool: WorkflowToolSource): AvailableWorkflowTool {

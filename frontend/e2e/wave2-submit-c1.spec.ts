@@ -34,14 +34,35 @@ test('MD deep-link prefill ignores stale responses on project switch and disable
     } else if (path.endsWith('/projects')) {
       await json(route, {
         items: [
-          { id: 'proj-a', name: 'Project A' },
-          { id: 'proj-b', name: 'Project B' },
+          { id: 'proj-a', name: 'Project A', status: 'active', role: 'owner', membership: { id: 'member-a', role: 'owner' } },
+          { id: 'proj-b', name: 'Project B', status: 'active', role: 'owner', membership: { id: 'member-b', role: 'owner' } },
         ],
         total: 2,
       })
     } else if (path.endsWith('/tools') || path.includes('/tools')) {
       await json(route, {
-        items: [{ id: 'tool-gromacs', slug: 'gromacs-md', name: 'GROMACS MD', category: 'simulation', is_active: true, status: 'active', parameter_schema: { type: 'object', properties: {} } }],
+        items: [{
+          id: 'tool-gromacs',
+          slug: 'gromacs-md',
+          name: 'GROMACS MD',
+          category: 'simulation',
+          is_public: true,
+          status: 'published',
+          current_version_id: 'ver-gromacs',
+          current_version: {
+            id: 'ver-gromacs',
+            version: '1.0.0',
+            is_active: true,
+            deprecated: false,
+            config: {},
+          },
+          contract: {
+            model_family: 'molecular_dynamics',
+            executor: { type: 'k8s_job', config: {} },
+            schema: { input: { type: 'object', properties: {} } },
+            artifacts: { inputs: [], outputs: [] },
+          },
+        }],
         total: 1,
       })
     } else if (path.endsWith('/structures/struct-a')) {
