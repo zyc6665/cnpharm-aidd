@@ -66,11 +66,36 @@
               </span>
             </template>
           </a-tab-pane>
+          <a-tab-pane key="recent_results">
+            <template #tab>
+              <span class="tab-label">
+                <CheckCircleOutlined />
+                {{ t('tasks.recentResultsTasks') }}
+                <a-badge
+                  v-if="recentResultsCount > 0"
+                  :count="recentResultsCount"
+                  :overflow-count="999"
+                  class="tab-badge"
+                />
+              </span>
+            </template>
+          </a-tab-pane>
         </a-tabs>
       </div>
 
       <!-- 筛选栏 -->
       <AppFilterBar>
+        <a-tag
+          v-if="currentTab === 'recent_results'"
+          class="active-view-filter"
+          data-testid="tasks-recent-results-filter"
+          color="blue"
+          closable
+          :visible="true"
+          @close="handleClearRecentResultsFilter"
+        >
+          {{ t('tasks.recentResultsFilterTag') }}
+        </a-tag>
         <a-input-search
           v-model:value="searchKeyword"
           :placeholder="t('tasks.searchPlaceholder')"
@@ -315,6 +340,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     SyncOutlined,
     LoadingOutlined,
     HistoryOutlined,
+    CheckCircleOutlined,
     ReloadOutlined,
     DashboardOutlined,
     ClockCircleOutlined,
@@ -420,6 +446,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const runningCount = computed(() => taskListViewModel.value.counts.running)
   const attentionCount = computed(() => taskListViewModel.value.counts.attention)
   const historyCount = computed(() => taskListViewModel.value.counts.history)
+  const recentResultsCount = computed(() => taskListViewModel.value.counts.recent_results)
   const displayTasks = computed<Task[]>(() => taskListViewModel.value.displayTasks)
   const hasDisplayItems = computed(() => taskListViewModel.value.hasDisplayItems)
   const currentTotal = computed(() => total.value)
@@ -557,8 +584,34 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     }
   }
 
+  const syncViewQuery = (tab: TabKey): boolean => {
+    const query = { ...route.query }
+    if (tab === 'all') {
+      if (!('view' in query)) return false
+      delete query.view
+    } else {
+      if (stringQueryParam(route.query.view) === tab) return false
+      query.view = tab
+    }
+    // 标签页与 URL 的 view 参数保持同步：刷新、后退都停留在同一筛选口径。
+    // 路由变化由下方 route 监听统一触发一次请求，避免重复拉取。
+    void router.replace({ query })
+    return true
+  }
+
   const handleTabChange = (_key: string) => {
     currentPage.value = 1
+    if (syncViewQuery(_key as TabKey)) {
+      return
+    }
+    void fetchTasksAndCountsSafely()
+  }
+
+  const handleClearRecentResultsFilter = () => {
+    currentPage.value = 1
+    if (syncViewQuery('all')) {
+      return
+    }
     void fetchTasksAndCountsSafely()
   }
 
@@ -789,6 +842,11 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
         background: @error-color;
       }
     }
+  }
+
+  .active-view-filter {
+    flex: none;
+    margin-inline-end: 0;
   }
 
   @keyframes pulse {
