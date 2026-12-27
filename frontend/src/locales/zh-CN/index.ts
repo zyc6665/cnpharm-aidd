@@ -3505,6 +3505,8 @@ export default {
     runningTasks: '运行中',
     attentionTasks: '需要关注',
     historyTasks: '历史任务',
+    recentResultsTasks: '最近已完成',
+    recentResultsFilterTag: '最近已完成',
     // 状态
     status: {
       pending: '等待中',
@@ -3784,7 +3786,8 @@ export default {
     noTasks: '暂无任务',
     noRunningTasks: '当前没有运行中的任务',
     noAttentionTasks: '当前没有需要关注的失败任务',
-    noHistoryTasks: '暂无历史任务'
+    noHistoryTasks: '暂无历史任务',
+    noRecentResults: '暂无最近已完成的任务'
   },
 
   // 用户中心
