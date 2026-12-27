@@ -103,6 +103,7 @@ const canDelete = (project: ResearchProject) => ['owner', 'admin'].includes(proj
 .project-meta { display: grid; grid-template-columns: 72px 126px minmax(168px, auto); align-items: center; gap: @spacing-sm; color: @text-tertiary; font-size: @font-size-xs; text-align: right; }
 .project-status { justify-self: end; color: @text-secondary; }
 .status-active { color: @success-color; }
+.status-paused { color: @warning-color; }
 .status-frozen { color: @warning-color; }
 .status-completed { color: @accent-color; }
 .status-archived { color: @text-disabled; }
