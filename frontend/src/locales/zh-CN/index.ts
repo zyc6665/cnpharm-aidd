@@ -226,6 +226,7 @@ export default {
       status: {
         draft: '草稿',
         active: '进行中',
+        paused: '已暂停',
         completed: '已完成',
         archived: '已归档',
         frozen: '已冻结'
@@ -253,6 +254,7 @@ export default {
       description: '口袋识别、虚拟筛选、分子对接、ADMET 预测——所有计算环节在同一平台上编排、执行、追溯',
       cta: '立即登录',
       secondary: '浏览工具',
+      loginHint: '登录后可提交任务、查看结果；浏览工具目录无需登录。',
       previewLabel: '界面示意',
     },
     values: {
@@ -536,7 +538,10 @@ export default {
       zoomIn: '放大',
       resetZoom: '复位',
       fitView: '适配全部节点',
-      connecting: '正在连接'
+      connecting: '正在连接',
+      freeFlowName: '未命名流程',
+      freeFlowDescription: '从空白画布开始，自由组合工具节点与连线',
+      freePresetName: '自由画布'
     },
     canvasNode: {
       titleFallback: '未命名节点',
@@ -997,6 +1002,8 @@ export default {
     goLogin: '立即登录',
     loginSuccess: '登录成功',
     logoutSuccess: '退出成功',
+    logoutLocalOnly:
+      '已清除本机登录状态，但未能通知服务器注销会话（网络超时或服务异常），当前浏览器可能仍保留有效登录凭据。请稍后重新打开页面确认已退出，或联系管理员协助清理会话。',
     loginRequired: '请先登录',
     ssoTitle: '统一身份认证',
     ssoPortal: '统一认证门户登录',
@@ -1009,6 +1016,7 @@ export default {
     ssoUnavailable: '管理员尚未配置统一认证登录方式，请联系管理员',
     passwordLoginDisabled: '账号密码登录已停用，请使用统一身份认证登录',
     backToLogin: '返回登录',
+    reauthenticate: '重新认证',
     validation: {
       accountRequired: '请输入账号',
       usernameRequired: '请输入用户名',
@@ -1333,6 +1341,24 @@ export default {
 
   // 工具
   tools: {
+    inputSource: {
+      upload: '本地上传',
+      project: '项目数据',
+      history: '历史结果',
+      manual: '手动输入',
+      emptyHistory: '暂无可用的历史结果，可直接上传文件或手动输入'
+    },
+    access: {
+      checking: '正在确认项目权限…',
+      projectRequired: '请先选择项目',
+      projectUnknown: '无法确认当前项目权限，请重试',
+      runForbidden: '当前项目角色无权提交任务（需要运行及以上权限）',
+      writeForbidden: '当前项目角色无权提交（需要编辑及以上权限）',
+      uploadWriteForbidden: '当前项目角色无写入项目文件的权限（需要编辑及以上），请改用项目已有文件或产物，或更换项目。',
+      toolUnknown: '无法确认工具是否可用，请重试',
+      toolUnavailable: '当前工具不可用或无权访问',
+      retry: '重试'
+    },
     modelFamilies: {
       structure_prediction: '结构预测',
       pocket_prediction: '口袋预测',
@@ -3637,6 +3663,8 @@ export default {
     runningTasks: '运行中',
     attentionTasks: '需要关注',
     historyTasks: '历史任务',
+    recentResultsTasks: '最近已完成',
+    recentResultsFilterTag: '最近已完成',
     // 状态
     status: {
       pending: '等待中',
@@ -3916,68 +3944,14 @@ export default {
     noTasks: '暂无任务',
     noRunningTasks: '当前没有运行中的任务',
     noAttentionTasks: '当前没有需要关注的失败任务',
-    noHistoryTasks: '暂无历史任务'
+    noHistoryTasks: '暂无历史任务',
+    noRecentResults: '暂无最近已完成的任务'
   },
 
-  // 用户中心
+  // 用户中心（集团账号的资料、改密、通知、隐私、安全、设备与注销等自助设置已下线，仅保留收藏、退出确认与角色名）
   user: {
     title: '用户中心',
-    profile: '个人资料',
-    settings: '账户设置',
     favorites: '我的收藏',
-    // 个人资料
-    changePassword: '修改密码',
-    oldPassword: '原密码',
-    newPassword: '新密码',
-    avatar: '头像',
-    uploadAvatar: '上传头像',
-    avatarUploaded: '头像上传成功',
-    avatarUploadFailed: '头像上传失败',
-    avatarTypeError: '只能上传图片文件',
-    avatarSizeError: '图片大小不能超过2MB',
-    createdAt: '注册时间',
-    changeEmail: '修改邮箱',
-    newEmail: '新邮箱',
-    verifyCode: '验证码',
-    sendCode: '发送验证码',
-    enterNewEmail: '请输入新邮箱',
-    codeSent: '验证码已发送',
-    emailChanged: '邮箱修改成功',
-    enterOldPassword: '请输入原密码',
-    passwordChanged: '密码修改成功',
-    // 设置
-    notificationSettings: '通知设置',
-    emailNotification: '邮件通知',
-    taskCompleteNotify: '任务完成通知',
-    taskFailNotify: '任务失败通知',
-    systemNotify: '系统通知',
-    marketingNotify: '营销通知',
-    privacySettings: '隐私设置',
-    profileVisibility: '个人资料可见性',
-    public: '公开',
-    friendsOnly: '仅好友可见',
-    private: '仅自己可见',
-    showTaskHistory: '显示任务历史',
-    accountSecurity: '账号安全',
-    twoFactorAuth: '两步验证',
-    twoFactorAuthDesc: '启用两步验证提高账号安全性',
-    twoFactorSetup: '正在配置两步验证...',
-    disableTwoFactor: '关闭两步验证',
-    disableTwoFactorDesc: '关闭后账号安全性将降低，确定要关闭吗？',
-    twoFactorDisabled: '两步验证已关闭',
-    loginDevices: '登录设备',
-    loginDevicesDesc: '管理您账号的登录设备',
-    manage: '管理',
-    currentDevice: '当前设备',
-    logoutDevice: '下线',
-    logoutDeviceConfirm: '确定要将此设备下线吗？',
-    deviceLoggedOut: '设备已下线',
-    deleteAccount: '注销账号',
-    deleteAccountDesc: '注销后账号数据将无法恢复',
-    deleteAccountConfirm: '确定要注销账号吗？',
-    deleteAccountConfirmContent: '注销后您的所有数据将被永久删除，此操作不可撤销。',
-    confirmDelete: '确认注销',
-    deleteAccountProcess: '正在处理注销请求...',
     // 收藏
     noFavorites: '暂无收藏的工具',
     noFavoritesHint: '在工具详情页点收藏，常用的对接、生成与预测工具就会固定出现在这里。',
@@ -4597,6 +4571,72 @@ export default {
       modelChoiceAlphaAndBeta: 'Alpha and Beta'
     }
   },
+  // 项目首页与单步工具页（P0 project 组独立命名空间）
+  projectWorkspace: {
+    status: {
+      draft: '草稿',
+      active: '进行中',
+      paused: '已暂停',
+      completed: '已完成',
+      archived: '已归档',
+      frozen: '已冻结',
+      pending: '排队中',
+      queued: '排队中',
+      running: '运行中',
+      success: '已完成',
+      failure: '失败',
+      failed: '失败',
+      canceled: '已取消',
+      cancelled: '已取消',
+      timeout: '已超时',
+      unknown: '状态未知'
+    },
+    overview: {
+      startTitle: '从哪里开始',
+      startHintEmpty: '直接选工具即可运行，也可以先录入靶点；需要按步骤推进时再用流程引导。',
+      startHintExisting: '优先继续上次的研究，也可以直接换用其他工具或按流程引导。',
+      continueTitle: '继续上次研究',
+      continueTask: '继续最近任务：{name}',
+      continueTaskHint: '从上次停下的位置接着做',
+      continueArtifacts: '查看已有产出物',
+      continueArtifactsHint: '已有 {count} 份产出物，点击查看项目中的实际产出物清单。',
+      continueTasks: '查看历史任务',
+      continueTasksHint: '已有历史任务记录，可继续查看或重新运行。',
+      continueWorkflow: '继续项目工作流',
+      continueWorkflowHint: '打开已有工作流画布继续编排或运行。',
+      continueTargets: '继续靶点与结构',
+      continueTargetsHint: '继续处理已有靶点与结构。',
+      toolsTitle: '直接选工具',
+      toolsHintEmpty: '零靶点也可以直接使用任意工具，工具入口均带上当前项目编号。',
+      toolsHint: '七个工具入口均带上当前项目编号，可随时切换。',
+      targetsOptional: '录入靶点（可选）',
+      targetsOptionalHint: '先录入靶点或蛋白序列，稍后再选工具。',
+      structurePrepare: '结构准备',
+      structurePrepareHint: '选择已有结构，或去导入并准备结构。',
+      workflow: '打开工作流画布',
+      workflowHint: '用画布把多个工具串成自定义流程。',
+      guided: '按流程引导',
+      guidedHint: '可从任意一步开始，也可以随时退出。'
+    },
+    pipeline: {
+      shortcutsTitle: '直接使用工具',
+      nonGuidedHint: '直接选工具即可，无需按顺序补齐前面的步骤。',
+      guidedFromStage: '从这一步引导',
+      useTool: '使用此工具',
+      guidedTitle: '流程引导',
+      exitGuided: '退出引导',
+      retryStage: '重试统计',
+      stageSummaryErrorHint: '只影响阶段摘要区域；下方工具入口与项目归属仍然有效，可直接进入任一工具。',
+      prepareGroup: '准备',
+      structurePrepare: '结构准备',
+      projectLoadFailed: '项目列表加载失败，可重试或直接使用当前链接里的项目。',
+      invalidProject: '当前链接的项目不可用',
+      invalidProjectHint: '项目 {projectId} 不存在、已归档或当前账号无权访问。请从上方选择可访问的项目，或返回工作台。',
+      retryProjects: '重试项目列表',
+      projectUnconfirmedHint: '暂时无法确认该项目的访问权限，请重试项目列表；确认前不会加载阶段统计或生成项目入口。'
+    }
+  },
+
   footer: {
     copyright: '© 中国医药健康产业股份有限公司',
     about: '关于我们',

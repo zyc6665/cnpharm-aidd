@@ -227,6 +227,7 @@ export default {
       status: {
         draft: 'Draft',
         active: 'Active',
+        paused: 'Paused',
         completed: 'Completed',
         archived: 'Archived',
         frozen: 'Frozen'
@@ -254,6 +255,7 @@ export default {
       description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
       cta: 'Sign In',
       secondary: 'Browse Tools',
+      loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
       previewLabel: 'UI illustration',
     },
     values: {
@@ -537,7 +539,10 @@ export default {
       zoomIn: 'Zoom In',
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
-      connecting: 'Connecting'
+      connecting: 'Connecting',
+      freeFlowName: 'Untitled Flow',
+      freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
+      freePresetName: 'Free Canvas'
     },
     canvasNode: {
       titleFallback: 'Untitled Node',
@@ -999,6 +1004,8 @@ export default {
     goLogin: 'Sign in now',
     loginSuccess: 'Login successful',
     logoutSuccess: 'Logout successful',
+    logoutLocalOnly:
+      'Signed out on this device, but the server could not be reached to revoke the session (timeout or server error). This browser may still hold valid credentials. Reopen the page later to confirm you are signed out, or contact an administrator to clear the session.',
     loginRequired: 'Please login first',
     ssoTitle: 'Single sign-on',
     ssoPortal: 'Sign in with unified portal',
@@ -1011,6 +1018,7 @@ export default {
     ssoUnavailable: 'Single sign-on is not configured. Please contact your administrator.',
     passwordLoginDisabled: 'Password login is disabled. Please use single sign-on.',
     backToLogin: 'Back to login',
+    reauthenticate: 'Sign in again',
     validation: {
       accountRequired: 'Please enter account',
       usernameRequired: 'Please enter username',
@@ -1337,6 +1345,24 @@ export default {
 
   // Tools
   tools: {
+    inputSource: {
+      upload: 'Local upload',
+      project: 'Project data',
+      history: 'History results',
+      manual: 'Manual input',
+      emptyHistory: 'No history results available — upload a file or enter input directly'
+    },
+    access: {
+      checking: 'Checking project access…',
+      projectRequired: 'Select a project first',
+      projectUnknown: 'Unable to confirm project access — please retry',
+      runForbidden: 'Your project role cannot submit tasks (runner or above required)',
+      writeForbidden: 'Your project role cannot submit (editor or owner required)',
+      uploadWriteForbidden: 'Your project role cannot upload files into this project (editor or owner required). Reuse existing project files/artifacts or switch projects.',
+      toolUnknown: 'Unable to confirm tool availability — please retry',
+      toolUnavailable: 'This tool is unavailable or not accessible',
+      retry: 'Retry'
+    },
     modelFamilies: {
       structure_prediction: 'Structure Prediction',
       pocket_prediction: 'Pocket Prediction',
@@ -3664,6 +3690,8 @@ export default {
     runningTasks: 'Running',
     attentionTasks: 'Needs Attention',
     historyTasks: 'History',
+    recentResultsTasks: 'Recently Completed',
+    recentResultsFilterTag: 'Recently Completed',
     // Status
     status: {
       pending: 'Pending',
@@ -3943,68 +3971,14 @@ export default {
     noTasks: 'No tasks',
     noRunningTasks: 'No running tasks',
     noAttentionTasks: 'No failed tasks need attention',
-    noHistoryTasks: 'No history tasks'
+    noHistoryTasks: 'No history tasks',
+    noRecentResults: 'No recently completed tasks'
   },
 
-  // User Center
+  // User Center (self-service profile, password, notification, privacy, security, device and delete entries removed with group SSO; favorites, logout confirm and role names remain)
   user: {
     title: 'User Center',
-    profile: 'Profile',
-    settings: 'Account Settings',
     favorites: 'My Favorites',
-    // Profile
-    changePassword: 'Change Password',
-    oldPassword: 'Current Password',
-    newPassword: 'New Password',
-    avatar: 'Avatar',
-    uploadAvatar: 'Upload Avatar',
-    avatarUploaded: 'Avatar uploaded successfully',
-    avatarUploadFailed: 'Avatar upload failed',
-    avatarTypeError: 'Only image files are allowed',
-    avatarSizeError: 'Image size cannot exceed 2MB',
-    createdAt: 'Registered',
-    changeEmail: 'Change Email',
-    newEmail: 'New Email',
-    verifyCode: 'Verification Code',
-    sendCode: 'Send Code',
-    enterNewEmail: 'Please enter new email',
-    codeSent: 'Verification code sent',
-    emailChanged: 'Email changed successfully',
-    enterOldPassword: 'Please enter current password',
-    passwordChanged: 'Password changed successfully',
-    // Settings
-    notificationSettings: 'Notification Settings',
-    emailNotification: 'Email Notifications',
-    taskCompleteNotify: 'Task Completion',
-    taskFailNotify: 'Task Failure',
-    systemNotify: 'System Notifications',
-    marketingNotify: 'Marketing Notifications',
-    privacySettings: 'Privacy Settings',
-    profileVisibility: 'Profile Visibility',
-    public: 'Public',
-    friendsOnly: 'Friends Only',
-    private: 'Private',
-    showTaskHistory: 'Show Task History',
-    accountSecurity: 'Account Security',
-    twoFactorAuth: 'Two-Factor Authentication',
-    twoFactorAuthDesc: 'Enable 2FA to enhance account security',
-    twoFactorSetup: 'Setting up 2FA...',
-    disableTwoFactor: 'Disable 2FA',
-    disableTwoFactorDesc: 'Disabling 2FA will reduce account security. Are you sure?',
-    twoFactorDisabled: '2FA has been disabled',
-    loginDevices: 'Login Devices',
-    loginDevicesDesc: 'Manage devices logged into your account',
-    manage: 'Manage',
-    currentDevice: 'Current Device',
-    logoutDevice: 'Logout',
-    logoutDeviceConfirm: 'Log out this device?',
-    deviceLoggedOut: 'Device logged out',
-    deleteAccount: 'Delete Account',
-    deleteAccountDesc: 'Account data cannot be recovered after deletion',
-    deleteAccountConfirm: 'Delete your account?',
-    deleteAccountConfirmContent: 'All your data will be permanently deleted. This action cannot be undone.',
-    confirmDelete: 'Confirm Delete',
-    deleteAccountProcess: 'Processing deletion request...',
     // Favorites
     noFavorites: 'No favorite tools yet',
     noFavoritesHint: 'Star a tool on its detail page and it will be pinned here for quick access.',
@@ -4630,6 +4604,72 @@ export default {
       modelChoiceBeta: 'Beta',
       modelChoiceAlphaBeta: 'Alpha + Beta',
       modelChoiceAlphaAndBeta: 'Alpha and Beta'
+    }
+  },
+
+  // Project overview and single-step tool page (P0 project group namespace)
+  projectWorkspace: {
+    status: {
+      draft: 'Draft',
+      active: 'Active',
+      paused: 'Paused',
+      completed: 'Completed',
+      archived: 'Archived',
+      frozen: 'Frozen',
+      pending: 'Queued',
+      queued: 'Queued',
+      running: 'Running',
+      success: 'Completed',
+      failure: 'Failed',
+      failed: 'Failed',
+      canceled: 'Canceled',
+      cancelled: 'Canceled',
+      timeout: 'Timed out',
+      unknown: 'Unknown status'
+    },
+    overview: {
+      startTitle: 'Where to start',
+      startHintEmpty: 'Pick a tool and run it directly, or add a target first; use the guided flow when you want step-by-step help.',
+      startHintExisting: 'Continue your last run first, or switch to any tool or the guided flow.',
+      continueTitle: 'Continue previous work',
+      continueTask: 'Continue latest task: {name}',
+      continueTaskHint: 'Resume where you left off.',
+      continueArtifacts: 'View existing artifacts',
+      continueArtifactsHint: '{count} artifact(s) available — open the project artifact list to view them.',
+      continueTasks: 'View previous tasks',
+      continueTasksHint: 'Task history is available — review it or run again.',
+      continueWorkflow: 'Continue project workflow',
+      continueWorkflowHint: 'Open the existing workflow canvas to edit or run.',
+      continueTargets: 'Continue targets & structures',
+      continueTargetsHint: 'Continue working on existing targets and structures.',
+      toolsTitle: 'Use a tool directly',
+      toolsHintEmpty: 'With zero targets you can still use any tool; every entry carries the current project id.',
+      toolsHint: 'All seven tool entries carry the current project id and can be switched at any time.',
+      targetsOptional: 'Add targets (optional)',
+      targetsOptionalHint: 'Register targets or protein sequences first, then pick a tool.',
+      structurePrepare: 'Prepare structure',
+      structurePrepareHint: 'Choose an existing structure, or import and prepare one.',
+      workflow: 'Open workflow canvas',
+      workflowHint: 'Chain multiple tools into a custom workflow on the canvas.',
+      guided: 'Guided flow',
+      guidedHint: 'Start from any step and exit at any time.'
+    },
+    pipeline: {
+      shortcutsTitle: 'Use a tool directly',
+      nonGuidedHint: 'Pick a tool directly; there is no need to complete earlier steps first.',
+      guidedFromStage: 'Guide from this step',
+      useTool: 'Use this tool',
+      guidedTitle: 'Guided flow',
+      exitGuided: 'Exit guide',
+      retryStage: 'Retry summary',
+      stageSummaryErrorHint: 'Only the stage summary is affected; tool entries and project context below remain usable.',
+      prepareGroup: 'Prepare',
+      structurePrepare: 'Prepare structure',
+      projectLoadFailed: 'Failed to load projects — retry, or keep using the project in the current URL.',
+      invalidProject: 'The project in this link is unavailable',
+      invalidProjectHint: 'Project {projectId} does not exist, is archived, or your account cannot access it. Pick an accessible project above or return to the workspace.',
+      retryProjects: 'Retry project list',
+      projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.'
     }
   },
 

@@ -1,3 +1,5 @@
+import { buildDesignNavGroups } from '@/domain/design/navigation'
+
 export type ProjectWorkspaceNavKey =
   | 'overview'
   | 'targets'
@@ -14,6 +16,13 @@ export type ProjectWorkspaceNavKey =
 export interface ProjectWorkspaceNavItem {
   key: ProjectWorkspaceNavKey
   label: string
+  to: string
+}
+
+export interface ProjectToolShortcut {
+  key: string
+  groupKey: string
+  labelKey: string
   to: string
 }
 
@@ -53,6 +62,42 @@ export function buildProjectDesignPath(projectId: string): string {
 
 export function buildProjectTargetsPath(projectId: string): string {
   return `/projects/${projectId}/targets`
+}
+
+/**
+ * 项目总览里的产出物清单入口。
+ *
+ * 不能指向 `/projects/:id/results`——结果中心只列终态任务，只有产出物、没有任务的项目会看到空列表。
+ * 这里回到总览实际的 Artifact 检索区域，并固定「最近」筛选，点击后能直接看到已有产物。
+ */
+export function buildProjectArtifactsOverviewPath(projectId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}?artifact_filter=recent#project-artifacts`
+}
+
+/** 结构准备直达链接：靶点与结构列表页按 `prepare=1` 打开结构准备/导入入口。 */
+export function buildProjectStructurePreparePath(projectId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}/targets?prepare=1`
+}
+
+/** 项目首页的流程引导入口：带当前项目与起始步骤。 */
+export function buildProjectGuidedPath(projectId: string, focus = 'structure'): string {
+  return `/design?project_id=${encodeURIComponent(projectId)}&focus=${encodeURIComponent(focus)}`
+}
+
+/**
+ * 项目首页的七个工具直达入口（与单步工具页使用同一份分组定义），
+ * 每个入口都带当前项目编号，空项目也能直接进入任一工具。
+ */
+export function buildProjectToolShortcuts(projectId: string): ProjectToolShortcut[] {
+  if (!projectId) return []
+  return buildDesignNavGroups(projectId).flatMap(group =>
+    group.items.map(item => ({
+      key: item.key,
+      groupKey: group.groupKey,
+      labelKey: item.labelKey,
+      to: item.to
+    }))
+  )
 }
 
 export function buildProjectAssetsPath(projectId: string): string {
