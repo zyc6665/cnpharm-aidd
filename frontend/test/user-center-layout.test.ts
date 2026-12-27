@@ -12,6 +12,8 @@ function readSource(relativePath: string): string {
 
 test('个人资料与账户自助设置页已移除，不再暴露在路由与导航中', () => {
   assert.equal(existsSync(resolve(rootDir, 'src/views/user/index.vue')), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Profile.vue')), false)
+  assert.equal(existsSync(resolve(rootDir, 'src/views/user/Settings.vue')), false)
 
   const routerSource = readSource('src/router/index.ts')
   for (const name of ['UserCenter', 'UserProfile', 'UserSettings']) {
