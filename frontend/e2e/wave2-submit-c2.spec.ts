@@ -22,7 +22,13 @@ async function installMocks(page: Page, state: { uploadedFiles: number; submitte
     if (path.endsWith('/users/me')) {
       await json(route, { id: 'e2e-user', email: 'e2e@example.invalid', username: 'E2E', role: 'user', status: 'active' })
     } else if (path.endsWith('/projects')) {
-      await json(route, { items: [{ id: projectId, name: 'E2E Project' }, { id: 'proj-b', name: 'Project B' }], total: 2, page: 1, page_size: 100 })
+      await json(route, {
+        items: [
+          { id: projectId, name: 'E2E Project', status: 'active', role: 'owner', membership: { id: 'member-e2e', role: 'owner' } },
+          { id: 'proj-b', name: 'Project B', status: 'active', role: 'owner', membership: { id: 'member-b', role: 'owner' } },
+        ],
+        total: 2, page: 1, page_size: 100,
+      })
     } else if (path.endsWith(`/projects/${projectId}/targets`)) {
       await json(route, { items: [{ id: 'targ-1', project_id: projectId, name: 'STAT6' }] })
     } else if (path.endsWith('/targets/targ-1')) {
@@ -40,8 +46,38 @@ async function installMocks(page: Page, state: { uploadedFiles: number; submitte
     } else if (path.endsWith('/tools') || path.includes('/tools?')) {
       await json(route, {
         items: [
-          { id: 'tool-vina', slug: 'autodock-vina-docking', name: 'Vina', category: 'docking', current_version_id: 'ver-vina', is_active: true, status: 'active' },
-          { id: 'tool-vs', slug: 'virtual-screening', name: 'Virtual Screening', category: 'virtual_screening', current_version_id: 'ver-vs', is_active: true, status: 'active' },
+          {
+            id: 'tool-vina',
+            slug: 'autodock-vina-docking',
+            name: 'Vina',
+            category: 'docking',
+            is_public: true,
+            status: 'published',
+            current_version_id: 'ver-vina',
+            current_version: { id: 'ver-vina', version: '1.0.0', is_active: true, deprecated: false, config: {} },
+            contract: {
+              model_family: 'docking',
+              executor: { type: 'k8s_job', config: {} },
+              schema: { input: { type: 'object', properties: {} } },
+              artifacts: { inputs: [], outputs: [] },
+            },
+          },
+          {
+            id: 'tool-admet',
+            slug: 'molp-pc-property-prediction',
+            name: 'ADMET Prediction',
+            category: 'prediction',
+            is_public: true,
+            status: 'published',
+            current_version_id: 'ver-admet',
+            current_version: { id: 'ver-admet', version: '1.0.0', is_active: true, deprecated: false, config: {} },
+            contract: {
+              model_family: 'admet_prediction',
+              executor: { type: 'k8s_job', config: {} },
+              schema: { input: { type: 'object', properties: {} } },
+              artifacts: { inputs: [], outputs: [] },
+            },
+          },
         ],
         total: 2, page: 1, page_size: 100,
       })
