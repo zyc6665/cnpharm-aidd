@@ -9,6 +9,11 @@ vi.mock('@/api/targets', () => ({
   listPockets: vi.fn().mockResolvedValue({ data: { items: [] } }),
 }))
 vi.mock('@/api/compounds', () => ({ listCandidates: vi.fn().mockResolvedValue({ data: { total: 0 } }) }))
+vi.mock('@/api/projects', () => ({
+  listProjects: vi.fn().mockResolvedValue({
+    data: { items: [{ id: 'p1', name: 'Project 1', role: 'owner', status: 'active' }] }
+  })
+}))
 vi.mock('@/api/results', () => ({ listProjectResults: vi.fn().mockResolvedValue({ data: { total: 0 } }) }))
 
 import GuidedWorkflow from './GuidedWorkflow.vue'

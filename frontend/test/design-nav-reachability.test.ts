@@ -31,10 +31,43 @@ test('5 个直达页必须在路由表注册', () => {
 test('5 个直达页必须在研发流程页内可达（侧边栏不再重复挂载设计分组）', () => {
   const appShell = readSource('src/components/layout/AppShell.vue')
   const pipelinePage = readSource('src/views/design/Pipeline.vue')
+  const pipelineProject = readSource('src/composables/useDesignPipelineProject.ts')
+  const shortcuts = readSource('src/components/projects/DesignPipelineShortcuts.vue')
   const designNav = readSource('src/domain/design/navigation.ts')
   // 设计流程工具入口收敛到项目内「研发流程」（Pipeline.vue），全局侧栏不再重复列出。
   assert.equal(appShell.includes('sidebar-design-nav'), false, '全局侧边栏不应再保留设计流程分组')
-  assert.equal(pipelinePage.includes('buildDesignNavGroups'), true, '研发流程页必须消费设计流程分组提供直达入口')
+  // 完整消费链：分组定义 → 单步工具页组合式函数 → Pipeline 传参 → 快捷入口组件渲染 router-link。
+  assert.equal(
+    pipelineProject.includes("import { buildDesignNavGroups } from '@/domain/design/navigation'"),
+    true,
+    '单步工具页组合式函数必须从设计流程分组定义导入 buildDesignNavGroups'
+  )
+  assert.equal(
+    pipelineProject.includes('buildDesignNavGroups(projectId.value)'),
+    true,
+    '单步工具页组合式函数必须以当前项目编号计算设计流程分组'
+  )
+  assert.equal(
+    pipelinePage.includes(
+      "import DesignPipelineShortcuts from '@/components/projects/DesignPipelineShortcuts.vue'"
+    ),
+    true,
+    'Pipeline 必须引用快捷入口组件 DesignPipelineShortcuts'
+  )
+  assert.equal(
+    pipelinePage.includes('<DesignPipelineShortcuts') &&
+      pipelinePage.includes(':groups="designNavGroups"'),
+    true,
+    'Pipeline 必须把设计流程分组传给快捷入口组件'
+  )
+  assert.equal(
+    shortcuts.includes('v-for="group in groups"') &&
+      shortcuts.includes('v-for="item in group.items"') &&
+      shortcuts.includes('<router-link') &&
+      shortcuts.includes(':to="item.to"'),
+    true,
+    'DesignPipelineShortcuts 必须用 router-link 渲染每个分组项的 item.to'
+  )
   for (const path of DESIGN_ROUTES) {
     assert.equal(designNav.includes(`withProject('${path}')`), true, `设计流程分组缺少入口: ${path}`)
   }

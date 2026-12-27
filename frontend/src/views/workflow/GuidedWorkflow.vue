@@ -24,6 +24,7 @@
           <StructurePredictForm
             v-if="proteinId"
             :protein-id="proteinId"
+            :project-id="projectId"
             @submitted="snapshotStructures"
             @completed="handleStructureCompleted"
             @error="handleStageError"
@@ -59,6 +60,7 @@
           <PocketPredictPanel
             v-if="structureId"
             :structure-id="structureId"
+            :project-id="projectId"
             @predicted="handlePocketPredicted"
             @selected="handlePocketSelected"
           />
