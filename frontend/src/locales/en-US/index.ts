@@ -255,6 +255,7 @@ export default {
       description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
       cta: 'Sign In',
       secondary: 'Browse Tools',
+      loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
       previewLabel: 'UI illustration',
     },
     values: {
@@ -538,7 +539,10 @@ export default {
       zoomIn: 'Zoom In',
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
-      connecting: 'Connecting'
+      connecting: 'Connecting',
+      freeFlowName: 'Untitled Flow',
+      freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
+      freePresetName: 'Free Canvas'
     },
     canvasNode: {
       titleFallback: 'Untitled Node',
@@ -1012,6 +1016,7 @@ export default {
     ssoUnavailable: 'Single sign-on is not configured. Please contact your administrator.',
     passwordLoginDisabled: 'Password login is disabled. Please use single sign-on.',
     backToLogin: 'Back to login',
+    reauthenticate: 'Sign in again',
     validation: {
       accountRequired: 'Please enter account',
       usernameRequired: 'Please enter username',
@@ -1171,6 +1176,7 @@ export default {
       unselect: 'Unselect',
       selectSuccess: 'Pocket selected',
       selectFailed: 'Failed to select pocket',
+      selectUnconfirmed: 'Pocket selection was submitted, but the list refresh could not be confirmed; refresh to verify',
       selectedBadge: 'Selected',
       notSelected: 'Not selected',
       multipleSelected: 'Multiple pockets are marked selected, please select one again',
@@ -3526,6 +3532,8 @@ export default {
     runningTasks: 'Running',
     attentionTasks: 'Needs Attention',
     historyTasks: 'History',
+    recentResultsTasks: 'Recently Completed',
+    recentResultsFilterTag: 'Recently Completed',
     // Status
     status: {
       pending: 'Pending',
@@ -3805,7 +3813,8 @@ export default {
     noTasks: 'No tasks',
     noRunningTasks: 'No running tasks',
     noAttentionTasks: 'No failed tasks need attention',
-    noHistoryTasks: 'No history tasks'
+    noHistoryTasks: 'No history tasks',
+    noRecentResults: 'No recently completed tasks'
   },
 
   // User Center

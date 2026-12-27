@@ -254,6 +254,7 @@ export default {
       description: '口袋识别、虚拟筛选、分子对接、ADMET 预测——所有计算环节在同一平台上编排、执行、追溯',
       cta: '立即登录',
       secondary: '浏览工具',
+      loginHint: '登录后可提交任务、查看结果；浏览工具目录无需登录。',
       previewLabel: '界面示意',
     },
     values: {
@@ -537,7 +538,10 @@ export default {
       zoomIn: '放大',
       resetZoom: '复位',
       fitView: '适配全部节点',
-      connecting: '正在连接'
+      connecting: '正在连接',
+      freeFlowName: '未命名流程',
+      freeFlowDescription: '从空白画布开始，自由组合工具节点与连线',
+      freePresetName: '自由画布'
     },
     canvasNode: {
       titleFallback: '未命名节点',
@@ -1010,6 +1014,7 @@ export default {
     ssoUnavailable: '管理员尚未配置统一认证登录方式，请联系管理员',
     passwordLoginDisabled: '账号密码登录已停用，请使用统一身份认证登录',
     backToLogin: '返回登录',
+    reauthenticate: '重新认证',
     validation: {
       accountRequired: '请输入账号',
       usernameRequired: '请输入用户名',
@@ -1168,6 +1173,7 @@ export default {
       unselect: '取消选定',
       selectSuccess: '口袋已选定',
       selectFailed: '口袋选定失败',
+      selectUnconfirmed: '口袋选定请求已提交，但列表刷新未确认，请刷新核实',
       selectedBadge: '已选定',
       notSelected: '未选定',
       multipleSelected: '检测到多个已选定的口袋，请重新选定一个',
@@ -3500,6 +3506,8 @@ export default {
     runningTasks: '运行中',
     attentionTasks: '需要关注',
     historyTasks: '历史任务',
+    recentResultsTasks: '最近已完成',
+    recentResultsFilterTag: '最近已完成',
     // 状态
     status: {
       pending: '等待中',
@@ -3779,7 +3787,8 @@ export default {
     noTasks: '暂无任务',
     noRunningTasks: '当前没有运行中的任务',
     noAttentionTasks: '当前没有需要关注的失败任务',
-    noHistoryTasks: '暂无历史任务'
+    noHistoryTasks: '暂无历史任务',
+    noRecentResults: '暂无最近已完成的任务'
   },
 
   // 用户中心
