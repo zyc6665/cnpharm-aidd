@@ -377,7 +377,7 @@ describe('ToolDetail run preparation preview', () => {
     vi.mocked(listProjects).mockResolvedValue({
       code: 200,
       message: 'ok',
-      data: { items: [{ id: 'project-1', name: 'Project One' }] },
+      data: { items: [{ id: 'project-1', name: 'Project One', role: 'owner', status: 'active' }] },
     } as never)
     vi.mocked(message.error).mockReset()
     vi.mocked(message.success).mockReset()
@@ -666,5 +666,173 @@ describe('ToolDetail run preparation preview', () => {
     await flushPromises()
 
     expect(wrapper.find('.tool-example-panel-stub').exists()).toBe(true)
+  })
+
+  it('blocks submit when the project role is viewer/unknown and recovers after retry', async () => {
+    routeState.params = { id: 'tool-molp-pc' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolPackageV2Detail()
+    vi.mocked(listProjects).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { items: [{ id: 'project-1', name: 'Project One', role: 'viewer', status: 'active' }] },
+    } as never)
+
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-project-access"]').text()).toContain(
+      i18n.global.t('tools.access.runForbidden')
+    )
+
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(prepareTaskRun).not.toHaveBeenCalled()
+    expect(createTask).not.toHaveBeenCalled()
+
+    vi.mocked(listProjects).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { items: [{ id: 'project-1', name: 'Project One', role: 'owner', status: 'active' }] },
+    } as never)
+    await wrapper.find('[data-testid="tool-project-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-project-access"]').exists()).toBe(false)
+  })
+
+  it('blocks submit when the project role cannot be confirmed and allows retry', async () => {
+    routeState.params = { id: 'tool-molp-pc' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolPackageV2Detail()
+    vi.mocked(listProjects).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { items: [{ id: 'project-1', name: 'Project One', status: 'active' }] },
+    } as never)
+
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-project-access"]').text()).toContain(
+      i18n.global.t('tools.access.projectUnknown')
+    )
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(prepareTaskRun).not.toHaveBeenCalled()
+
+    vi.mocked(listProjects).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { items: [{ id: 'project-1', name: 'Project One', role: 'owner', status: 'active' }] },
+    } as never)
+    await wrapper.find('[data-testid="tool-project-access-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-project-access"]').exists()).toBe(false)
+  })
+
+  it('aborts a deferred upload after project context switches and never creates a task with the old file', async () => {
+    routeState.params = { id: 'tool-molp-pc' }
+    routeState.query = {}
+    mockToolPackageV2Detail()
+    let resolveUpload: (value: unknown) => void = () => undefined
+    vi.mocked(uploadFile).mockImplementation(
+      () => new Promise(resolve => { resolveUpload = resolve }) as never
+    )
+    vi.mocked(prepareTaskRun).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: {
+        ready: true,
+        project_id: 'project-1',
+        tool_id: 'tool-molp-pc',
+        tool_version_id: 'version-molp-pc',
+        params: {},
+        file_ids: [],
+        input_bindings: {},
+        requested_input_bindings: {},
+        standard_input_uploads: { molecules: 'file-old' },
+        binding_decisions: {},
+        blocked_reason: null,
+        resource_snapshot: null,
+      },
+    } as never)
+    vi.mocked(createTask).mockResolvedValue({ code: 200, message: 'ok', data: { id: 'task-created' } } as never)
+
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+    await wrapper.find('.artifact-file-picker').trigger('click')
+    await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(uploadFile).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-testid="tool-project-context-select"]').setValue('project-1')
+    await flushPromises()
+    resolveUpload({ code: 200, message: 'ok', data: { id: 'file-old', filename: 'molecules.csv' } })
+    await flushPromises()
+
+    expect(prepareTaskRun).not.toHaveBeenCalled()
+    expect(createTask).not.toHaveBeenCalled()
+    expect(routerPush).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale preparation receipt after switching project context mid-submit', async () => {
+    routeState.params = { id: 'tool-molp-pc' }
+    routeState.query = {}
+    mockToolPackageV2Detail()
+    vi.mocked(uploadFile).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { id: 'file-upload-1', filename: 'molecules.csv' },
+    } as never)
+    let resolvePrepare: (value: unknown) => void = () => undefined
+    vi.mocked(prepareTaskRun).mockImplementation(
+      () => new Promise(resolve => { resolvePrepare = resolve }) as never
+    )
+    vi.mocked(createTask).mockResolvedValue({ code: 200, message: 'ok', data: { id: 'task-created' } } as never)
+
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+    await wrapper.find('.artifact-file-picker').trigger('click')
+    await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(prepareTaskRun).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-testid="tool-project-context-select"]').setValue('project-1')
+    await flushPromises()
+    resolvePrepare({
+      code: 200,
+      message: 'ok',
+      data: {
+        ready: true,
+        project_id: 'project-1',
+        tool_id: 'tool-molp-pc',
+        tool_version_id: 'version-molp-pc',
+        params: {},
+        file_ids: [],
+        input_bindings: {},
+        requested_input_bindings: {},
+        standard_input_uploads: { molecules: 'file-upload-1' },
+        binding_decisions: {},
+        blocked_reason: null,
+        resource_snapshot: null,
+      },
+    })
+    await flushPromises()
+
+    expect(createTask).not.toHaveBeenCalled()
+    expect(routerPush).not.toHaveBeenCalled()
+  })
+
+  it('shows the synced project selector on project-scoped tool entries without artifact inputs', async () => {
+    routeState.params = { id: 'tool-lvpocket' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolDetail()
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="tool-project-context"]').exists()).toBe(true)
+    const select = wrapper.find('[data-testid="tool-project-context-select"]')
+    expect(select.exists()).toBe(true)
+    expect((select.element as HTMLSelectElement).value).toBe('project-1')
   })
 })

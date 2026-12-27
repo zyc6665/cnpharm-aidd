@@ -4,6 +4,13 @@
       :fallback="backLink"
       :parent-label="t('targets.residues.backToPockets')"
     />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown && !contextError"
+      :ownership-unknown-reason="ownershipUnknownReason"
+    />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader
       :title="t('targets.residues.title')"
@@ -26,7 +33,7 @@
       data-testid="pocket-residues-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.residues.backToPockets')"
       :to="backLink"
     />
@@ -34,6 +41,21 @@
     <SkeletonList v-else-if="loading && residues.length === 0" :count="6" />
 
     <template v-else>
+      <a-alert
+        v-if="contextError"
+        class="residue-context-alert"
+        type="warning"
+        show-icon
+        data-testid="residue-context-error"
+        :message="t('targets.project.contextError')"
+        :description="contextErrorDescription"
+      >
+        <template #action>
+          <router-link to="/workspace" data-testid="residue-context-verify-link">
+            {{ t('targets.project.verify') }}
+          </router-link>
+        </template>
+      </a-alert>
       <p v-if="residues.length" class="residue-hint" data-testid="residues-ranking-hint">
         按口袋内评分从高到低排列。
       </p>
@@ -86,15 +108,25 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppErrorState from '@/components/common/AppErrorState.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
-  import { getPocket, listPocketResidues } from '@/api/targets'
-  import { formatOptionalText, formatResidueContribution } from '@/domain/targets'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
+  import { getPocket, getStructure, listPocketResidues } from '@/api/targets'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import { buildStructurePocketsPath } from '@/domain/targets/project-attribution'
+  import {
+    formatOptionalText,
+    formatResidueContribution,
+    resolveTargetErrorMessage
+  } from '@/domain/targets'
+  import { resolveStructureOwnership } from '@/domain/targets/ownership'
   import type { PocketResidue, PocketResidueTier } from '@/types/targets'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
@@ -108,10 +140,27 @@
   const keyOnly = ref(false)
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
+  const contextError = ref(false)
+  const contextErrorDetail = ref('')
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    ownershipUnknown,
+    ownershipUnknownReason,
+    applyProject,
+    markUnknown,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   const backLink = computed(() =>
-    structureId.value ? `/structures/${structureId.value}/pockets` : '/'
+    structureId.value ? buildStructurePocketsPath(structureId.value, projectId.value) : '/workspace'
   )
+  const contextErrorDescription = computed(() => {
+    const hint = t('targets.project.contextErrorHint')
+    return contextErrorDetail.value ? `${hint} ${contextErrorDetail.value}` : hint
+  })
 
   const columns = computed(() => [
     { title: t('targets.residues.chain'), key: 'chain', width: 90 },
@@ -134,40 +183,115 @@
     return 'default'
   }
 
-  async function loadPocketContext(id: string) {
+  async function loadPocketContext(id: string, requestSeq: number): Promise<string> {
     try {
       const response = await getPocket(id)
-      structureId.value = response.data.structure_id
+      if (!requests.isCurrent(requestSeq)) {
+        return ''
+      }
+      return response.data.structure_id
     } catch {
-      structureId.value = ''
+      return ''
+    }
+  }
+
+  async function resolveProjectContext(structureIdValue: string, requestSeq: number): Promise<void> {
+    try {
+      const structureResponse = await getStructure(structureIdValue)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const ownership = await resolveStructureOwnership(structureResponse.data.protein_id ?? '', {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.project.contextError')
+      })
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      if (!ownership.ok) {
+        contextError.value = true
+        contextErrorDetail.value = ownership.reason
+        markUnknown(ownership.reason)
+        return
+      }
+      // 口袋 → 结构 → 蛋白 → 靶点 → 项目：直接链接带的项目只能是猜测，这里才是真值。
+      const resolvedProjectId = applyProject(ownership.projectId)
+      if (!resolvedProjectId) {
+        contextError.value = true
+        contextErrorDetail.value = t('targets.project.ownerChainIncomplete')
+        markUnknown(contextErrorDetail.value)
+        return
+      }
+      contextError.value = false
+      contextErrorDetail.value = ''
+    } catch (cause) {
+      if (requests.isCurrent(requestSeq)) {
+        const detail = resolveTargetErrorMessage(cause, t('targets.project.contextError'))
+        contextError.value = true
+        contextErrorDetail.value = detail
+        markUnknown(detail)
+      }
     }
   }
 
   async function load() {
-    if (!pocketId.value) {
+    const requestedPocketId = pocketId.value
+    if (!requestedPocketId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
+    contextError.value = false
+    contextErrorDetail.value = ''
+    residues.value = []
+    structureId.value = ''
+    resetProject()
     try {
-      const response = await listPocketResidues(pocketId.value, keyOnly.value)
-      residues.value = response.data.items
-      if (response.data.structure_id) {
-        structureId.value = response.data.structure_id
-      } else if (!structureId.value) {
-        await loadPocketContext(pocketId.value)
+      const response = await listPocketResidues(requestedPocketId, keyOnly.value)
+      if (!requests.isCurrent(requestSeq)) {
+        return
       }
-    } catch {
+      residues.value = response.data.items
+      let resolvedStructureId = response.data.structure_id || ''
+      if (!resolvedStructureId) {
+        resolvedStructureId = await loadPocketContext(requestedPocketId, requestSeq)
+        if (!requests.isCurrent(requestSeq)) {
+          return
+        }
+      }
+      if (resolvedStructureId) {
+        structureId.value = resolvedStructureId
+        await resolveProjectContext(resolvedStructureId, requestSeq)
+      } else {
+        contextError.value = true
+        contextErrorDetail.value = t('targets.project.ownerChainIncomplete')
+        markUnknown(contextErrorDetail.value)
+      }
+    } catch (cause) {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       residues.value = []
+      markUnknown(detail)
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
-  onMounted(() => {
-    void load()
-  })
+  watch(
+    pocketId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
 </script>
 
 <style scoped lang="less">
@@ -191,6 +315,10 @@
 
   .residue-empty {
     padding: @spacing-xxl 0;
+  }
+
+  .residue-context-alert {
+    margin-bottom: @spacing-md;
   }
 
   .residue-hint {
