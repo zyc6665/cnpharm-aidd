@@ -103,6 +103,16 @@ describe('SsoCallback.vue', () => {
 
     expect(completePortalLoginMock).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('统一认证登录失败')
+    expect(wrapper.text()).toContain('重新认证')
+  })
+
+  it('失败页点击重新认证回到登录页', async () => {
+    routeState.query = {}
+    const wrapper = mountCallback()
+    await flushPromises()
+
+    await wrapper.find('button').trigger('click')
+    expect(replaceMock).toHaveBeenCalledWith({ name: 'Login' })
   })
 
   it('后端拒绝时不写入会话', async () => {

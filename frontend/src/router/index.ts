@@ -318,32 +318,22 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/tasks/Detail.vue'),
     meta: { title: 'tasks.detail', requiresAuth: true, viewKey: 'task-detail' }
   },
-  // 用户中心
+  // 个人中心：集团账号的资料、改密、通知、隐私、安全、设备、注销等自助设置已下线，
+  // 账户信息由统一身份门户维护；仅保留收藏旧链，退出登录收在 AppShell 侧栏底部。
+  // 旧个人资料（/user）与账户设置（/user/settings）地址统一重定向到收藏页，避免死链与残留入口。
   {
     path: '/user',
-    name: 'UserCenter',
-    component: () => import('@/views/user/index.vue'),
-    meta: { title: 'user.title', requiresAuth: true },
-    children: [
-      {
-        path: '',
-        name: 'UserProfile',
-        component: () => import('@/views/user/Profile.vue'),
-        meta: { title: 'user.profile' }
-      },
-      {
-        path: 'settings',
-        name: 'UserSettings',
-        component: () => import('@/views/user/Settings.vue'),
-        meta: { title: 'user.settings' }
-      },
-      {
-        path: 'favorites',
-        name: 'UserFavorites',
-        component: () => import('@/views/user/Favorites.vue'),
-        meta: { title: 'user.favorites' }
-      }
-    ]
+    redirect: '/user/favorites'
+  },
+  {
+    path: '/user/settings',
+    redirect: '/user/favorites'
+  },
+  {
+    path: '/user/favorites',
+    name: 'UserFavorites',
+    component: () => import('@/views/user/Favorites.vue'),
+    meta: { title: 'user.favorites', requiresAuth: true }
   },
   // 管理后台（AppShell 提供侧边栏，admin/index.vue 提供 tabs）
   {
