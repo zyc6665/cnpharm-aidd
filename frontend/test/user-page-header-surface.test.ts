@@ -10,10 +10,9 @@ function readSource(relativePath: string): string {
   return readFileSync(resolve(rootDir, relativePath), 'utf8')
 }
 
-test('用户中心子页面应复用统一页面标题组件', () => {
+test('保留的收藏页应复用统一页面标题组件', () => {
+  // 个人资料与账户设置页已下线，个人页仅保留收藏旧链。
   const userPages = [
-    'src/views/user/Profile.vue',
-    'src/views/user/Settings.vue',
     'src/views/user/Favorites.vue'
   ]
 
