@@ -392,6 +392,8 @@
   } = useWorkflowWorkbenchLayout({
     left: { defaultWidth: 320, minWidth: 280, maxWidth: 480 },
     right: { defaultWidth: 380, minWidth: 320, maxWidth: 560 },
+    // 小屏（如 1280×720）默认收起右侧结果栏，保证画布工具栏完整可点。
+    autoCollapseRightBelow: 1440,
   })
 
   const {
