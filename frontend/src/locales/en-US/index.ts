@@ -1345,6 +1345,24 @@ export default {
 
   // Tools
   tools: {
+    inputSource: {
+      upload: 'Local upload',
+      project: 'Project data',
+      history: 'History results',
+      manual: 'Manual input',
+      emptyHistory: 'No history results available — upload a file or enter input directly'
+    },
+    access: {
+      checking: 'Checking project access…',
+      projectRequired: 'Select a project first',
+      projectUnknown: 'Unable to confirm project access — please retry',
+      runForbidden: 'Your project role cannot submit tasks (runner or above required)',
+      writeForbidden: 'Your project role cannot submit (editor or owner required)',
+      uploadWriteForbidden: 'Your project role cannot upload files into this project (editor or owner required). Reuse existing project files/artifacts or switch projects.',
+      toolUnknown: 'Unable to confirm tool availability — please retry',
+      toolUnavailable: 'This tool is unavailable or not accessible',
+      retry: 'Retry'
+    },
     modelFamilies: {
       structure_prediction: 'Structure Prediction',
       pocket_prediction: 'Pocket Prediction',
