@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Pockets from './Pockets.vue'
 
@@ -8,18 +9,24 @@ const selectPocketMock = vi.fn()
 const getStructureMock = vi.fn()
 const getProteinMock = vi.fn()
 const getTargetMock = vi.fn()
+const routeState = vi.hoisted(() => ({ params: { structureId: 's-1' } }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { structureId: 's-1' } }),
-  useRouter: () => ({ push: pushMock }),
-}))
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  const params = reactive({ structureId: routeState.params.structureId })
+  routeState.params = params
+  return {
+    useRoute: () => ({ params }),
+    useRouter: () => ({ push: pushMock }),
+  }
+})
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
 vi.mock('ant-design-vue', () => ({
-  message: { success: vi.fn(), error: vi.fn() },
+  message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }))
 
 vi.mock('@/api/targets', () => ({
@@ -30,9 +37,18 @@ vi.mock('@/api/targets', () => ({
   getTarget: (...args: unknown[]) => getTargetMock(...args),
 }))
 
+import { message } from 'ant-design-vue'
+
+const TableStub = {
+  props: ['dataSource'],
+  template:
+    '<div><div v-for="record in dataSource" :key="record.id" class="pocket-row-stub"><slot name="bodyCell" :column="{ key: \'actions\' }" :record="record" /></div></div>',
+}
+
 describe('Pockets.vue handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    routeState.params.structureId = 's-1'
     listPocketsMock.mockResolvedValue({
       data: {
         items: [
@@ -62,7 +78,7 @@ describe('Pockets.vue handoff', () => {
           AppEmptyState: true,
           SkeletonList: true,
           ResultDisclaimer: true,
-          'a-table': true,
+          'a-table': TableStub,
           'a-tag': true,
           'a-button': {
             props: ['disabled', 'loading'],
@@ -126,5 +142,117 @@ describe('Pockets.vue handoff', () => {
 
     expect(genBtn.attributes('disabled')).toBeUndefined()
     expect(screenBtn.attributes('disabled')).toBeUndefined()
+  })
+
+  it('选定忙碌时不提示成功，真实成功后只提示一次', async () => {
+    let selectedId = 'pk-1'
+    listPocketsMock.mockImplementation(async () => ({
+      data: {
+        items: [
+          { id: 'pk-1', rank: 1, score: 0.92, selected: selectedId === 'pk-1' },
+          { id: 'pk-2', rank: 2, score: 0.5, selected: selectedId === 'pk-2' },
+        ],
+      },
+    }))
+    let resolveSelect!: (value: unknown) => void
+    selectPocketMock.mockReturnValueOnce(new Promise(resolve => { resolveSelect = resolve }))
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const buttons = wrapper.findAll('[data-testid="pocket-select-button"]')
+    expect(buttons).toHaveLength(2)
+    await buttons[1]!.trigger('click')
+    await flushPromises()
+    expect(selectPocketMock).toHaveBeenCalledTimes(1)
+    expect(selectPocketMock).toHaveBeenLastCalledWith('pk-2', true)
+
+    // 选定 pk-2 在途时再点 pk-1：select 返回 busy，不得误报成功。
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+    expect(selectPocketMock).toHaveBeenCalledTimes(1)
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+
+    selectedId = 'pk-2'
+    resolveSelect({ data: { id: 'pk-2', selected: true } })
+    await flushPromises()
+    expect(message.success).toHaveBeenCalledTimes(1)
+    expect(message.success).toHaveBeenCalledWith('targets.pockets.selectSuccess')
+    expect(message.error).not.toHaveBeenCalled()
+  })
+
+  it('切换结构使在途选定过期时不提示成功', async () => {
+    listPocketsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'pk-1', rank: 1, score: 0.92, selected: true },
+          { id: 'pk-2', rank: 2, score: 0.5, selected: false },
+        ],
+      },
+    })
+    let resolveSelect!: (value: unknown) => void
+    selectPocketMock.mockReturnValueOnce(new Promise(resolve => { resolveSelect = resolve }))
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const buttons = wrapper.findAll('[data-testid="pocket-select-button"]')
+    await buttons[1]!.trigger('click')
+    await flushPromises()
+    expect(selectPocketMock).toHaveBeenCalledTimes(1)
+
+    routeState.params.structureId = 's-2'
+    await nextTick()
+    await flushPromises()
+
+    resolveSelect({ data: { id: 'pk-2', selected: true } })
+    await flushPromises()
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+  })
+
+  it('重拉结果与所选不一致时提示未确认而非成功', async () => {
+    listPocketsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'pk-1', rank: 1, score: 0.92, selected: true },
+          { id: 'pk-2', rank: 2, score: 0.5, selected: false },
+        ],
+      },
+    })
+    selectPocketMock.mockResolvedValue({ data: { id: 'pk-2', selected: true } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(selectPocketMock).toHaveBeenCalledWith('pk-2', true)
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.warning).toHaveBeenCalledWith('targets.pockets.selectUnconfirmed')
+  })
+
+  it('选定后重拉失败时提示未确认而非成功', async () => {
+    listPocketsMock
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            { id: 'pk-1', rank: 1, score: 0.92, selected: true },
+            { id: 'pk-2', rank: 2, score: 0.5, selected: false },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new Error('refresh failed'))
+    selectPocketMock.mockResolvedValue({ data: { id: 'pk-2', selected: true } })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('[data-testid="pocket-select-button"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.warning).toHaveBeenCalledWith('targets.pockets.selectUnconfirmed')
   })
 })
