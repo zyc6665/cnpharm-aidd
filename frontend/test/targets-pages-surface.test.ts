@@ -128,8 +128,13 @@ test('PocketResidues.vue 用 tag 高亮 is_key 残基', () => {
 
 test('StructureDetail.vue 复用 StructureArtifactPreview 且不直接引入 molstar', () => {
   const source = readSource('src/views/targets/StructureDetail.vue')
+  const previewSource = readSource('src/components/targets/StructurePreviewPanel.vue')
 
-  assert.equal(source.includes('StructureArtifactPreview'), true, '必须复用 StructureArtifactPreview')
-  assert.equal(/import[^\n]*molstar/.test(source), false, '不得直接 import molstar')
+  assert.equal(
+    source.includes('StructurePreviewPanel') && previewSource.includes('StructureArtifactPreview'),
+    true,
+    '必须通过预览面板复用 StructureArtifactPreview'
+  )
+  assert.equal(/import[^\n]*molstar/.test(source + previewSource), false, '不得直接 import molstar')
   assert.equal(source.includes('predictPockets'), true, '必须有预测口袋入口')
 })
