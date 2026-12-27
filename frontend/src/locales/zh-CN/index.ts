@@ -253,6 +253,7 @@ export default {
       description: '口袋识别、虚拟筛选、分子对接、ADMET 预测——所有计算环节在同一平台上编排、执行、追溯',
       cta: '立即登录',
       secondary: '浏览工具',
+      loginHint: '登录后可提交任务、查看结果；浏览工具目录无需登录。',
       previewLabel: '界面示意',
     },
     values: {
@@ -1009,6 +1010,7 @@ export default {
     ssoUnavailable: '管理员尚未配置统一认证登录方式，请联系管理员',
     passwordLoginDisabled: '账号密码登录已停用，请使用统一身份认证登录',
     backToLogin: '返回登录',
+    reauthenticate: '重新认证',
     validation: {
       accountRequired: '请输入账号',
       usernameRequired: '请输入用户名',
