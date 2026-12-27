@@ -537,7 +537,10 @@ export default {
       zoomIn: '放大',
       resetZoom: '复位',
       fitView: '适配全部节点',
-      connecting: '正在连接'
+      connecting: '正在连接',
+      freeFlowName: '未命名流程',
+      freeFlowDescription: '从空白画布开始，自由组合工具节点与连线',
+      freePresetName: '自由画布'
     },
     canvasNode: {
       titleFallback: '未命名节点',
