@@ -110,6 +110,7 @@
         <div class="relay-title">{{ t('design.upstream.missingStructure') }}</div>
         <StructurePredictForm
           :protein-id="selectedProtein"
+          :project-id="effectiveProjectId"
           @submitted="snapshotStructures"
           @completed="handleStructurePredicted"
           @error="onRelayError"
@@ -121,6 +122,7 @@
         <div class="relay-title">{{ t('design.upstream.missingPocket') }}</div>
         <PocketPredictPanel
           :structure-id="selectedStructure"
+          :project-id="effectiveProjectId"
           @selected="handleRelayPocketSelected"
           @predicted="onRelayPredicted"
         />
@@ -334,6 +336,9 @@ const previewFallbackMessage = computed(() =>
 )
 
 const selectedProject = ref<string | undefined>(props.modelValue?.projectId)
+const effectiveProjectId = computed(
+  () => selectedProject.value || props.projectId || props.defaultProjectId || ''
+)
 const selectedTarget = ref<string | undefined>(props.modelValue?.targetId)
 const selectedProtein = ref<string | undefined>(props.modelValue?.proteinId)
 const selectedStructure = ref<string | undefined>(props.modelValue?.structureId)

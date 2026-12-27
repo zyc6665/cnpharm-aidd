@@ -14,11 +14,22 @@
 
       <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="form-error" />
 
+      <ToolAccessNotice
+        v-if="submitBlockedReasonKey"
+        :reason-key="submitBlockedReasonKey"
+        :retryable="projectAccessRetryable"
+        :retrying="projectAccessLoading"
+        test-id="structure-access-notice"
+        retry-test-id="structure-access-retry"
+        @retry="retryProjectAccess"
+      />
+
       <div class="form-actions">
         <span v-if="waiting" class="waiting-text">{{ t('targets.predict.waiting') }}</span>
         <a-button
           type="primary"
           :loading="submitting || waiting"
+          :disabled="!canSubmit"
           data-testid="structure-predict-submit"
           @click="handleSubmit"
         >
@@ -35,12 +46,16 @@ import { useI18n } from 'vue-i18n'
 import { useStructurePrediction } from '@/composables/useStructurePrediction'
 import { waitForTaskCompletion } from '@/composables/useTaskCompletion'
 import { useModelOptions } from '@/composables/useModelOptions'
+import { useOperationGuard } from '@/composables/useOperationGuard'
+import { useProjectAccess } from '@/composables/useProjectAccess'
 import ModelSelect from '@/components/design/ModelSelect.vue'
 import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
+import ToolAccessNotice from '@/components/tools/ToolAccessNotice.vue'
+import { listProjects } from '@/api/projects'
 import { STRUCTURE_PREDICT_TOOL_SLUG } from '@/types/design'
 import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
 
-const props = defineProps<{ proteinId: string }>()
+const props = withDefaults(defineProps<{ proteinId: string; projectId?: string }>(), { projectId: '' })
 const emit = defineEmits<{
   (event: 'submitted', taskId: string): void
   (event: 'completed', taskId: string): void
@@ -50,6 +65,33 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const { form, submitting, error, setSchema, submit } = useStructurePrediction()
 const waiting = ref(false)
+/** 结构预测写靶点/结构（后端 require_target_write_access）：需要 editor/owner。 */
+const projectAccess = useProjectAccess({
+  projectId: computed(() => props.projectId ?? ''),
+  action: 'write',
+  loader: async () => (await listProjects()).data.items ?? []
+})
+const projectAccessLoading = projectAccess.loading
+const projectAccessRetryable = projectAccess.retryable
+const submitBlockedReasonKey = computed(() =>
+  projectAccess.allowed.value
+    ? ''
+    : projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'
+)
+const canSubmit = computed(
+  () => !submitting.value && !waiting.value && projectAccess.allowed.value
+)
+const runGuard = useOperationGuard()
+const currentRunKey = computed(() => `${props.projectId ?? ''}|${props.proteinId ?? ''}`)
+
+watch(currentRunKey, () => {
+  runGuard.invalidate()
+  waiting.value = false
+})
+
+async function retryProjectAccess(): Promise<void> {
+  await projectAccess.retry()
+}
 
 const hiddenParams: Record<string, ParameterFieldOverride> = {
   sequence: { hidden: true },
@@ -88,7 +130,20 @@ const errorText = computed(() => {
 
 async function handleSubmit(): Promise<void> {
   if (!props.proteinId) return
-  const taskId = await submit(props.proteinId, selectedOption.value?.parameterSchema ?? null)
+  if (submitting.value || waiting.value) return
+  if (!projectAccess.allowed.value) {
+    emit('error', t(projectAccess.blockedReasonKey.value || 'tools.access.projectUnknown'))
+    return
+  }
+  const opId = runGuard.begin()
+  const projectSnapshot = props.projectId ?? ''
+  const proteinSnapshot = props.proteinId
+  const stillCurrent = () =>
+    runGuard.isCurrent(opId) &&
+    (props.projectId ?? '') === projectSnapshot &&
+    props.proteinId === proteinSnapshot
+  const taskId = await submit(proteinSnapshot, selectedOption.value?.parameterSchema ?? null)
+  if (!stillCurrent()) return
   if (!taskId) {
     emit('error', error.value || 'submit-failed')
     return
@@ -97,6 +152,7 @@ async function handleSubmit(): Promise<void> {
   waiting.value = true
   try {
     const result = await waitForTaskCompletion(taskId)
+    if (!stillCurrent()) return
     if (result.ok) {
       emit('completed', taskId)
     } else {
@@ -106,7 +162,7 @@ async function handleSubmit(): Promise<void> {
       )
     }
   } finally {
-    waiting.value = false
+    if (stillCurrent()) waiting.value = false
   }
 }
 </script>
