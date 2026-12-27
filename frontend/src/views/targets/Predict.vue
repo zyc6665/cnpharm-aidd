@@ -4,6 +4,13 @@
       :fallback="backLink"
       :parent-label="t('targets.predict.backToTarget')"
     />
+    <ResourceProjectBanner
+      :project-id="projectId"
+      :mismatch="mismatch"
+      :ownership-unknown="ownershipUnknown"
+      :ownership-unknown-reason="ownershipUnknownReason"
+    />
+    <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
 
     <AppPageHeader :title="t('targets.predict.title')" :subtitle="t('targets.predict.subtitle')" />
 
@@ -12,7 +19,7 @@
       data-testid="structure-predict-error"
       code="ERR"
       :title="t('targets.loadFailed')"
-      :description="t('targets.loadFailedHint')"
+      :description="loadErrorDetail || t('targets.loadFailedHint')"
       :action-text="t('targets.predict.backToTarget')"
       :to="backLink"
     />
@@ -41,6 +48,16 @@
         </a-descriptions-item>
         <a-descriptions-item :label="t('targets.detail.seqLength')">
           {{ protein?.seq_length ?? '-' }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="t('targets.project.label')">
+          <router-link
+            v-if="projectId"
+            :to="buildProjectOverviewPath(projectId)"
+            data-testid="predict-project-link"
+          >
+            {{ t('targets.project.openOverview') }}
+          </router-link>
+          <span v-else>-</span>
         </a-descriptions-item>
       </a-descriptions>
 
@@ -88,9 +105,18 @@
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
-  import { getProtein } from '@/api/targets'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import ResourceProjectBanner from '@/components/targets/ResourceProjectBanner.vue'
   import { useStructurePrediction } from '@/composables/useStructurePrediction'
   import { useModelOptions } from '@/composables/useModelOptions'
+  import { useRequestSequence } from '@/composables/useRequestSequence'
+  import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
+  import {
+    buildProjectOverviewPath,
+    buildTargetDetailPath
+  } from '@/domain/targets/project-attribution'
+  import { resolveTargetErrorMessage } from '@/domain/targets/display'
+  import { resolveProteinOwnership } from '@/domain/targets/ownership'
   import { STRUCTURE_PREDICT_TOOL_SLUG } from '@/types/design'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import type { ProteinDetail } from '@/types/targets'
@@ -102,8 +128,20 @@
 
   const proteinId = computed(() => String(route.params.proteinId || ''))
   const protein = ref<ProteinDetail | null>(null)
+  const targetId = ref('')
   const loading = ref(false)
   const loadError = ref(false)
+  const loadErrorDetail = ref('')
+  const requests = useRequestSequence()
+  const {
+    projectId,
+    mismatch,
+    ownershipUnknown,
+    ownershipUnknownReason,
+    applyProject,
+    markUnknown,
+    reset: resetProject
+  } = useResourceProjectSync()
 
   const hiddenParams: Record<string, ParameterFieldOverride> = {
     sequence: { hidden: true },
@@ -136,25 +174,59 @@
     return !protein.value.sequence || protein.value.sequence.trim().length === 0
   })
 
-  const backLink = computed(() => {
-    const targetId = protein.value?.target_id
-    return targetId ? `/targets/${targetId}` : '/'
-  })
+  const backLink = computed(() =>
+    targetId.value ? buildTargetDetailPath(targetId.value, projectId.value) : '/workspace'
+  )
 
   async function load() {
-    if (!proteinId.value) {
+    const requestedProteinId = proteinId.value
+    if (!requestedProteinId) {
       return
     }
+    const requestSeq = requests.next()
     loading.value = true
     loadError.value = false
+    loadErrorDetail.value = ''
+    protein.value = null
+    targetId.value = ''
+    resetProject()
     try {
-      const response = await getProtein(proteinId.value)
-      protein.value = response.data
-    } catch {
+      const resolved = await resolveProteinOwnership(requestedProteinId, {
+        incompleteReason: t('targets.project.ownerChainIncomplete'),
+        fallbackError: t('targets.loadFailed')
+      })
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      if (!resolved.ok) {
+        loadError.value = true
+        loadErrorDetail.value = resolved.reason
+        protein.value = null
+        targetId.value = ''
+        markUnknown(resolved.reason)
+        return
+      }
+      protein.value = resolved.protein
+      targetId.value = resolved.targetId
+      // 归属以资源实际挂载的靶点 → 项目为准，查询串只做核对。
+      const verified = applyProject(resolved.projectId)
+      if (!verified) {
+        markUnknown(t('targets.project.ownerChainIncomplete'))
+      }
+    } catch (cause) {
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      const detail = resolveTargetErrorMessage(cause, t('targets.loadFailed'))
       loadError.value = true
+      loadErrorDetail.value = detail
       protein.value = null
+      targetId.value = ''
+      markUnknown(detail)
     } finally {
-      loading.value = false
+      if (requests.isCurrent(requestSeq)) {
+        loading.value = false
+      }
     }
   }
 
@@ -172,8 +244,15 @@
     await router.push({ name: 'TaskDetail', params: { id: taskId } })
   }
 
+  watch(
+    proteinId,
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
+
   onMounted(() => {
-    void load()
     void loadModels()
   })
 </script>
