@@ -254,6 +254,7 @@ export default {
       description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
       cta: 'Sign In',
       secondary: 'Browse Tools',
+      loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
       previewLabel: 'UI illustration',
     },
     values: {
@@ -537,7 +538,10 @@ export default {
       zoomIn: 'Zoom In',
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
-      connecting: 'Connecting'
+      connecting: 'Connecting',
+      freeFlowName: 'Untitled Flow',
+      freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
+      freePresetName: 'Free Canvas'
     },
     canvasNode: {
       titleFallback: 'Untitled Node',
@@ -1011,6 +1015,7 @@ export default {
     ssoUnavailable: 'Single sign-on is not configured. Please contact your administrator.',
     passwordLoginDisabled: 'Password login is disabled. Please use single sign-on.',
     backToLogin: 'Back to login',
+    reauthenticate: 'Sign in again',
     validation: {
       accountRequired: 'Please enter account',
       usernameRequired: 'Please enter username',
