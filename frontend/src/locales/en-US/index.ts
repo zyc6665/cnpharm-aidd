@@ -1619,6 +1619,7 @@ export default {
     dataSpaceEmptyHint: 'Upload protein PDB, ligand SDF, molecule tables, or run a tool to generate artifacts.',
     dataSpaceFilterPlaceholder: 'Filter by type',
     dataSpaceHint: 'Grouped by tool run. Click "View Results" to inspect generated molecules.',
+    dataSpaceReadOnlyHint: 'Your project role is read-only or write access is unconfirmed. You can view and download assets, but cannot upload or rename them.',
     dataSpaceArtifactUnit: 'artifacts',
     dataSpaceRunUnit: 'runs',
     dataSpaceViewResult: 'View Results →',

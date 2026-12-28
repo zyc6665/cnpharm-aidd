@@ -13,6 +13,7 @@
       <template #actions>
         <a-space>
           <a-button
+            v-if="canWrite && (artifacts.length > 0 || targetStructures.length > 0 || targetPockets.length > 0)"
             type="primary"
             data-testid="assets-upload-artifact-open"
             @click="openArtifactUpload"
@@ -73,6 +74,28 @@
       <a-button size="small" @click="loadAll">{{ t('common.listStates.retry') }}</a-button>
     </AppInlineError>
 
+    <a-alert
+      v-if="roleLoaded && roleError"
+      class="assets-alert"
+      type="warning"
+      show-icon
+      data-testid="assets-role-error"
+      :message="t('tools.access.projectUnknown')"
+    >
+      <template #action>
+        <a-button size="small" @click="loadAll">{{ t('common.listStates.retry') }}</a-button>
+      </template>
+    </a-alert>
+
+    <a-alert
+      v-else-if="roleLoaded && !canWrite"
+      class="assets-alert"
+      type="info"
+      show-icon
+      data-testid="assets-readonly-hint"
+      :message="t('compounds.dataSpaceReadOnlyHint')"
+    />
+
     <SkeletonList v-if="loading && artifacts.length === 0 && targetStructures.length === 0" :count="5" />
 
     <AppEmptyState
@@ -80,7 +103,14 @@
       :title="t('compounds.dataSpaceEmpty')"
       :description="t('compounds.dataSpaceEmptyHint')"
     >
-      <a-button type="primary" @click="openArtifactUpload">{{ t('compounds.dataSpaceUpload') }}</a-button>
+      <a-button
+        v-if="canWrite"
+        type="primary"
+        data-testid="assets-empty-upload"
+        @click="openArtifactUpload"
+      >
+        {{ t('compounds.dataSpaceUpload') }}
+      </a-button>
     </AppEmptyState>
 
     <section v-else class="assets-space-section" data-testid="assets-space-section">
@@ -165,6 +195,7 @@
                   {{ t('compounds.dataSpaceViewStructure') }}
                 </router-link>
                 <a-button
+                  v-if="canWrite"
                   type="link"
                   size="small"
                   data-testid="assets-rename-structure-btn"
@@ -238,6 +269,13 @@
           />
           <span class="assets-space-hint">
             {{ t('compounds.dataSpaceHint') }}
+          </span>
+          <span
+            v-if="canWrite"
+            class="assets-space-hint"
+            data-testid="assets-format-hint"
+          >
+            {{ t('compounds.dataSpaceUploadFormatHint') }}
           </span>
         </a-space>
       </div>
@@ -347,6 +385,7 @@
                         {{ t('common.download') }}
                       </a-button>
                       <a-button
+                        v-if="canWrite"
                         type="link"
                         size="small"
                         data-testid="assets-rename-artifact-btn"
@@ -458,6 +497,7 @@
   } from '@/api/artifacts'
   import { getTaskList } from '@/api/tasks'
   import { getProjectTargetLibrary, updateStructure } from '@/api/targets'
+  import { getProjectOverview } from '@/api/projects'
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
   import {
     classifyArtifactCategory,
@@ -499,6 +539,11 @@
   const artifactTypeFilter = ref<string | undefined>(undefined)
   const loading = ref(false)
   const loadError = ref(false)
+  const projectRole = ref('')
+  const roleLoaded = ref(false)
+  const roleError = ref(false)
+  // 只有可写角色才展示上传、重命名等编辑操作；角色未确认时按只读处理。
+  const canWrite = computed(() => ['owner', 'admin', 'editor'].includes(projectRole.value))
 
   const artifacts = ref<TypedArtifact[]>([])
   const targetStructures = ref<TargetStructureRow[]>([])
@@ -840,10 +885,11 @@
     loading.value = true
     loadError.value = false
     try {
-      const [artifactRes, tasksRes] = await Promise.allSettled([
+      const [artifactRes, tasksRes, , projectRes] = await Promise.allSettled([
         getAllProjectArtifacts(projectId.value),
         getTaskList({ project_id: projectId.value, page: 1, page_size: 100 }),
         loadTargetLibrary(projectId.value),
+        getProjectOverview(projectId.value),
       ])
       if (artifactRes.status === 'fulfilled') {
         artifacts.value = artifactRes.value.data.items ?? []
@@ -857,6 +903,14 @@
         }
         taskMap.value = map
       }
+      if (projectRes.status === 'fulfilled') {
+        projectRole.value = projectRes.value.data?.project?.role ?? ''
+        roleError.value = false
+      } else {
+        projectRole.value = ''
+        roleError.value = true
+      }
+      roleLoaded.value = true
       if (expandedGroupKeys.value.length === 0) {
         expandedGroupKeys.value = artifactGroups.value.slice(0, 3).map(group => group.key)
       }
@@ -868,6 +922,7 @@
   }
 
   function openArtifactUpload(): void {
+    if (!canWrite.value) return
     artifactUploadVisible.value = true
     artifactUploadFile.value = null
     artifactUploadName.value = ''
@@ -903,6 +958,7 @@
   }
 
   async function submitArtifactUpload(): Promise<void> {
+    if (!canWrite.value) return
     if (!artifactUploadFile.value || !projectId.value) {
       message.warning(t('compounds.dataSpaceUploadFileRequired'))
       return
@@ -954,6 +1010,7 @@
   }
 
   function openArtifactRename(record: TypedArtifact): void {
+    if (!canWrite.value) return
     renameStructureTarget.value = null
     renameArtifactTarget.value = record
     renameArtifactName.value = record.name ?? ''
@@ -961,6 +1018,7 @@
   }
 
   function openStructureRename(record: TargetStructureRow): void {
+    if (!canWrite.value) return
     renameArtifactTarget.value = null
     renameStructureTarget.value = record
     renameArtifactName.value = record.structure.display_name || record.structure.filename || ''
@@ -968,6 +1026,7 @@
   }
 
   async function submitArtifactRename(): Promise<void> {
+    if (!canWrite.value) return
     const name = renameArtifactName.value.trim()
     if (!name) {
       message.warning(t('compounds.dataSpaceRenameRequired'))
