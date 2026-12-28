@@ -4199,6 +4199,11 @@ export default {
     serviceHealth: 'Service health',
     systemConfigHintTitle: 'System configuration is a read-only snapshot',
     systemConfigHint: 'This view shows the configuration currently in effect. Changes must be made in the deployment configuration and followed by a service restart; do not edit production values here.',
+    goModelGuide: 'Open model onboarding guide',
+    importToolPackage: 'Import a delivery package',
+    toolPackagesLoadError: 'Failed to load delivery packages',
+    toolPackagesEmptyTitle: 'No delivery packages yet',
+    toolPackagesEmptyHint: 'No model delivery package has been registered in this environment. Read the onboarding guide first, or import an existing package manifest.',
     // List four-state: per-page load-error and guided empty copy
     listStates: {
       usersLoadError: 'Failed to load users',
@@ -4441,9 +4446,17 @@ export default {
       notFilled: 'Not filled',
       notSelected: 'Not selected'
     },
+    guide: {
+      currentSection: 'Current section',
+      backToCurrent: 'Back to current step',
+      backToTop: 'Back to top'
+    },
     createCategory: 'Create Category',
     editCategory: 'Edit Category',
     categoryName: 'Category Name',
+    categoryModelCount: '{count} models',
+    categoryShowTechnical: 'Show technical identifiers',
+    categoryHideTechnical: 'Hide technical identifiers',
     categorySlug: 'Category Slug',
     enterCategoryName: 'Please enter category name',
     enterCategorySlug: 'Please enter category slug',

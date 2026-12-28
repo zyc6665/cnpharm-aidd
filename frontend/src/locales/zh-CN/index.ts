@@ -4173,6 +4173,11 @@ export default {
     serviceHealth: '服务健康',
     systemConfigHintTitle: '系统配置为只读快照',
     systemConfigHint: '此处展示后端当前生效的配置，修改需由运维更新部署配置并重启服务；不要在生产环境直接编辑。',
+    goModelGuide: '前往模型接入指南',
+    importToolPackage: '导入交付包',
+    toolPackagesLoadError: '交付包列表加载失败',
+    toolPackagesEmptyTitle: '暂无交付包',
+    toolPackagesEmptyHint: '当前环境还没有登记模型交付包。可以先阅读模型接入指南，或直接导入已有的交付包清单。',
     // 列表四态：各页面加载失败与空状态引导文案
     listStates: {
       usersLoadError: '用户列表加载失败',
@@ -4407,9 +4412,17 @@ export default {
       notFilled: '未填写',
       notSelected: '未选择'
     },
+    guide: {
+      currentSection: '当前章节',
+      backToCurrent: '返回当前步骤',
+      backToTop: '回到顶部'
+    },
     createCategory: '新建分类',
     editCategory: '编辑分类',
     categoryName: '分类名称',
+    categoryModelCount: '{count} 个模型',
+    categoryShowTechnical: '查看技术标识',
+    categoryHideTechnical: '收起技术标识',
     categorySlug: '分类标识',
     enterCategoryName: '请输入分类名称',
     enterCategorySlug: '请输入分类标识',

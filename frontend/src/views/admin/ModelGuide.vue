@@ -15,18 +15,40 @@
     </AppPageHeader>
 
     <div class="model-guide__layout">
-      <aside class="model-guide__toc">
+      <aside class="model-guide__toc" data-testid="guide-toc">
         <a
           v-for="item in toc"
           :key="item.id"
           :href="`#${item.id}`"
           class="model-guide__toc-item"
+          :class="{ active: activeSection === item.id }"
+          :aria-current="activeSection === item.id ? 'true' : undefined"
+          @click="handleTocClick($event, item.id)"
         >
           {{ item.label }}
         </a>
       </aside>
 
       <main class="model-guide__content">
+        <!-- 长页面滚动时保留当前位置与快捷回到目录/顶部，避免反复上下翻找。 -->
+        <div class="model-guide__jumpbar" data-testid="guide-jumpbar">
+          <span class="model-guide__jumpbar-label">
+            {{ t('admin.guide.currentSection') }}：<strong>{{ currentSectionLabel }}</strong>
+          </span>
+          <a-space>
+            <a-button
+              size="small"
+              data-testid="guide-back-current"
+              @click="scrollToSection(activeSection)"
+            >
+              {{ t('admin.guide.backToCurrent') }}
+            </a-button>
+            <a-button size="small" data-testid="guide-back-top" @click="scrollToTop">
+              {{ t('admin.guide.backToTop') }}
+            </a-button>
+          </a-space>
+        </div>
+
         <a-alert
           type="info"
           show-icon
@@ -192,10 +214,13 @@ docker push registry.example/aidd/my-model:1.0.0
 </template>
 
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 
 const router = useRouter()
+const { t } = useI18n()
 
 const toc = [
   { id: 'overview', label: '主链路' },
@@ -206,6 +231,50 @@ const toc = [
   { id: 'edit', label: '编辑与升级' },
   { id: 'checklist', label: '检查清单' },
 ]
+
+const activeSection = ref('overview')
+const currentSectionLabel = computed(
+  () => toc.find(item => item.id === activeSection.value)?.label ?? toc[0]!.label
+)
+
+function scrollToSection(id: string) {
+  activeSection.value = id
+  const target = typeof document !== 'undefined' ? document.getElementById(id) : null
+  target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+}
+
+function handleTocClick(event: MouseEvent, id: string) {
+  event.preventDefault()
+  scrollToSection(id)
+}
+
+function scrollToTop() {
+  activeSection.value = toc[0]!.id
+  if (typeof window !== 'undefined') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+}
+
+function syncActiveSection() {
+  if (typeof document === 'undefined') return
+  let current = toc[0]!.id
+  for (const item of toc) {
+    const element = document.getElementById(item.id)
+    if (!element) continue
+    if (element.getBoundingClientRect().top <= 160) {
+      current = item.id
+    }
+  }
+  activeSection.value = current
+}
+
+onMounted(() => {
+  window.addEventListener('scroll', syncActiveSection, { passive: true })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', syncActiveSection)
+})
 
 const flowSteps = [
   { title: '构建镜像', description: '模型开发者构建 linux/amd64 镜像并推送到 Registry，记录 digest。' },
@@ -264,6 +333,39 @@ const artifactRows = [
     &:hover {
       color: @primary-color;
       background: @bg-hover;
+    }
+
+    &.active {
+      color: @primary-color;
+      background: @accent-color-light;
+      font-weight: @font-weight-medium;
+    }
+  }
+
+  &__jumpbar {
+    position: sticky;
+    top: @spacing-sm;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-md;
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-base;
+    background: @bg-surface;
+    box-shadow: @shadow-sm;
+  }
+
+  &__jumpbar-label {
+    color: @text-color-light-secondary;
+    font-size: @font-size-xs;
+
+    strong {
+      color: @text-color-light-primary;
+      font-weight: @font-weight-semibold;
     }
   }
 
