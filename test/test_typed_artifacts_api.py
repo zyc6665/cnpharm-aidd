@@ -1356,6 +1356,7 @@ async def test_project_artifacts_include_versions_param(
     assert [v["version"] for v in versions] == [1, 2]
     assert [v["filename"] for v in versions] == ["report-v1.json", "report-v2.json"]
     assert all("source_task_id" in v for v in versions)
+    assert all(v["source_task_id"] is None for v in versions)
 
     first_page = await client.get(
         f"/api/v1/projects/{project.id}/artifacts?page_size=1&include_versions=true",

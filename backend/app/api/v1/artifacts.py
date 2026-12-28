@@ -310,7 +310,10 @@ async def list_artifacts(
     ),
     include_versions: bool = Query(
         default=False,
-        description="是否附带每个产物的完整版本列表（versions），口径与 GET /artifacts/{id} 一致",
+        description=(
+            "是否附带每个产物的完整版本列表（versions），口径与 GET /artifacts/{id} 一致；"
+            "仅在需要展开历史版本时使用（会整包带回 versions 及其 files 子树）"
+        ),
     ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
