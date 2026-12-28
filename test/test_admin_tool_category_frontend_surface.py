@@ -36,7 +36,8 @@ def test_admin_tool_categories_page_is_read_only_capability_families():
     assert "admin.toolCategoriesAutoHint" in page_source
     assert "modelFamilyLabelKey" in page_source
     assert "adminGetToolCategories" in page_source
-    assert "record.tool_count" in page_source
+    assert "modelCount" in page_source
+    assert "tool_count" in page_source
     assert "showCreateModal" not in page_source
     assert "handleEdit" not in page_source
     assert "handleDelete" not in page_source

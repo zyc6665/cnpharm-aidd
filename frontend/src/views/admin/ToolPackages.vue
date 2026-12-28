@@ -2,7 +2,7 @@
   <div class="admin-tool-packages">
     <AppPageHeader :title="t('admin.toolPackages')" :subtitle="t('admin.toolPackagesSubtitle')">
       <template #actions>
-        <a-button type="primary" @click="openCreateModal">
+        <a-button v-if="isAdmin" type="primary" @click="openCreateModal">
           <PlusOutlined />
           登记模型交付包
         </a-button>
@@ -18,8 +18,39 @@
     />
 
     <a-card>
+      <SkeletonList v-if="loading && packages.length === 0 && !loadError" :count="5" />
+
+      <AppInlineError
+        v-else-if="loadError"
+        data-testid="packages-error"
+        :title="t('admin.toolPackagesLoadError')"
+        :description="t('common.listStates.errorDescription')"
+        :detail="loadErrorDetail"
+      >
+        <a-button size="small" @click="loadPackages">
+          {{ t('common.listStates.retry') }}
+        </a-button>
+      </AppInlineError>
+
+      <AppEmptyState
+        v-else-if="!loading && packages.length === 0"
+        data-testid="packages-empty"
+        :title="t('admin.toolPackagesEmptyTitle')"
+        :description="t('admin.toolPackagesEmptyHint')"
+      >
+        <a-space v-if="isAdmin">
+          <a-button type="primary" @click="goModelGuide">
+            {{ t('admin.goModelGuide') }}
+          </a-button>
+          <a-button @click="openCreateModal">
+            {{ t('admin.importToolPackage') }}
+          </a-button>
+        </a-space>
+      </AppEmptyState>
+
       <a-table
-        :scroll="{ x: 'max-content' }"
+        v-else
+        :scroll="tableScroll"
         :columns="columns"
         :data-source="packages"
         :loading="loading"
@@ -661,11 +692,15 @@
 
 <script setup lang="ts">
   import { computed, onMounted, ref } from 'vue'
+  import { useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
   import { PlusOutlined } from '@ant-design/icons-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
+  import AppInlineError from '@/components/common/AppInlineError.vue'
+  import SkeletonList from '@/components/common/SkeletonList.vue'
+  import { useUserStore } from '@/stores'
   import ToolExampleManager from '@/components/admin/ToolExampleManager.vue'
   import ToolParameterSchemaEditor from '@/components/tools/ToolParameterSchemaEditor.vue'
   import {
@@ -713,7 +748,12 @@
   import { WORKFLOW_ARTIFACT_SEMANTIC_TYPES } from '@/workflow/semantic-types'
 
   const { t } = useI18n()
+  const router = useRouter()
+  const userStore = useUserStore()
+  const isAdmin = computed(() => userStore.isAdmin)
   const loading = ref(false)
+  const loadError = ref(false)
+  const loadErrorDetail = ref('')
   const saving = ref(false)
   const detailLoading = ref(false)
   const createModalOpen = ref(false)
@@ -785,12 +825,15 @@
     return warnings
   })
 
+  // 宽表在表格内部滚动，右侧操作列固定；页面本身不出现横向滚动条。
+  const tableScroll = { x: 1050 }
+
   const columns = [
-    { title: 'Tool Package', key: 'package' },
+    { title: 'Tool Package', key: 'package', width: 260 },
     { title: '版本/校验', key: 'version', width: 230 },
-    { title: '标准 Artifact 契约', key: 'contract' },
+    { title: '标准 Artifact 契约', key: 'contract', width: 320 },
     { title: '状态', key: 'status', width: 110 },
-    { title: '操作', key: 'actions', width: 110 }
+    { title: '操作', key: 'actions', width: 130, fixed: 'right' as const }
   ]
 
   const toolVersionColumns = [
@@ -856,15 +899,25 @@
 
   async function loadPackages() {
     loading.value = true
+    loadError.value = false
+    loadErrorDetail.value = ''
     try {
       const response = await listToolPackages({ page: page.value, page_size: pageSize.value })
       packages.value = response.data.items
       total.value = response.data.total
     } catch (cause) {
-      message.error(cause instanceof Error ? cause.message : 'Tool Package 加载失败')
+      // 空数据与读取失败必须区分：失败时保留错误态与重试入口，而不是落成空表。
+      packages.value = []
+      total.value = 0
+      loadError.value = true
+      loadErrorDetail.value = cause instanceof Error ? cause.message : String(cause)
     } finally {
       loading.value = false
     }
+  }
+
+  function goModelGuide() {
+    router.push('/admin/model-guide')
   }
 
   function handleTableChange(nextPagination: { current?: number; pageSize?: number }) {
