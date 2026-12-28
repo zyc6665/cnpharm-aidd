@@ -71,7 +71,7 @@ type MdSubmitVm = {
   handleSubmit: () => Promise<void>
 }
 
-function makeWrapper() {
+function makeWrapper(stubOverrides: Record<string, unknown> = {}) {
   const slot = { template: '<div><slot /></div>' }
   return mount(MdSubmit, {
     global: {
@@ -173,7 +173,8 @@ function makeWrapper() {
           template: '<input type="checkbox" :checked="checked" :disabled="disabled" @change="$emit(\'update:checked\', $event.target.checked)" />'
         },
         'a-button': { template: '<button><slot /></button>' },
-        ModelSelect: true
+        ModelSelect: true,
+        ...stubOverrides
       }
     }
   })
@@ -577,6 +578,43 @@ describe('MdSubmit', () => {
         })
       })
     )
+  })
+
+  it('U30 短任务估时按分钟展示并附估算区间与排队提示', async () => {
+    model.schema = {
+      type: 'object',
+      properties: {
+        nsteps: { type: 'integer', default: 2500 },
+        dt: { type: 'number', default: 0.002 }
+      }
+    }
+    nav.query = { project_id: 'p1', structure_id: 's1' }
+    const wrapper = makeWrapper({
+      'a-alert': {
+        props: ['message'],
+        template: '<div><span>{{ message }}</span><slot name="description" /></div>'
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="md-estimate"]').text()).toBe('md.submit.estimateValueMinutes')
+    expect(wrapper.get('[data-testid="md-estimate"]').text()).not.toContain('0 小时')
+    expect(wrapper.get('[data-testid="md-estimate-range"]').text()).toBe('md.submit.estimateRangeMinutes')
+    expect(wrapper.get('[data-testid="md-estimate-queue"]').text()).toBe('md.submit.estimateQueueHint')
+  })
+
+  it('U30 空项目允许直接切换为本地 PDB 上传', async () => {
+    api.listTargets.mockResolvedValue({ data: { items: [] } })
+    nav.query = { project_id: 'p1' }
+    const wrapper = makeWrapper()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { proteinSource: string }
+
+    expect(wrapper.find('[data-testid="md-empty-project-hint"]').exists()).toBe(true)
+    expect(vm.proteinSource).toBe('project')
+    await wrapper.get('[data-testid="md-switch-local-upload"]').trigger('click')
+    await flushPromises()
+    expect(vm.proteinSource).toBe('upload')
   })
 
   it('applies duration presets, updates nsteps and output_interval, and switches to custom on manual edits', async () => {

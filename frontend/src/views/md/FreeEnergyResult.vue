@@ -25,7 +25,21 @@
     </a-result>
 
     <template v-else>
-      <a-empty v-if="rows.length === 0" :description="t('md.freeEnergy.noData')" />
+      <div v-if="rows.length === 0" class="free-energy__empty" data-testid="free-energy-empty">
+        <a-empty :description="emptyDescription" />
+        <p class="free-energy__empty-hint" data-testid="free-energy-empty-hint">{{ emptyHint }}</p>
+        <a-space wrap data-testid="free-energy-empty-actions">
+          <router-link :to="`/tasks/${taskId}`">
+            <a-button data-testid="free-energy-empty-task">{{ t('md.freeEnergy.viewTask') }}</a-button>
+          </router-link>
+          <router-link :to="{ path: `/tasks/${taskId}`, query: { tab: 'logs' } }">
+            <a-button data-testid="free-energy-empty-logs">{{ t('md.freeEnergy.viewLogs') }}</a-button>
+          </router-link>
+          <a-button :loading="loading" data-testid="free-energy-empty-reload" @click="reload">
+            {{ t('md.freeEnergy.reload') }}
+          </a-button>
+        </a-space>
+      </div>
 
       <template v-else>
         <a-row :gutter="16" class="free-energy__grid">
@@ -120,6 +134,16 @@ import { formatFixed } from '@/domain/common/format'
   const rows = ref<FreeEnergyRow[]>([])
   const loading = ref(false)
   const loadError = ref('')
+  const outputFound = ref(false)
+  const tableFileFound = ref(false)
+
+  const emptyReason = computed<'missingResult' | 'missingFile' | 'noData'>(() => {
+    if (!result.value || !outputFound.value) return 'missingResult'
+    if (!tableFileFound.value) return 'missingFile'
+    return 'noData'
+  })
+  const emptyDescription = computed(() => t(`md.freeEnergy.empty.${emptyReason.value}`))
+  const emptyHint = computed(() => t(`md.freeEnergy.emptyHint.${emptyReason.value}`))
 
 
   const EXPORT_COLUMNS = [
@@ -211,6 +235,8 @@ import { formatFixed } from '@/domain/common/format'
     if (!taskId.value) return
     loading.value = true
     loadError.value = ''
+    outputFound.value = false
+    tableFileFound.value = false
     try {
       const detail = await getMdResult(taskId.value)
       result.value = detail
@@ -222,6 +248,7 @@ import { formatFixed } from '@/domain/common/format'
         rows.value = []
         return
       }
+      outputFound.value = true
       const artifact = await getArtifactDetail(output.id)
       files.value = artifact.latest_version.files ?? []
       const tableFile = pickTableFile(files.value)
@@ -229,6 +256,7 @@ import { formatFixed } from '@/domain/common/format'
         rows.value = []
         return
       }
+      tableFileFound.value = true
       const text = await fetchProtectedFileText(tableFile.download_url)
       rows.value = buildFreeEnergyRows(parseCsv(text) as Array<Record<string, unknown>>)
     } catch (error) {
@@ -292,6 +320,24 @@ import { formatFixed } from '@/domain/common/format'
     margin: @spacing-xs 0 0;
     color: @text-color-light-secondary;
     font-size: @font-size-sm;
+  }
+
+  .free-energy__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: @spacing-sm;
+    padding: @spacing-xl @spacing-md;
+    border: 1px dashed @border-color;
+    border-radius: @border-radius-md;
+  }
+
+  .free-energy__empty-hint {
+    margin: 0;
+    max-width: 560px;
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+    text-align: center;
   }
 
   .free-energy__note {

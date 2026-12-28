@@ -96,6 +96,20 @@
               </span>
             </div>
             <p class="md-submit__hint">{{ t('md.submit.selectHint') }}</p>
+            <div
+              v-if="form.projectId && !loadingTargets && targets.length === 0"
+              class="md-submit__empty-project"
+              data-testid="md-empty-project-hint"
+            >
+              <span>{{ t('md.submit.emptyProjectLocalInput') }}</span>
+              <a-button
+                size="small"
+                data-testid="md-switch-local-upload"
+                @click="proteinSource = 'upload'"
+              >
+                {{ t('md.submit.switchToLocalUpload') }}
+              </a-button>
+            </div>
             </template>
               <template #upload>
             <a-form-item :label="t('md.submit.proteinUploadLabel')" required>
@@ -350,7 +364,13 @@
           >
             <template #description>
               <div data-testid="md-estimate">
-                {{ t('md.submit.estimateValue', { hours: estimateText }) }}
+                {{ estimateText }}
+              </div>
+              <div class="md-submit__estimate-range" data-testid="md-estimate-range">
+                {{ estimateRangeText }}
+              </div>
+              <div class="md-submit__estimate-queue" data-testid="md-estimate-queue">
+                {{ t('md.submit.estimateQueueHint') }}
               </div>
               <div class="md-submit__estimate-note">{{ t('md.submit.estimateDisclaimer') }}</div>
             </template>
@@ -945,9 +965,29 @@
   const estimateHours = computed(() =>
     estimateMdRuntimeHours({ durationNs: Number(durationNs.value) || 0, gpuCount: 1 })
   )
-  const estimateText = computed(() =>
-    Number.isFinite(estimateHours.value) ? `${estimateHours.value}` : '-'
-  )
+  const estimateMinutes = computed(() => {
+    if (!Number.isFinite(estimateHours.value)) return null
+    return Math.max(1, Math.round(estimateHours.value * 60))
+  })
+  const estimateText = computed(() => {
+    if (!Number.isFinite(estimateHours.value)) return '-'
+    if (estimateHours.value < 1) {
+      return t('md.submit.estimateValueMinutes', { minutes: estimateMinutes.value })
+    }
+    return t('md.submit.estimateValueHours', { hours: estimateHours.value })
+  })
+  const estimateRangeText = computed(() => {
+    if (!Number.isFinite(estimateHours.value)) return ''
+    if (estimateHours.value < 1) {
+      const minutes = estimateMinutes.value ?? 1
+      const low = Math.max(1, Math.round(minutes * 0.7))
+      const high = Math.max(low + 1, Math.round(minutes * 1.5))
+      return t('md.submit.estimateRangeMinutes', { min: low, max: high })
+    }
+    const low = Math.round(estimateHours.value * 0.7 * 10) / 10
+    const high = Math.round(estimateHours.value * 1.5 * 10) / 10
+    return t('md.submit.estimateRangeHours', { min: low, max: high })
+  })
 
   function errorMessage(error: unknown, fallback: string): string {
     if (error instanceof Error && error.message) return error.message
@@ -1669,8 +1709,27 @@
     margin-top: @spacing-xs;
   }
 
-  .md-submit__estimate-note {
+  .md-submit__empty-project {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
     margin-top: @spacing-xs;
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-md;
+    background: @surface-sunken;
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .md-submit__estimate-range,
+  .md-submit__estimate-queue {
+    color: @text-color-light-secondary;
+    font-size: @font-size-xs;
+  }
+
+  .md-submit__estimate-note {
     color: @text-color-light-secondary;
     font-size: @font-size-xs;
   }
