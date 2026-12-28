@@ -64,7 +64,7 @@
         </svg>
         <template v-if="panel === 'preview'">
           <p class="sketch-count" data-testid="sketch-count" aria-live="polite">
-            {{ label('selectionCount', { count: indices.length, total: molecule.atoms.length }) }}
+            {{ label('selectionCount', { count: indices.length, total: heavyGraph.atoms.length }) }}
           </p>
           <p v-if="mode === 'linking'" class="sketch-count" data-testid="sketch-linker-components" aria-live="polite">
             {{ label('linkerSelectionCount', { count: selectedComponentCount }) }}
@@ -93,14 +93,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { exportSelectedFragmentSdf, findRingAtomIndices } from '@/domain/molecules/fragment-graph'
+import { exportSelectedFragmentSdf, filterHeavySubgraph, findRingAtomIndices } from '@/domain/molecules/fragment-graph'
 import type { FragmentAtom, FragmentMolecule } from '@/domain/molecules/fragment-graph'
 
 const props = defineProps<{
   open: boolean
   molecule: FragmentMolecule | null
   selectedIndices: number[]
-  mode: 'fragment' | 'linking' | 'dock'
+  mode: 'fragment' | 'linking' | 'dock' | 'template'
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -112,18 +112,20 @@ const copy = {
   fragmentTitle: ['选择保留片段', 'Select fragment to keep'],
   linkingTitle: ['选择两个待连接片段', 'Select two fragments to link'],
   dockTitle: ['选择重新对接的原子', 'Select atoms to redock'],
+  templateTitle: ['选择模板母核骨架', 'Select template core scaffold'],
   point: ['点选', 'Click'], box: ['框选', 'Box'], ring: ['按环选中', 'Select ring'],
   toolGroup: ['选择工具', 'Selection tool'], selectionGroup: ['选区操作', 'Selection actions'], viewGroup: ['视图操作', 'View actions'],
   selectAll: ['全选', 'Select all'], invert: ['反选', 'Invert'], clear: ['清空', 'Clear'],
   resetView: ['重置视图', 'Reset view'], zoomIn: ['放大', 'Zoom in'], zoomOut: ['缩小', 'Zoom out'],
   canvas: ['分子草图', 'Molecule sketch'], preview: ['选区预览', 'Selection preview'],
-  selectionCount: ['已选原子：{count} / {total}', 'Selected atoms: {count} / {total}'],
+  selectionCount: ['已选重原子：{count} / {total}', 'Selected heavy atoms: {count} / {total}'],
   atomLabel: ['{element} · 原子 {index}', '{element} · atom {index}'],
   removeAtom: ['移除原子 {index}', 'Remove atom {index}'],
-  fragmentHint: ['选中原子将作为保留片段传入 LDDM，未全选时自动裁剪生成子结构 SDF。', 'LDDM keeps the selected atoms. Selecting a subset creates a cropped SDF.'],
+  fragmentHint: ['选中重原子将作为保留片段传入 LDDM，自动裁剪生成纯重原子子结构 SDF。', 'Selected heavy atoms are kept as a fragment SDF for LDDM.'],
   linkingHint: ['选中两个互不连通的片段，LDDM 会固定它们并在中间生成连接子。', 'Select two disconnected fragments; LDDM keeps them fixed and grows a linker between them.'],
   linkerSelectionCount: ['已选连通分量：{count}（需恰好 2 个）', 'Selected components: {count} (exactly 2 required)'],
-  dockHint: ['选中原子将作为 atoms_to_dock 重新对接，未选部分固定。', 'Selected atoms are passed as atoms_to_dock. Unselected atoms stay fixed.'],
+  dockHint: ['选中重原子将作为 atoms_to_dock 重新对接，未选部分固定（保留原始下标）。', 'Selected heavy atoms are passed as atoms_to_dock using original file indices. Unselected atoms stay fixed.'],
+  templateHint: ['选中模板母核重原子，确认后由后端 RDKit 自动生成标准 core_smarts。', 'Select template core heavy atoms; RDKit generates the canonical core_smarts on confirm.'],
   canvasHint: ['原子编号从 0 开始。双击可选中该原子所在的最小环。', 'Atom indices start at 0. Double-click an atom to select its smallest ring.'],
   boxHint: ['拖动框选，将框内的原子加入选区。', 'Drag a box to add enclosed atoms to the selection.'],
   noMolecule: ['没有可预览的分子结构。', 'No molecular structure to preview.'],
@@ -144,27 +146,34 @@ type Tool = typeof tools[number]
 const tool = ref<Tool>('point')
 const selected = ref(new Set<number>())
 const indices = computed(() => [...selected.value].sort((a, b) => a - b))
+const heavyGraph = computed(() =>
+  filterHeavySubgraph(props.molecule?.atoms ?? [], props.molecule?.bonds ?? [])
+)
 const title = computed(() =>
   props.mode === 'fragment'
     ? label('fragmentTitle')
     : props.mode === 'linking'
       ? label('linkingTitle')
-      : label('dockTitle')
+      : props.mode === 'template'
+        ? label('templateTitle')
+        : label('dockTitle')
 )
 const hint = computed(() =>
   props.mode === 'fragment'
     ? label('fragmentHint')
     : props.mode === 'linking'
       ? label('linkingHint')
-      : label('dockHint')
+      : props.mode === 'template'
+        ? label('templateHint')
+        : label('dockHint')
 )
 /** 选区内的连通分量数；linking 必须恰好 2 个。 */
 const selectedComponentCount = computed(() => {
-  const molecule = props.molecule
-  if (!molecule) return 0
+  const { atoms, bonds } = heavyGraph.value
+  if (!atoms.length) return 0
   const adjacency = new Map<number, number[]>()
-  for (const atom of molecule.atoms) adjacency.set(atom.index, [])
-  for (const bond of molecule.bonds) {
+  for (const atom of atoms) adjacency.set(atom.index, [])
+  for (const bond of bonds) {
     adjacency.get(bond.a)?.push(bond.b)
     adjacency.get(bond.b)?.push(bond.a)
   }
@@ -242,7 +251,7 @@ const elementColor: Record<string, string> = {
   N: '#3b82f6', O: '#ef4444', S: '#f59e0b', F: '#047857', Cl: '#047857', Br: '#047857', P: '#c2410c'
 }
 const drawnAtoms = computed(() => {
-  const atoms = props.molecule?.atoms ?? []
+  const atoms = heavyGraph.value.atoms
   if (!atoms.length) return []
   const [minX, maxX, minY, maxY] = atoms.reduce(([left, right, top, bottom], { x2d, y2d }) =>
     [Math.min(left, x2d), Math.max(right, x2d), Math.min(top, y2d), Math.max(bottom, y2d)], [Infinity, -Infinity, Infinity, -Infinity])
@@ -252,9 +261,10 @@ const drawnAtoms = computed(() => {
     cy: height / 2 + (atom.y2d - (minY + maxY) / 2) * (Number.isFinite(scale) ? scale : 0)
   }))
 })
-const drawnBonds = computed(() => (props.molecule?.bonds ?? []).flatMap(({ a, b, order }) => {
-  const from = drawnAtoms.value[a]
-  const to = drawnAtoms.value[b]
+const drawnAtomByIndex = computed(() => new Map(drawnAtoms.value.map(atom => [atom.index, atom])))
+const drawnBonds = computed(() => heavyGraph.value.bonds.flatMap(({ a, b, order }) => {
+  const from = drawnAtomByIndex.value.get(a)
+  const to = drawnAtomByIndex.value.get(b)
   if (!from || !to) return []
   const dx = to.cx - from.cx
   const dy = to.cy - from.cy
@@ -280,8 +290,8 @@ const marquee = computed(() => {
 
 watch([() => props.open, () => props.molecule, () => props.mode], ([open]) => {
   if (!open) return
-  const count = props.molecule?.atoms.length ?? 0
-  setSelection(props.selectedIndices.filter(i => Number.isInteger(i) && i >= 0 && i < count))
+  const validHeavy = heavyGraph.value.indexSet
+  setSelection(props.selectedIndices.filter(i => Number.isInteger(i) && validHeavy.has(i)))
   setTool('point')
   resetView()
 }, { immediate: true })
@@ -336,7 +346,7 @@ function confirm() {
   if (!molecule) return
   const selectedIndices = [...indices.value]
   let exportedFile: File | null = null
-  if (props.mode !== 'dock' && selectedIndices.length < molecule.atoms.length) {
+  if (props.mode !== 'dock' && props.mode !== 'template' && selectedIndices.length < molecule.atoms.length) {
     try {
       exportedFile = exportSelectedFragmentSdf(molecule, selectedIndices)
     } catch (error) {

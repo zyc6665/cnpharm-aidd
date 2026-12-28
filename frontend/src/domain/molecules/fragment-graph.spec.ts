@@ -158,7 +158,7 @@ describe('fragment selection', () => {
       [0, 2, 3, 0, 'C', undefined], [1, 3, 1, 0, 'N', 1]
     ])
     expect(exported.bonds).toEqual([{ a: 0, b: 1, order: 2 }])
-    expect(() => exportSelectedFragmentSdf(original, [])).toThrow('Select at least one atom')
+    expect(() => exportSelectedFragmentSdf(original, [])).toThrow('Select at least one heavy atom')
     expect(() => exportSelectedFragmentSdf(original, [3])).toThrow('outside the molecule')
   })
 

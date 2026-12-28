@@ -17,7 +17,7 @@ const id = (suffix: string | number) => `[data-testid="sketch-${suffix}"]`
 const atom = (index: number) => id(`atom-${index}`)
 
 function render(
-  mode: 'fragment' | 'linking' | 'dock' = 'fragment',
+  mode: 'fragment' | 'linking' | 'dock' | 'template' = 'fragment',
   selectedIndices: number[] = [],
   target = molecule
 ) {
@@ -36,13 +36,13 @@ function render(
 describe('FragmentSketchModal', () => {
   it('previews the initial selection and edits it by mouse, keyboard, and remove pill', async () => {
     const wrapper = render('fragment', [0, 14, 0])
-    expect(wrapper.get(id('count')).text()).toBe('已选原子：1 / 13')
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：1 / 13')
     expect(wrapper.get(atom(0)).attributes('aria-pressed')).toBe('true')
     await wrapper.get(atom(2)).trigger('click')
     await wrapper.get(atom(4)).trigger('keydown', { key: 'Enter' })
     await wrapper.get(id('remove-0')).trigger('click')
     expect(wrapper.get(id('preview-canvas')).findAll('.sketch-atom.is-selected')).toHaveLength(2)
-    expect(wrapper.get(id('count')).text()).toBe('已选原子：2 / 13')
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：2 / 13')
     await wrapper.get(id('confirm')).trigger('click')
     expect(wrapper.emitted('confirm')).toEqual([[{ selectedIndices: [2, 4], exportedFile: expect.any(File) }]])
     expect(wrapper.emitted('update:open')).toEqual([[false]])
@@ -53,7 +53,7 @@ describe('FragmentSketchModal', () => {
     expect(wrapper.text()).toContain('atoms_to_dock')
     await wrapper.get(id('tool-ring')).trigger('click')
     await wrapper.get(atom(8)).trigger('click')
-    expect(wrapper.get(id('count')).text()).toBe('已选原子：3 / 13')
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：3 / 13')
     await wrapper.get(id('confirm')).trigger('click')
     expect(wrapper.emitted('confirm')).toEqual([[{ selectedIndices: [8, 9, 10], exportedFile: null }]])
   })
@@ -74,7 +74,7 @@ describe('FragmentSketchModal', () => {
     const wrapper = render('fragment', [5])
     const click = (text: string) => wrapper.findAll('button').find(button => button.text() === text)!.trigger('click')
     await click('反选')
-    expect(wrapper.get(id('count')).text()).toBe('已选原子：12 / 13')
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：12 / 13')
     await click('清空')
     expect(wrapper.get(id('confirm')).attributes('disabled')).toBeDefined()
     await click('取消')
@@ -82,7 +82,7 @@ describe('FragmentSketchModal', () => {
     expect(wrapper.emitted('update:open')).toEqual([[false]])
     await wrapper.setProps({ open: false })
     await wrapper.setProps({ open: true })
-    expect(wrapper.get(id('count')).text()).toBe('已选原子：1 / 13')
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：1 / 13')
     await click('全选')
     await wrapper.get(id('confirm')).trigger('click')
     expect(wrapper.emitted('confirm')).toEqual([[{ selectedIndices: molecule.atoms.map(atom => atom.index), exportedFile: null }]])
@@ -124,5 +124,39 @@ describe('FragmentSketchModal', () => {
     expect(wrapper.get(id('preview-canvas')).attributes('viewBox')).toBe(initial)
     await wrapper.findAll('button').find(button => button.text() === '重置视图')!.trigger('click')
     expect(canvas.attributes('viewBox')).toBe(initial)
+  })
+
+  it('hides explicit hydrogens while preserving original atom indices for dock and template modes', async () => {
+    const sdfWithExplicitH = [
+      'EthanolWithH',
+      '  Test',
+      '',
+      '  4  3  0  0  0  0  0  0  0  0999 V2000',
+      '    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+      '    0.0000    1.0000    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0',
+      '    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+      '    2.9000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0',
+      '  1  2  1  0',
+      '  1  3  1  0',
+      '  3  4  1  0',
+      'M  END',
+      '$$$$'
+    ].join('\n')
+    const molWithH = parseFragmentMolecule(sdfWithExplicitH, 'ethanol_h.sdf')!
+    const wrapper = render('template', [1, 3], molWithH)
+
+    // Explicit H (index 1) must not appear or be counted; heavy atoms keep original indices 0, 2, 3
+    expect(wrapper.find(atom(1)).exists()).toBe(false)
+    expect(wrapper.find(atom(0)).exists()).toBe(true)
+    expect(wrapper.find(atom(2)).exists()).toBe(true)
+    expect(wrapper.find(atom(3)).exists()).toBe(true)
+    expect(wrapper.get(id('count')).text()).toBe('已选重原子：1 / 3')
+
+    // Heavy-to-heavy bonds (0-2 and 2-3) remain drawn; C-H bond (0-1) is omitted
+    expect(wrapper.get(id('editor-canvas')).findAll('.sketch-bond')).toHaveLength(2)
+
+    await wrapper.get(atom(2)).trigger('click')
+    await wrapper.get(id('confirm')).trigger('click')
+    expect(wrapper.emitted('confirm')).toEqual([[{ selectedIndices: [2, 3], exportedFile: null }]])
   })
 })

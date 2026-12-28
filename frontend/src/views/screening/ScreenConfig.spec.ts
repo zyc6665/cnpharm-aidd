@@ -778,7 +778,9 @@ describe('ScreenConfig input sources', () => {
 
     expect(wrapper.find('[data-testid="screen-dock-ref-ligand-summary"]').exists()).toBe(true)
 
-    // Partial-dock validation & sketcher confirm
+    // Partial-dock validation & sketcher confirm (manual input is collapsed by default)
+    await wrapper.find('[data-testid="screen-dock-atoms-toggle"]').trigger('click')
+    await flushPromises()
     const atomsInput = wrapper.find('[data-testid="screen-dock-atoms-input"]')
     await atomsInput.setValue('2')
     await flushPromises()
@@ -866,7 +868,9 @@ describe('ScreenConfig input sources', () => {
     await (pocketUpload.props('beforeUpload') as (f: File) => Promise<boolean>)(pocketFile)
     await flushPromises()
 
-    // Non-empty atoms_to_dock on V3000 cannot be range-checked -> blocked
+    // Non-empty atoms_to_dock on V3000 cannot be range-checked -> blocked (manual input is collapsed by default)
+    await wrapper.find('[data-testid="screen-dock-atoms-toggle"]').trigger('click')
+    await flushPromises()
     const atomsInput = wrapper.find('[data-testid="screen-dock-atoms-input"]')
     await atomsInput.setValue('999')
     await flushPromises()
