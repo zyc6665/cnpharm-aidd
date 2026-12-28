@@ -94,7 +94,7 @@
         :show-guided="showGuided"
       />
 
-      <DesignPipelineStages
+      <PipelineStageCards
         :stages="stages"
         :next-stage="nextStage"
         :show-guided="showGuided"
@@ -129,7 +129,7 @@ import { useI18n } from 'vue-i18n'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppInlineError from '@/components/common/AppInlineError.vue'
 import DesignPipelineShortcuts from '@/components/projects/DesignPipelineShortcuts.vue'
-import DesignPipelineStages from '@/components/projects/DesignPipelineStages.vue'
+import PipelineStageCards from '@/components/design/PipelineStageCards.vue'
 import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
 import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
 import GuidedWorkflow from '@/views/workflow/GuidedWorkflow.vue'

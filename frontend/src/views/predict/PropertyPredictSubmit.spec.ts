@@ -241,6 +241,47 @@ describe('PropertyPredictSubmit', () => {
     uploadFileMock.mockResolvedValue({ data: { id: 'file-uploaded' } })
   })
 
+  it('U28 输入来源置顶、模型介绍默认折叠，提交区展示已满足与待补条件', async () => {
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const html = wrapper.html()
+    expect(html.indexOf('predict-submit-source-card')).toBeGreaterThan(-1)
+    expect(html.indexOf('predict-submit-source-card')).toBeLessThan(html.indexOf('predict-submit-model-card'))
+    expect(wrapper.find('[data-testid="predict-submit-model-panel"]').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-testid="predict-submit-model-current"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="predict-submit-model-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="predict-submit-model-panel"]').attributes('style') ?? '').not.toContain('display: none')
+
+    const checklist = wrapper.get('[data-testid="predict-submit-checklist"]')
+    expect(checklist.find('[data-testid="predict-submit-check-project"]').classes()).toContain('is-ready')
+    expect(checklist.find('[data-testid="predict-submit-check-input"]').classes()).toContain('is-missing')
+    expect(checklist.find('[data-testid="predict-submit-check-model"]').classes()).toContain('is-ready')
+    expect(checklist.text()).toContain('predict.submit.checkReady')
+    expect(checklist.text()).toContain('predict.submit.checkMissing')
+    listCandidateSetsMock.mockClear()
+    listTargetsMock.mockClear()
+  })
+
+  it('U28 空项目候选集为空时提示可直接使用本地上传或手动输入', async () => {
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'candidate')
+    await flushPromises()
+
+    const hint = wrapper.find('[data-testid="predict-submit-empty-project-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toBe('predict.submit.emptyProjectHint')
+    listCandidateSetsMock.mockClear()
+    listTargetsMock.mockClear()
+  })
+
   it('无 project_id 时给出项目选择器与明确提示，而不是静默空下拉', async () => {
     const wrapper = mountPage()
     await flushPromises()

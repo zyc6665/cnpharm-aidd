@@ -343,6 +343,49 @@ describe('MD result movie integration', () => {
     // `get` 命中结构预览桩即可证明：没有 topology_pdb 时预览卡片未被空状态替换。
   })
 
+  it('U30 缺少结果产物时合并为空态说明并提供任务/日志/重载入口', async () => {
+    vi.mocked(getMdResult).mockResolvedValue({ status: 'success', outputs: [] } as unknown as MdResultDetail)
+    vi.mocked(getTaskDetail).mockResolvedValue({
+      data: { id: 'task-1', status: 'success', progress: 100 },
+    } as unknown as Awaited<ReturnType<typeof getTaskDetail>>)
+    vi.mocked(getArtifactDetail).mockResolvedValue(makeArtifact([]))
+    const wrapper = mount(MdResult, { global: { stubs } })
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="md-charts-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="md-chart-rmsd"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="md-empty-title"]').text()).toBe(
+      'md.result.empty.missingResultTitle'
+    )
+    expect(wrapper.get('[data-testid="md-empty-hint"]').text()).toBe(
+      'md.result.empty.missingResultHint'
+    )
+    expect(wrapper.find('[data-testid="md-empty-task"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="md-empty-logs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="md-empty-reload"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="md-preview-empty"]').exists()).toBe(true)
+  })
+
+  it('U30 区分缺少分析文件与暂无计算结果', async () => {
+    vi.mocked(fetchProtectedFileText).mockResolvedValue(JSON.stringify({}))
+    const missingFileWrapper = await mountWithFiles(['topology_pdb', 'metadata_json'])
+    expect(missingFileWrapper.get('[data-testid="md-empty-title"]').text()).toBe(
+      'md.result.empty.missingFileTitle'
+    )
+
+    vi.mocked(fetchProtectedFileText).mockImplementation(async (url: string) =>
+      url.includes('metadata') ? JSON.stringify({}) : 'time_ps,rmsd_nm\n'
+    )
+    const noDataWrapper = await mountWithFiles(['analysis_csv', 'metadata_json'])
+    expect(noDataWrapper.get('[data-testid="md-empty-title"]').text()).toBe(
+      'md.result.empty.noDataTitle'
+    )
+    expect(noDataWrapper.get('[data-testid="md-empty-hint"]').text()).toBe(
+      'md.result.empty.noDataHint'
+    )
+  })
+
   it('renders no top-level missing-trajectory notice while a movie exists', async () => {
     const wrapper = await mountWithFiles(['trajectory_movie_pdb', 'topology_pdb', 'metadata_json'])
     expect(

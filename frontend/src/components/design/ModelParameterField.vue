@@ -21,6 +21,7 @@
       :disabled="disabled || isReadOnly()"
       :data-testid="`model-parameter-${fieldKey}`"
       @update:value="(next: string) => emit('update', next)"
+      @blur="handleBlur"
     />
     <a-input-number
       v-else-if="fieldType() === 'number' || fieldType() === 'integer'"
@@ -33,6 +34,7 @@
       :data-testid="`model-parameter-${fieldKey}`"
       class="model-parameter-field__number"
       @update:value="(next: number | null) => emit('update', next)"
+      @blur="handleBlur"
     />
     <a-textarea
       v-else-if="useTextarea()"
@@ -43,6 +45,7 @@
       :disabled="disabled || isReadOnly()"
       :data-testid="`model-parameter-${fieldKey}`"
       @update:value="(next: string) => emit('update', next)"
+      @blur="handleBlur"
     />
     <a-input
       v-else
@@ -52,13 +55,14 @@
       :disabled="disabled || isReadOnly()"
       :data-testid="`model-parameter-${fieldKey}`"
       @update:value="(next: string) => emit('update', next)"
+      @blur="handleBlur"
     />
   </a-form-item>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { describeParameterError, validateParameters, type ParameterValue } from '@/domain/tools/parameterSchema'
 import type { SchemaProperty } from '@/types/models'
 
@@ -70,13 +74,35 @@ const props = withDefaults(
     required?: boolean
     disabled?: boolean
     readonly?: boolean
+    /** 延迟校验：首次进入不显示红字，仅在字段失焦或提交尝试后才展示错误。 */
+    validateOnBlur?: boolean
+    /** 提交尝试后强制展示校验错误。 */
+    forceValidate?: boolean
   }>(),
-  { value: undefined, required: false, disabled: false, readonly: false }
+  {
+    value: undefined,
+    required: false,
+    disabled: false,
+    readonly: false,
+    validateOnBlur: false,
+    forceValidate: false
+  }
 )
 
 const emit = defineEmits<{ (event: 'update', value: ParameterValue): void }>()
 const { t, te } = useI18n()
+const touched = ref(false)
+watch(
+  () => props.fieldKey,
+  () => {
+    touched.value = false
+  }
+)
+function handleBlur(): void {
+  touched.value = true
+}
 const fieldError = computed(() => {
+  if (props.validateOnBlur && !touched.value && !props.forceValidate) return ''
   const schema = { type: 'object' as const, properties: { [props.fieldKey]: props.property }, required: props.required ? [props.fieldKey] : [] }
   const [error] = validateParameters(schema, { [props.fieldKey]: props.value })
   return error ? describeParameterError(schema, error, t, parameterLabel()) : ''

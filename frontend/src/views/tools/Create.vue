@@ -1,7 +1,7 @@
 <template>
   <div class="model-editor">
     <div class="model-editor__topbar">
-      <div>
+      <div class="model-editor__heading">
         <button class="model-editor__back" @click="goBack">
           <ArrowLeftOutlined />
           返回模型工具
@@ -13,8 +13,47 @@
         <p class="model-editor__subtitle">
           按 k8s_job 统一调度；输入/输出遵循平台标准 Artifact 契约
         </p>
+        <!-- 状态摘要并入标题区：编辑区不再被右侧摘要栏挤成三栏。 -->
+        <div class="model-editor__status" data-testid="editor-status">
+          <span
+            class="status-chip"
+            :class="basicInfoComplete ? 'is-ok' : 'is-warn'"
+            data-testid="editor-basic-status"
+          >
+            {{ basicInfoComplete ? t('admin.editor.basicReady') : t('admin.editor.basicPending') }}
+          </span>
+          <span class="status-chip">
+            <span class="status-chip__label">{{ t('admin.editor.modelId') }}</span>
+            <code>{{ formState.slug || t('admin.editor.notFilled') }}</code>
+          </span>
+          <span class="status-chip">
+            <span class="status-chip__label">{{ t('admin.editor.family') }}</span>
+            <span>{{ modelFamilyLabel || t('admin.editor.notSelected') }}</span>
+          </span>
+          <span class="status-chip">
+            <span class="status-chip__label">{{ t('admin.editor.version') }}</span>
+            <span>{{ formState.version || t('admin.editor.notFilled') }}</span>
+          </span>
+          <span class="status-chip" :class="toolContract ? 'is-ok' : 'is-warn'">
+            <span class="status-chip__label">{{ t('admin.editor.contract') }}</span>
+            <span>
+              {{
+                toolContract
+                  ? t('admin.editor.contractCount', {
+                      inputs: contractInputs.length,
+                      outputs: contractOutputs.length,
+                    })
+                  : t('admin.editor.contractPending')
+              }}
+            </span>
+          </span>
+          <span class="status-chip" :class="formState.k8s_image ? 'is-ok' : 'is-warn'">
+            <span class="status-chip__label">{{ t('admin.editor.image') }}</span>
+            <code>{{ digestShort || t('admin.editor.notFilled') }}</code>
+          </span>
+        </div>
       </div>
-      <a-space>
+      <a-space class="model-editor__topbar-actions">
         <a-button @click="goGuide">
           <ReadOutlined />
           模型接入教程
@@ -406,48 +445,6 @@
         </a-form>
       </main>
 
-      <aside class="model-editor__summary">
-        <div class="summary-card">
-          <h3>模型摘要</h3>
-          <dl>
-            <div>
-              <dt>slug</dt>
-              <dd>{{ formState.slug || '未填写' }}</dd>
-            </div>
-            <div>
-              <dt>能力族</dt>
-              <dd>{{ modelFamilyLabel || '未选择' }}</dd>
-            </div>
-            <div>
-              <dt>版本</dt>
-              <dd>{{ formState.version || '未填写' }}</dd>
-            </div>
-            <div>
-              <dt>输入 / 输出</dt>
-              <dd>{{ contractInputs.length }} / {{ contractOutputs.length }}</dd>
-            </div>
-            <div>
-              <dt>镜像</dt>
-              <dd :title="formState.k8s_image">{{ digestShort || '未填写' }}</dd>
-            </div>
-          </dl>
-          <div class="summary-divider" />
-          <div class="summary-status">
-            <span :class="formState.name && formState.slug ? 'ok' : 'warn'">
-              {{ formState.name && formState.slug ? '✓ 基本信息完整' : '! 基本信息待完善' }}
-            </span>
-            <span :class="formState.k8s_image ? 'ok' : 'warn'">
-              {{ formState.k8s_image ? '✓ 镜像已填写' : '! 镜像待填写' }}
-            </span>
-            <span :class="toolContract ? 'ok' : 'warn'">
-              {{ toolContract ? '✓ 契约已登记' : '! 契约待登记' }}
-            </span>
-          </div>
-          <a-button block class="summary-link" @click="goPackages">
-            打开模型交付包
-          </a-button>
-        </div>
-      </aside>
     </div>
   </div>
 </template>
@@ -524,6 +521,8 @@ const isEdit = computed(() => route.name === 'AdminToolEdit' || route.name === '
 const toolId = computed(() => String(route.params.id || ''))
 
 const formState = reactive<ToolCreateFormState>(createToolCreateFormState())
+
+const basicInfoComplete = computed(() => Boolean(formState.name && formState.slug))
 
 const inputParameterSchema = computed<ToolSchema>({
   get() {
@@ -779,6 +778,23 @@ onMounted(async () => {
     justify-content: space-between;
     gap: @spacing-lg;
     margin-bottom: @spacing-lg;
+    flex-wrap: wrap;
+  }
+
+  &__heading {
+    min-width: 0;
+    flex: 1 1 560px;
+  }
+
+  &__topbar-actions {
+    flex: 0 0 auto;
+  }
+
+  &__status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: @spacing-sm;
   }
 
   &__back {
@@ -816,9 +832,10 @@ onMounted(async () => {
     max-width: 900px;
   }
 
+  // 两栏：步骤 + 主编辑区。状态摘要已并入顶部标题区，不再单独占第三栏。
   &__layout {
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr) 220px;
+    grid-template-columns: 200px minmax(0, 1fr);
     gap: @spacing-lg;
     align-items: start;
   }
@@ -838,10 +855,43 @@ onMounted(async () => {
   &__main {
     min-width: 0;
   }
+}
 
-  &__summary {
-    position: sticky;
-    top: @spacing-lg;
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid @border-color;
+  border-radius: 999px;
+  background: @bg-surface;
+  color: @text-color-light-secondary;
+  font-size: @font-size-xs;
+  line-height: 1.6;
+
+  code {
+    overflow: hidden;
+    max-width: 180px;
+    color: @text-color-light-primary;
+    font-family: @font-family-mono;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__label {
+    color: @text-color-light-tertiary;
+  }
+
+  &.is-ok {
+    border-color: fade(@success-color, 40%);
+    color: @success-color;
+  }
+
+  &.is-warn {
+    border-color: fade(@warning-color, 40%);
+    color: @warning-color;
   }
 }
 
@@ -1050,80 +1100,25 @@ onMounted(async () => {
   }
 }
 
-.summary-card {
-  padding: @spacing-lg;
-  border: 1px solid @border-color;
-  border-radius: @border-radius-lg;
-  background: @bg-surface;
-
-  h3 {
-    margin: 0 0 @spacing-md;
-    color: @text-color-light-primary;
-    font-size: 14px;
-  }
-
-  dl {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin: 0;
-  }
-
-  dl > div {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  dt {
-    color: @text-color-light-tertiary;
-    font-size: 11px;
-  }
-
-  dd {
-    margin: 0;
-    color: @text-color-light-primary;
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.summary-divider {
-  height: 1px;
-  margin: @spacing-md 0;
-  background: @border-color-light;
-}
-
-.summary-status {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: @spacing-md;
-  font-size: 11px;
-
-  .ok {
-    color: @success-color;
-  }
-
-  .warn {
-    color: @warning-color;
-  }
-}
-
-.summary-link {
-  margin-top: @spacing-sm;
-}
-
 @media (max-width: 1280px) {
+  // 1280 及以下不再保留左侧步骤栏：步骤切换改为顶部横向条，
+  // 主编辑区获得整行宽度，五个步骤仍完整可达。
   .model-editor__layout {
-    grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .model-editor__summary {
+  .model-editor__steps {
     position: static;
-    grid-column: 1 / -1;
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .model-step {
+    min-width: 170px;
+  }
+
+  .model-step-help {
+    display: none;
   }
 }
 

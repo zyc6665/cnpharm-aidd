@@ -156,7 +156,7 @@ const PocketPicker = defineComponent({
   template: '<div data-testid="pocket-picker-stub" />'
 })
 const ParameterForm = defineComponent({
-  props: ['modelValue', 'schema', 'overrides', 'primaryKeys', 'disabled'],
+  props: ['modelValue', 'schema', 'overrides', 'primaryKeys', 'disabled', 'validateOnBlur', 'forceValidate'],
   emits: ['update:modelValue'],
   template: '<div data-testid="param-form" />'
 })
@@ -285,6 +285,26 @@ beforeEach(async () => {
 afterEach(() => wrapper.unmount())
 
 describe('PeptideDesign', () => {
+  it('U27 首次进入显示中性输入引导，不提前展示校验红字', async () => {
+    expect(wrapper.find(byId('peptide-sequence-guidance')).exists()).toBe(true)
+    expect(wrapper.find(byId('peptide-sequence-guidance')).text()).toBe(
+      t('design.peptide.sequenceGuidance')
+    )
+    expect(hidden('peptide-sequence-length-alert')).toBe(true)
+    const form = wrapper.getComponent(ParameterForm)
+    expect(form.props('validateOnBlur')).toBe(true)
+    expect(form.props('forceValidate')).toBe(false)
+
+    await setParams({ sequence: 'MK' })
+    expect(form.props('forceValidate')).toBe(false)
+    expect(get('peptide-sequence-length-alert').text()).toBe(t('design.peptide.sequenceTooShort'))
+
+    await setParams({ sequence: '' })
+    await (wrapper.vm as unknown as { handleSubmit: () => Promise<void> }).handleSubmit()
+    await flushPromises()
+    expect(wrapper.getComponent(ParameterForm).props('forceValidate')).toBe(true)
+  })
+
   it('keeps TheraPainter pure-sequence prediction mode compatible', async () => {
     expect(hidden('peptide-section-input')).toBe(true)
     expect(hidden('peptide-mode-section')).toBe(true)

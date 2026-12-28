@@ -8,14 +8,42 @@
       </template>
     </AppPageHeader>
 
-    <template v-if="k8s?.configured">
+    <SkeletonList v-if="computeState === 'loading'" :count="4" />
+
+    <AppInlineError
+      v-else-if="computeState === 'error'"
+      class="compute-empty"
+      data-testid="compute-error"
+      :title="t('admin.compute.loadError')"
+      :description="t('admin.compute.errorHint')"
+      :detail="errorDetail"
+    >
+      <a-button size="small" @click="refreshComputeData">
+        {{ t('common.listStates.retry') }}
+      </a-button>
+    </AppInlineError>
+
+    <AppEmptyState
+      v-else-if="computeState === 'unconfigured'"
+      data-testid="compute-unconfigured"
+      :title="t('admin.compute.unconfiguredTitle')"
+      :description="t('admin.compute.unconfiguredHint')"
+    >
+      <a-button @click="refreshComputeData">{{ t('common.listStates.retry') }}</a-button>
+    </AppEmptyState>
+
+    <template v-else>
       <a-alert
-        v-if="k8sError"
+        v-if="computeState === 'idle'"
         class="compute-empty"
-        type="error"
+        data-testid="compute-idle"
+        type="success"
         show-icon
-        :message="k8sError"
+        :message="t('admin.compute.idleTitle')"
+        :description="t('admin.compute.idleHint')"
       />
+
+      <template v-if="k8s?.configured">
       <a-row :gutter="[16, 16]" class="compute-stats" align="stretch">
         <a-col :xs="24" :sm="12" :xl="6">
           <a-card class="compute-stat-card" :loading="k8sLoading">
@@ -56,6 +84,9 @@
         </div>
       </a-card>
 
+      <a-collapse class="compute-technical" :bordered="false">
+        <a-collapse-panel key="k8s-technical" :header="t('admin.compute.technicalDetails')">
+          <p class="compute-technical__hint">{{ t('admin.compute.technicalHint') }}</p>
       <a-card :title="t('admin.compute.k8s.nodes')" class="compute-state-card">
         <a-table
           :columns="k8sNodeColumns"
@@ -104,25 +135,11 @@
           </template>
         </a-table>
       </a-card>
+        </a-collapse-panel>
+      </a-collapse>
     </template>
 
     <template v-else>
-    <a-alert
-      v-if="loadError"
-      class="compute-empty"
-      type="error"
-      show-icon
-      :message="t('admin.compute.loadError')"
-    />
-
-    <a-alert
-      v-else-if="!loading && overview && !overview.configured"
-      class="compute-empty"
-      type="info"
-      show-icon
-      :message="t('admin.compute.emptyState')"
-    />
-
     <a-row :gutter="[16, 16]" class="compute-stats" align="stretch">
       <a-col :xs="24" :sm="12" :xl="6">
         <a-card class="compute-stat-card" :loading="loading">
@@ -164,6 +181,9 @@
       </a-row>
     </a-card>
 
+    <a-collapse class="compute-technical" :bordered="false">
+      <a-collapse-panel key="legacy-technical" :header="t('admin.compute.technicalDetails')">
+      <p class="compute-technical__hint">{{ t('admin.compute.technicalHint') }}</p>
     <a-spin :spinning="loading">
       <section v-for="node in overview?.nodes ?? []" :key="node.id" class="compute-node">
         <header class="compute-node__header">
@@ -257,6 +277,9 @@
         </template>
       </a-table>
     </a-card>
+      </a-collapse-panel>
+    </a-collapse>
+    </template>
     </template>
   </div>
 </template>
@@ -267,6 +290,8 @@ import { useI18n } from 'vue-i18n'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
+import AppInlineError from '@/components/common/AppInlineError.vue'
+import SkeletonList from '@/components/common/SkeletonList.vue'
 import { getGpuSlotOverview, getK8sComputeOverview, listGpuAllocations } from '@/api/gpu'
 import {
   SLOT_STATES,
@@ -280,16 +305,43 @@ import type { GpuAllocation, GpuSlotOverview, K8sComputeOverview } from '@/types
 
 const { t } = useI18n()
 
-const loading = ref(false)
-const loadError = ref(false)
+// 首帧即按加载中呈现，避免「未接入 / 读取失败」状态在挂载前闪现。
+const loading = ref(true)
 const overview = ref<GpuSlotOverview | null>(null)
+const overviewError = ref('')
 const allocationLoading = ref(false)
 const allocations = ref<GpuAllocation[]>([])
 
 // K8s 算力视图（当前平台执行走 k8s_job）
 const k8s = ref<K8sComputeOverview | null>(null)
-const k8sLoading = ref(false)
+const k8sLoading = ref(true)
 const k8sError = ref('')
+const errorDetail = computed(() => k8sError.value || overviewError.value)
+
+type ComputeState = 'loading' | 'error' | 'unconfigured' | 'idle' | 'active' | 'legacy'
+
+/**
+ * 算力页的三种主状态必须一眼可辨：
+ * - error：任一算力接口读取失败（含重试入口）
+ * - unconfigured：尚未接入 Kubernetes 集群
+ * - idle：已接入但当前没有运行中的任务
+ * 旧版卡位视图仍保留为 legacy，避免已有部署失去入口。
+ */
+const computeState = computed<ComputeState>(() => {
+  if (k8sError.value) return 'error'
+  if (loading.value || k8sLoading.value) return 'loading'
+  if (!k8s.value?.configured) {
+    // K8s 未接入且旧版卡位接口也读取失败时，必须报读取失败，
+    // 不能因为 overview 为 null 就把接口故障误判成「尚未接入集群」。
+    if (overviewError.value) return 'error'
+    return overview.value?.configured ? 'legacy' : 'unconfigured'
+  }
+  const hasWorkload =
+    (k8s.value.runningPods ?? 0) > 0 ||
+    (k8s.value.gpuAllocated ?? 0) > 0 ||
+    (k8s.value.pods?.length ?? 0) > 0
+  return hasWorkload ? 'active' : 'idle'
+})
 
 const k8sNodeColumns = computed(() => [
   { title: t('admin.compute.k8s.nodeName'), key: 'name', dataIndex: 'name', width: 180 },
@@ -363,13 +415,15 @@ const toneToTagColor = (tone: 'success' | 'processing' | 'warning' | 'error' | '
 
 const fetchOverview = async (): Promise<void> => {
   loading.value = true
+  overviewError.value = ''
   try {
     const response = await getGpuSlotOverview()
     overview.value = response.data ?? null
-    loadError.value = false
-  } catch {
+  } catch (error) {
     overview.value = null
-    loadError.value = true
+    overviewError.value =
+      (error instanceof Error ? error.message : String(error || '')) ||
+      t('admin.compute.loadError')
   } finally {
     loading.value = false
   }
@@ -400,6 +454,29 @@ onMounted(refreshComputeData)
 .admin-compute {
   .compute-empty {
     margin-bottom: @spacing-lg;
+  }
+
+  // 节点、Pod、卡位与分配记录属于排查用技术明细，默认折叠，避免一屏全是配置。
+  .compute-technical {
+    margin-bottom: @spacing-lg;
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-lg;
+    background: @bg-surface;
+
+    :deep(.ant-collapse-header) {
+      color: @text-color-light-primary;
+      font-weight: @font-weight-medium;
+    }
+
+    :deep(.ant-collapse-content-box) {
+      padding: 0 @spacing-md @spacing-md;
+    }
+  }
+
+  .compute-technical__hint {
+    margin: 0 0 @spacing-md;
+    color: @text-color-light-tertiary;
+    font-size: @font-size-xs;
   }
 
   .compute-stats {

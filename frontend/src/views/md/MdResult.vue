@@ -42,19 +42,39 @@
         v-if="!topologyFile && !movieFile && !analysisFile && !isRunning"
         type="info" show-icon class="md-result__notice" :message="t('md.result.noTrajectoryArtifact')"
       />
-      <a-row :gutter="16" class="md-result__grid">
-        <a-col :xs="24" :lg="12"><a-card :bordered="false" :title="t('md.result.charts.rmsd')" size="small">
-          <md-echart v-if="rmsdOption" :option="rmsdOption" /><a-empty v-else :description="t('md.result.chartEmpty')" />
-        </a-card></a-col>
-        <a-col :xs="24" :lg="12"><a-card :bordered="false" :title="t('md.result.charts.rmsf')" size="small">
-          <md-echart v-if="rmsfOption" :option="rmsfOption" /><a-empty v-else :description="t('md.result.chartEmpty')" />
-        </a-card></a-col>
-        <a-col :xs="24" :lg="12"><a-card :bordered="false" :title="t('md.result.charts.rg')" size="small">
-          <md-echart v-if="rgOption" :option="rgOption" /><a-empty v-else :description="t('md.result.chartEmpty')" />
-        </a-card></a-col>
-        <a-col :xs="24" :lg="12"><a-card :bordered="false" :title="t('md.result.charts.temperature')" size="small">
-          <md-echart v-if="temperatureOption" :option="temperatureOption" /><a-empty v-else :description="t('md.result.chartEmpty')" />
-        </a-card></a-col>
+      <a-card
+        v-if="allChartsMissing"
+        :bordered="false"
+        class="md-result__charts-empty"
+        data-testid="md-charts-empty"
+      >
+        <div class="md-result__empty-state">
+          <h3 class="md-result__empty-title" data-testid="md-empty-title">{{ emptyStateTitle }}</h3>
+          <p class="md-result__empty-hint" data-testid="md-empty-hint">{{ emptyStateHint }}</p>
+          <a-space wrap data-testid="md-empty-actions">
+            <router-link :to="`/tasks/${taskId}`">
+              <a-button data-testid="md-empty-task">{{ t('md.result.empty.viewTask') }}</a-button>
+            </router-link>
+            <router-link :to="{ path: `/tasks/${taskId}`, query: { tab: 'logs' } }">
+              <a-button data-testid="md-empty-logs">{{ t('md.result.empty.viewLogs') }}</a-button>
+            </router-link>
+            <a-button :loading="loading" data-testid="md-empty-reload" @click="reload">
+              {{ t('md.result.empty.reload') }}
+            </a-button>
+          </a-space>
+        </div>
+      </a-card>
+      <a-row v-else :gutter="16" class="md-result__grid" data-testid="md-charts-grid">
+        <a-col v-for="chart in availableCharts" :key="chart.key" :xs="24" :lg="12">
+          <a-card
+            :bordered="false"
+            :title="t(chart.titleKey)"
+            size="small"
+            :data-testid="`md-chart-${chart.key}`"
+          >
+            <md-echart :option="chart.option" />
+          </a-card>
+        </a-col>
         <a-col v-if="potentialEnergyOption" :xs="24" :lg="24"><a-card :bordered="false" :title="t('md.result.charts.potentialEnergy')" size="small" data-testid="md-chart-potential-energy">
           <md-echart :option="potentialEnergyOption" />
         </a-card></a-col>
@@ -78,9 +98,8 @@
           />
         </a-card></a-col>
         <a-col :xs="24" :lg="12"><a-card :bordered="false" :title="t('md.result.structurePreview')" size="small">
-          <div class="md-result__viewer">
+          <div v-if="artifact && (movieFile || topologyFile)" class="md-result__viewer">
             <structure-artifact-preview
-              v-if="artifact && (movieFile || topologyFile)"
               :artifact="artifact"
               :preferred-file-roles="['trajectory_movie_pdb', 'topology_pdb']"
               :frame-times-ps="movieUnavailable ? null : movieFrameTimes"
@@ -89,9 +108,11 @@
               @movie-unavailable="handleMovieUnavailable"
               @movie-available="handleMovieAvailable"
             />
-            <a-empty v-else :description="t('md.result.noTopology')" />
           </div>
-          <p class="md-result__viewer-note">{{ movieFile && !movieUnavailable ? t('md.result.moviePreviewNote') : t('md.result.staticPreviewNote') }}</p>
+          <div v-else class="md-result__viewer-empty" data-testid="md-preview-empty">
+            <a-empty :description="t('md.result.noTopology')" />
+          </div>
+          <p v-if="hasPreviewData" class="md-result__viewer-note">{{ movieFile && !movieUnavailable ? t('md.result.moviePreviewNote') : t('md.result.staticPreviewNote') }}</p>
         </a-card></a-col>
       </a-row>
 
@@ -377,6 +398,47 @@
   const rgOption = computed(() => buildChartOption('rg_nm', 'Rg (nm)'))
   const temperatureOption = computed(() => buildChartOption('temperature_k', 'T (K)'))
   const potentialEnergyOption = computed(() => buildChartOption('potential_kj_mol', 'E (kJ/mol)'))
+  const availableCharts = computed<Array<{ key: string; titleKey: string; option: EChartsOption }>>(() => {
+    const charts: Array<{ key: string; titleKey: string; option: EChartsOption | null }> = [
+      { key: 'rmsd', titleKey: 'md.result.charts.rmsd', option: rmsdOption.value },
+      { key: 'rmsf', titleKey: 'md.result.charts.rmsf', option: rmsfOption.value },
+      { key: 'rg', titleKey: 'md.result.charts.rg', option: rgOption.value },
+      { key: 'temperature', titleKey: 'md.result.charts.temperature', option: temperatureOption.value }
+    ]
+    return charts.filter((chart): chart is { key: string; titleKey: string; option: EChartsOption } =>
+      Boolean(chart.option)
+    )
+  })
+  const allChartsMissing = computed(
+    () => availableCharts.value.length === 0 && !potentialEnergyOption.value
+  )
+  const hasPreviewData = computed(() => Boolean(artifact.value && (movieFile.value || topologyFile.value)))
+  const hasTrajectoryOutput = computed(() =>
+    Boolean(result.value && findOutputByStandardType(result.value.outputs, 'md_trajectory@1'))
+  )
+  const missingResultFile = computed(
+    () => !isRunning.value && (!result.value || !hasTrajectoryOutput.value || !artifact.value)
+  )
+  const missingAnalysisFile = computed(
+    () => !isRunning.value && Boolean(artifact.value) && !analysisFile.value && !rmsfFile.value
+  )
+  const noAnalysisData = computed(
+    () =>
+      !isRunning.value &&
+      Boolean(analysisFile.value || rmsfFile.value) &&
+      analysisRows.value.length === 0 &&
+      rmsfRows.value.length === 0
+  )
+  const emptyStateTitle = computed(() => {
+    if (missingResultFile.value) return t('md.result.empty.missingResultTitle')
+    if (missingAnalysisFile.value) return t('md.result.empty.missingFileTitle')
+    return t('md.result.empty.noDataTitle')
+  })
+  const emptyStateHint = computed(() => {
+    if (missingResultFile.value) return t('md.result.empty.missingResultHint')
+    if (missingAnalysisFile.value) return t('md.result.empty.missingFileHint')
+    return t('md.result.empty.noDataHint')
+  })
 
   async function loadAnalysisAndMetadata(sequence: number): Promise<void> {
     analysisRows.value = []; rmsfRows.value = []; contactRows.value = []; interactionsSummary.value = null; metadata.value = {}; analysisLoadErrors.value = []
@@ -464,13 +526,17 @@
 
 <style scoped lang="less">
   @import '@/assets/styles/variables.less';
-  .md-result { max-width: @page-max-width; margin: 0 auto; }
+  .md-result { max-width: @page-max-width; margin: 0 auto; padding: 0 @spacing-md; box-sizing: border-box; overflow-x: hidden; }
   .md-result__overview { margin-bottom: @spacing-md; border-radius: @border-radius-lg; }
   .md-result__progress { margin-top: @spacing-md; }
   .md-result__progress-text { margin: @spacing-xs 0 0; color: @text-color-light-secondary; font-size: @font-size-sm; }
   .md-result__grid { margin-bottom: @spacing-sm; }
   .md-result__notice { margin-top: @spacing-md; }
   .md-result__viewer { height: 540px; border: 1px solid @border-color; border-radius: @border-radius-md; overflow: hidden; }
+  .md-result__viewer-empty { padding: @spacing-md; border: 1px dashed @border-color; border-radius: @border-radius-md; }
+  .md-result__empty-state { display: flex; flex-direction: column; align-items: center; gap: @spacing-sm; padding: @spacing-lg @spacing-md; text-align: center; }
+  .md-result__empty-title { margin: 0; color: @text-color-light-primary; font-size: @font-size-md; font-weight: @font-weight-semibold; }
+  .md-result__empty-hint { margin: 0; max-width: 560px; color: @text-color-light-secondary; font-size: @font-size-sm; }
   .md-result__viewer-note { margin: @spacing-xs 0 0; color: @text-color-light-secondary; font-size: @font-size-xs; }
   .md-result__interactions { margin-top: @spacing-md; border-radius: @border-radius-lg; }
   .md-result__interaction-tags { display: flex; flex-wrap: wrap; gap: @spacing-xs; margin-bottom: @spacing-sm; }

@@ -653,6 +653,80 @@ const canSubmit = computed(() => {
   return Boolean(candidateSetId.value && candidateSets.value.some(item => item.id === candidateSetId.value))
 })
 
+/** 模型介绍默认折叠，按需展开查看模型说明与参数。 */
+const modelExpanded = ref(false)
+const activeModelOptions = computed(() =>
+  predictType.value === 'property'
+    ? propertyOptions.value
+    : predictType.value === 'affinity'
+      ? affinityOptions.value
+      : modelOptions.value
+)
+const activeModelSlug = computed(() =>
+  predictType.value === 'property'
+    ? propertySlug.value
+    : predictType.value === 'affinity'
+      ? affinitySlug.value
+      : selectedSlug.value
+)
+const activeModelName = computed(() => {
+  const matched = activeModelOptions.value.find(option => option.slug === activeModelSlug.value)
+  return matched?.name || activeModelSlug.value || '-'
+})
+
+const activeSchema = computed(() =>
+  predictType.value === 'affinity'
+    ? affinitySchema.value
+    : predictType.value === 'property'
+      ? propertySchema.value
+      : admetSchema.value
+)
+const activeParams = computed(() =>
+  predictType.value === 'affinity'
+    ? effectiveAffinityParams.value
+    : predictType.value === 'property'
+      ? propertyParams.value
+      : admetParams.value
+)
+const paramsReady = computed(
+  () =>
+    Boolean(activeSelectedOption.value) &&
+    validateParameters(activeSchema.value, activeParams.value).length === 0
+)
+const inputReady = computed(() => {
+  if (predictType.value === 'affinity') {
+    const fields = affinityInputFields.value
+    if (affinitySource.value === 'project') {
+      if (fields.includes('protein_pdb') && !selectedStructureFileId.value) return false
+      if (!fields.includes('protein_pdb') && fields.length === 0) return false
+      if (requires3dLigandSdf.value) return Boolean(affinityLigandArtifactId.value)
+      if (ligandFieldsNeeded.value) return Boolean(affinityCandidateSetId.value)
+      return true
+    }
+    if (fields.includes('protein_pdb') && !proteinPdbFile.value) return false
+    if (requires3dLigandSdf.value) return Boolean(ligandSdfFile.value)
+    if (ligandFieldsNeeded.value) {
+      return (
+        (fields.includes('ligand_sdf') && Boolean(ligandSdfFile.value)) ||
+        (fields.includes('ligand_smiles') && Boolean(ligandSmilesFile.value))
+      )
+    }
+    return true
+  }
+  if (source.value === 'upload') return Boolean(smilesFile.value || preuploadedFileId.value)
+  if (source.value === 'smiles') return previewMolecules.value.length > 0
+  return Boolean(candidateSetId.value && candidateSets.value.some(item => item.id === candidateSetId.value))
+})
+const submitChecklist = computed(() => [
+  {
+    key: 'project',
+    label: t('predict.submit.checkProject'),
+    ok: Boolean(projectId.value) && projectAccess.allowed.value
+  },
+  { key: 'input', label: t('predict.submit.checkInput'), ok: inputReady.value },
+  { key: 'model', label: t('predict.submit.checkModel'), ok: paramsReady.value }
+])
+
 /** 缺必填项时给出准确原因（提交按钮禁用时用户仍知道差什么）。 */
 const submitMissingHint = computed(() => {
   if (!projectId.value || submitBlockedReasonKey.value) return ''
@@ -1100,37 +1174,7 @@ onMounted(() => {
       </a-radio-group>
     </a-card>
 
-    <a-card v-if="predictType === 'admet'" class="predict-submit__card" :title="t('design.modelSelect.label')">
-      <ModelSelect v-model="selectedSlug" :options="modelOptions" :loading="modelLoading" />
-      <ModelParameterForm
-        v-if="admetSchema"
-        v-model="admetParams"
-        :schema="admetSchema"
-        :disabled="submitting"
-      />
-    </a-card>
-    <a-card v-else-if="predictType === 'property'" class="predict-submit__card" :title="t('design.modelSelect.label')">
-      <ModelSelect v-model="propertySlug" :options="propertyOptions" :loading="propertyLoading" />
-      <ModelParameterForm
-        v-if="propertySchema"
-        v-model="propertyParams"
-        :schema="propertySchema"
-        :disabled="submitting"
-      />
-      <p class="predict-submit__hint">{{ t('predict.submit.propertyHint') }}</p>
-    </a-card>
-    <a-card v-else class="predict-submit__card" :title="t('design.modelSelect.label')">
-      <ModelSelect v-model="affinitySlug" :options="affinityOptions" :loading="affinityLoading" />
-      <ModelParameterForm
-        v-if="affinitySchema"
-        v-model="affinityParams"
-        :schema="affinitySchema"
-        :overrides="usesProjectSequence && projectSequence ? { sequence: { hidden: true } } : undefined"
-        :disabled="submitting"
-      />
-    </a-card>
-
-    <a-card v-if="predictType === 'admet' || predictType === 'property'" class="predict-submit__card" :title="t('predict.submit.source')">
+    <a-card v-if="predictType === 'admet' || predictType === 'property'" class="predict-submit__card" data-testid="predict-submit-source-card" :title="t('predict.submit.source')">
       <ToolInputSourceSelector
         v-model="source"
         :options="moleculeSourceOptions"
@@ -1192,6 +1236,13 @@ onMounted(() => {
           :not-found-content="t('predict.submit.noCandidateSets')"
         />
         <p v-if="!projectId" class="predict-submit__hint">{{ t('predict.submit.needProject') }}</p>
+        <p
+          v-else-if="candidateSets.length === 0"
+          class="predict-submit__hint"
+          data-testid="predict-submit-empty-project-hint"
+        >
+          {{ t('predict.submit.emptyProjectHint') }}
+        </p>
       </div>
         </template>
 
@@ -1268,7 +1319,7 @@ onMounted(() => {
       />
     </a-card>
 
-    <a-card v-if="predictType === 'affinity'" class="predict-submit__card" :title="t('predict.submit.affinityInputs')">
+    <a-card v-if="predictType === 'affinity'" class="predict-submit__card" data-testid="predict-submit-affinity-inputs" :title="t('predict.submit.affinityInputs')">
       <a-alert
         v-if="requires3dLigandSdf"
         class="predict-submit__notice"
@@ -1387,6 +1438,59 @@ onMounted(() => {
       <p class="predict-submit__hint">{{ t('predict.submit.affinityHint') }}</p>
     </a-card>
 
+    <a-card class="predict-submit__card predict-submit__model-card" data-testid="predict-submit-model-card">
+      <div class="predict-submit__model-head">
+        <div class="predict-submit__model-title">
+          <span>{{ t('design.modelSelect.label') }}</span>
+          <span class="predict-submit__model-current" data-testid="predict-submit-model-current">
+            {{ activeModelName }}
+          </span>
+        </div>
+        <a-button
+          size="small"
+          data-testid="predict-submit-model-toggle"
+          @click="modelExpanded = !modelExpanded"
+        >
+          {{ modelExpanded ? t('predict.submit.modelCollapse') : t('predict.submit.modelExpand') }}
+        </a-button>
+      </div>
+      <div
+        v-show="modelExpanded"
+        class="predict-submit__model-panel"
+        data-testid="predict-submit-model-panel"
+      >
+        <template v-if="predictType === 'admet'">
+          <ModelSelect v-model="selectedSlug" :options="modelOptions" :loading="modelLoading" />
+          <ModelParameterForm
+            v-if="admetSchema"
+            v-model="admetParams"
+            :schema="admetSchema"
+            :disabled="submitting"
+          />
+        </template>
+        <template v-else-if="predictType === 'property'">
+          <ModelSelect v-model="propertySlug" :options="propertyOptions" :loading="propertyLoading" />
+          <ModelParameterForm
+            v-if="propertySchema"
+            v-model="propertyParams"
+            :schema="propertySchema"
+            :disabled="submitting"
+          />
+          <p class="predict-submit__hint">{{ t('predict.submit.propertyHint') }}</p>
+        </template>
+        <template v-else>
+          <ModelSelect v-model="affinitySlug" :options="affinityOptions" :loading="affinityLoading" />
+          <ModelParameterForm
+            v-if="affinitySchema"
+            v-model="affinityParams"
+            :schema="affinitySchema"
+            :overrides="usesProjectSequence && projectSequence ? { sequence: { hidden: true } } : undefined"
+            :disabled="submitting"
+          />
+        </template>
+      </div>
+    </a-card>
+
     <div class="predict-submit__footer">
       <ToolAccessNotice
         v-if="submitBlockedReasonKey"
@@ -1397,6 +1501,20 @@ onMounted(() => {
         retry-test-id="predict-submit-access-retry"
         @retry="retrySubmitAccess"
       />
+      <ul class="predict-submit__checklist" data-testid="predict-submit-checklist">
+        <li
+          v-for="item in submitChecklist"
+          :key="item.key"
+          class="predict-submit__check"
+          :class="item.ok ? 'is-ready' : 'is-missing'"
+          :data-testid="`predict-submit-check-${item.key}`"
+        >
+          <span class="predict-submit__check-state">
+            {{ item.ok ? t('predict.submit.checkReady') : t('predict.submit.checkMissing') }}
+          </span>
+          <span class="predict-submit__check-label">{{ item.label }}</span>
+        </li>
+      </ul>
       <p v-if="submitMissingHint" class="predict-submit__hint" data-testid="predict-submit-missing-hint">
         {{ submitMissingHint }}
       </p>
@@ -1540,5 +1658,56 @@ onMounted(() => {
   flex-direction: column;
   gap: 12px;
   align-items: flex-start;
+}
+
+.predict-submit__model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.predict-submit__model-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-weight: 600;
+}
+
+.predict-submit__model-current {
+  color: var(--ant-color-text-secondary, var(--theme-text-secondary));
+  font-weight: 400;
+}
+
+.predict-submit__model-panel {
+  margin-top: 12px;
+}
+
+.predict-submit__checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.predict-submit__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.predict-submit__check.is-ready {
+  color: var(--ant-color-success, #389e0d);
+}
+
+.predict-submit__check.is-missing {
+  color: var(--ant-color-warning-text, #ad6800);
+}
+
+.predict-submit__check-state {
+  font-weight: 600;
 }
 </style>
