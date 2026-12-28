@@ -1648,6 +1648,7 @@ export default {
     dataSpaceTabSimulation: '模拟与报告',
     dataSpaceTargetStructuresTitle: '靶点库蛋白结构',
     dataSpaceTargetPocketsTitle: '靶点库结合口袋',
+    dataSpaceTargetLibraryLoadFailed: '靶点库结构与口袋加载失败，请重试；任务与上传产物不受影响。',
     dataSpaceArtifactSectionTitle: '任务与上传产物',
     dataSpaceViewStructure: '查看',
     dataSpaceRenameStructureTitle: '重命名蛋白结构',
