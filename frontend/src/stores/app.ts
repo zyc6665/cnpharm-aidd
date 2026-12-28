@@ -32,10 +32,23 @@ export const useAppStore = defineStore('app', () => {
   const theme = ref<Theme>(getInitialTheme())
   const collapsed = ref(false)
   const loading = ref(false)
+  /**
+   * 管理后台需要更宽的内容区，进入 /admin 时自动收起全局导航。
+   * 这里刻意不改写持久化的 `collapsed` 偏好：刷新或关闭标签页时若把管理区的
+   * 临时折叠态写进 localStorage，会永久覆盖用户在普通工作区选择的展开状态。
+   * 管理区改用独立、不持久化的有效折叠态：`adminCollapsedOverride ?? true`；
+   * 离开 /admin 时清空，自然恢复持久化的 `collapsed`。
+   */
+  const adminLayoutActive = ref(false)
+  const adminCollapsedOverride = ref<boolean | null>(null)
 
   // Getters
   const isDark = computed(() => theme.value === 'dark')
-  const isCollapsed = computed(() => collapsed.value)
+  const isCollapsed = computed(() =>
+    adminLayoutActive.value
+      ? (adminCollapsedOverride.value ?? true)
+      : collapsed.value
+  )
 
   // Actions
   const setLocale = (newLocale: Locale) => {
@@ -62,11 +75,31 @@ export const useAppStore = defineStore('app', () => {
   }
 
   const setCollapsed = (value: boolean) => {
+    // 管理区内的手动切换只改本次会话的覆盖态，不污染持久化偏好。
+    if (adminLayoutActive.value) {
+      adminCollapsedOverride.value = value
+      return
+    }
     collapsed.value = value
   }
 
   const toggleCollapsed = () => {
+    if (adminLayoutActive.value) {
+      adminCollapsedOverride.value = !isCollapsed.value
+      return
+    }
     collapsed.value = !collapsed.value
+  }
+
+  const enterAdminLayout = () => {
+    if (adminLayoutActive.value) return
+    adminLayoutActive.value = true
+    adminCollapsedOverride.value = null
+  }
+
+  const exitAdminLayout = () => {
+    adminLayoutActive.value = false
+    adminCollapsedOverride.value = null
   }
 
   const setLoading = (value: boolean) => {
@@ -79,6 +112,8 @@ export const useAppStore = defineStore('app', () => {
     theme,
     collapsed,
     loading,
+    adminLayoutActive,
+    adminCollapsedOverride,
     // Getters
     isDark,
     isCollapsed,
@@ -89,6 +124,8 @@ export const useAppStore = defineStore('app', () => {
     toggleTheme,
     setCollapsed,
     toggleCollapsed,
+    enterAdminLayout,
+    exitAdminLayout,
     setLoading
   }
 }, {

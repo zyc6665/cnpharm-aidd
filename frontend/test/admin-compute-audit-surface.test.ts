@@ -140,7 +140,10 @@ test('算力页只读，不提供卡位状态上报入口', () => {
   assert.equal(page.includes('getGpuSlotOverview'), true)
   assert.equal(page.includes('listGpuAllocations'), true)
   assert.equal(page.includes('DRP_NODE_SLOTS_YAML'), false)
-  assert.equal(page.includes("t('admin.compute.emptyState')"), true)
+  // 未接入 / 已接入但空闲 / 读取失败三态显式区分。
+  assert.equal(page.includes("t('admin.compute.unconfiguredTitle')"), true)
+  assert.equal(page.includes("t('admin.compute.idleTitle')"), true)
+  assert.equal(page.includes("t('admin.compute.loadError')"), true)
 })
 
 test('审计页分页 page_size 有 100 上限且经 domain 统一收敛', async () => {
