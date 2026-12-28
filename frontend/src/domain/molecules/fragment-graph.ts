@@ -422,8 +422,33 @@ function sortedUnique(indices: number[]): number[] {
   return [...new Set(indices)].sort((a, b) => a - b)
 }
 
+export function isHeavyAtom(atom: Pick<FragmentAtom, 'element'>): boolean {
+  return atom.element.toUpperCase() !== 'H'
+}
+
+/**
+ * 过滤掉显式氢原子及其相连键，同时严格保留每个重原子在原文件中的 0 基 index。
+ * 这样画板完全不显示 H，局部重对接传给后端的 atoms_to_dock 也不会发生下标偏移。
+ */
+export function filterHeavySubgraph<
+  TAtom extends { index: number; element: string },
+  TBond extends { a: number; b: number; order: number }
+>(
+  atoms: TAtom[],
+  bonds: TBond[]
+): { atoms: TAtom[]; bonds: TBond[]; indexSet: Set<number> } {
+  const heavyAtoms = atoms.filter(atom => atom.element.toUpperCase() !== 'H')
+  const indexSet = new Set(heavyAtoms.map(atom => atom.index))
+  const heavyBonds = bonds.filter(bond => indexSet.has(bond.a) && indexSet.has(bond.b))
+  return { atoms: heavyAtoms, bonds: heavyBonds, indexSet }
+}
+
 export function findRingAtomIndices(mol: FragmentMolecule, seedIndex: number): number[] {
-  const neighbors = adjacency(mol)
+  const seedAtom = mol.atoms[seedIndex]
+  if (!seedAtom || !isHeavyAtom(seedAtom)) return []
+  const neighbors = adjacency(mol).map(list =>
+    list.filter(idx => mol.atoms[idx] && isHeavyAtom(mol.atoms[idx]!))
+  )
   const roots = neighbors[seedIndex]
   if (!roots) return []
   if (roots.length < 2) return [seedIndex]
@@ -477,11 +502,13 @@ export function findConnectedComponent(mol: FragmentMolecule, seedIndex: number)
 }
 
 export function exportSelectedFragmentSdf(mol: FragmentMolecule, selectedIndices: number[], originalFilename?: string): File {
-  const indices = sortedUnique(selectedIndices)
-  if (!indices.length) throw new Error('Select at least one atom to export a fragment.')
-  if (indices.some(i => !Number.isInteger(i) || i < 0 || i >= mol.atoms.length)) {
+  const rawIndices = sortedUnique(selectedIndices)
+  if (!rawIndices.length) throw new Error('Select at least one heavy atom to export a fragment.')
+  if (rawIndices.some(i => !Number.isInteger(i) || i < 0 || i >= mol.atoms.length)) {
     throw new Error('Selected atom index is outside the molecule.')
   }
+  const indices = rawIndices.filter(i => isHeavyAtom(mol.atoms[i]!))
+  if (!indices.length) throw new Error('Select at least one heavy atom to export a fragment.')
   const position = new Map(indices.map((index, i) => [index, i + 1]))
   const bonds = mol.bonds.filter(({ a, b }) => position.has(a) && position.has(b))
   if (indices.length > 999 || bonds.length > 999) throw new Error('V2000 supports at most 999 atoms and 999 bonds.')

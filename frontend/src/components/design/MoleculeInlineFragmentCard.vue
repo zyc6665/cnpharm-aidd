@@ -17,7 +17,7 @@
         <!-- Bonds -->
         <g class="bonds">
           <line
-            v-for="(bond, index) in bonds"
+            v-for="(bond, index) in heavyGraph.bonds"
             :key="`bond-${index}`"
             :x1="atomCoords[bond.a]?.x"
             :y1="atomCoords[bond.a]?.y"
@@ -30,7 +30,7 @@
         </g>
         <!-- Atoms -->
         <g class="atoms">
-          <g v-for="atom in atoms" :key="`atom-${atom.index}`">
+          <g v-for="atom in heavyGraph.atoms" :key="`atom-${atom.index}`">
             <!-- Selection halo -->
             <circle
               v-if="isSelected(atom.index)"
@@ -48,7 +48,7 @@
             />
             <!-- Atom label (only for small molecules) -->
             <text
-              v-if="atoms.length <= 32 && atom.isHetero"
+              v-if="heavyGraph.atoms.length <= 32 && atom.isHetero"
               :x="atomCoords[atom.index]?.x"
               :y="(atomCoords[atom.index]?.y ?? 0) + 1"
               class="atom-label"
@@ -90,6 +90,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { filterHeavySubgraph } from '@/domain/molecules/fragment-graph'
 
 export interface InlineFragmentAtom {
   index: number
@@ -111,7 +112,7 @@ const props = withDefaults(
     atoms: InlineFragmentAtom[]
     bonds: InlineFragmentBond[]
     selectedIndices: number[]
-    mode: 'fragment' | 'linking' | 'dock'
+    mode: 'fragment' | 'linking' | 'dock' | 'template'
     disabled?: boolean
   }>(),
   {
@@ -129,15 +130,18 @@ const safeT = (key: string, fallback: string): string => {
   return typeof te === 'function' && te(key) ? t(key) : fallback
 }
 
+const heavyGraph = computed(() => filterHeavySubgraph(props.atoms, props.bonds))
+
 const isSelected = (index: number): boolean => {
   return props.selectedIndices.includes(index)
 }
 
 const atomCoords = computed(() => {
-  if (props.atoms.length === 0) return {}
+  const atoms = heavyGraph.value.atoms
+  if (atoms.length === 0) return {}
 
-  const xValues = props.atoms.map(a => a.x2d)
-  const yValues = props.atoms.map(a => a.y2d)
+  const xValues = atoms.map(a => a.x2d)
+  const yValues = atoms.map(a => a.y2d)
   const minX = Math.min(...xValues)
   const maxX = Math.max(...xValues)
   const minY = Math.min(...yValues)
@@ -148,7 +152,7 @@ const atomCoords = computed(() => {
   const scale = 80 / Math.max(rangeX, rangeY)
 
   const coords: Record<number, { x: number; y: number }> = {}
-  props.atoms.forEach(atom => {
+  atoms.forEach(atom => {
     coords[atom.index] = {
       x: 50 + (atom.x2d - minX - rangeX / 2) * scale,
       y: 50 + (atom.y2d - minY - rangeY / 2) * scale
@@ -163,29 +167,41 @@ const svgViewBox = computed(() => '0 0 100 100')
 const modeColor = computed(() => {
   if (props.mode === 'fragment') return 'blue'
   if (props.mode === 'linking') return 'purple'
+  if (props.mode === 'template') return 'green'
   return 'orange'
 })
 
 const modeLabel = computed(() => {
   if (props.mode === 'fragment') return safeT('modelParams.options.generationModeFragment', '保留片段')
   if (props.mode === 'linking') return safeT('modelParams.options.generationModeLinking', '片段连接')
+  if (props.mode === 'template') return safeT('screening.config.templateCoreTag', '模板母核')
   return safeT('modelParams.options.generationModeDock', '待对接原子')
 })
 
 const atomCountLabel = computed(() => {
-  const total = props.atoms.length
-  const selected = props.selectedIndices.length
+  const total = heavyGraph.value.atoms.length
+  const selected = props.selectedIndices.filter(idx => heavyGraph.value.indexSet.has(idx)).length
   const hasTe = typeof te === 'function'
   if (props.mode === 'dock' && selected === 0) {
     return hasTe && te('design.molecule.dockWholeSummary')
       ? t('design.molecule.dockWholeSummary', { total })
-      : `全配体对接（${total} 个原子）`
+      : `全配体对接（${total} 个重原子）`
   }
-  const key = props.mode === 'dock' ? 'design.molecule.dockSummary' : 'design.molecule.keptSummary'
+  if (props.mode === 'template' && selected === 0) {
+    return hasTe && te('screening.config.templateAutoMcsSummary')
+      ? t('screening.config.templateAutoMcsSummary', { total })
+      : `自动 MCS（${total} 个重原子）`
+  }
+  const key =
+    props.mode === 'dock'
+      ? 'design.molecule.dockSummary'
+      : props.mode === 'template'
+        ? 'screening.config.templateCoreSummary'
+        : 'design.molecule.keptSummary'
   if (hasTe && te(key)) {
     return t(key, { selected, total })
   }
-  return `共 ${total} 个原子 · 已选 ${selected} 个`
+  return `共 ${total} 个重原子 · 已选 ${selected} 个`
 })
 
 const selectedIndicesPreview = computed(() => {
@@ -199,6 +215,7 @@ const selectedIndicesPreview = computed(() => {
 const openButtonLabel = computed(() => {
   if (props.mode === 'fragment') return safeT('design.molecule.openSketchFragment', '在画板中选择保留片段')
   if (props.mode === 'linking') return safeT('design.molecule.openSketchLinking', '在画板中选择两个片段')
+  if (props.mode === 'template') return safeT('screening.config.openSketchTemplate', '在画板中选择母核骨架')
   return safeT('design.molecule.openSketchDock', '在画板中选择对接原子')
 })
 

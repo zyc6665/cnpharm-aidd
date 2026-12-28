@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message, type UploadFile } from 'ant-design-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import { getFileDetail, uploadFile } from '@/api/files'
+import { extractSubstructureSmarts } from '@/api/chemistry'
 import { getAllProjectArtifacts } from '@/api/artifacts'
 import { submitToolTask } from '@/api/screening'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
@@ -136,6 +137,14 @@ const templateLigandSource = ref<'upload' | 'project'>('upload')
 const selectedTemplateArtifactId = ref('')
 const templateMode = ref<TemplateDockMode>(TEMPLATE_DOCK_DEFAULTS.template_mode)
 const coreSmarts = ref(TEMPLATE_DOCK_DEFAULTS.core_smarts)
+const templateLigandMolecule = ref<FragmentMolecule | null>(null)
+const templateLigandParsing = ref(false)
+const templateCoreIndices = ref<number[]>([])
+const templateSketchOpen = ref(false)
+const templateSmartsLoading = ref(false)
+const templateSmartsError = ref('')
+const templateLigandSequence = useRequestSequence()
+const templateSmartsSequence = useRequestSequence()
 const maxCoreRmsd = ref<number | null>(TEMPLATE_DOCK_DEFAULTS.max_core_rmsd)
 const templateNumConfs = ref<number | null>(TEMPLATE_DOCK_DEFAULTS.template_num_confs)
 const cnnScoring = ref<GninaCnnScoring>(TEMPLATE_DOCK_DEFAULTS.cnn_scoring)
@@ -550,8 +559,15 @@ watch(templateLigandSource, source => {
   if (source === 'upload') {
     selectedTemplateArtifactId.value = ''
   } else {
+    templateLigandSequence.next()
+    templateSmartsSequence.next()
     templateLigandFile.value = null
     templateLigandName.value = ''
+    templateLigandMolecule.value = null
+    templateLigandParsing.value = false
+    templateCoreIndices.value = []
+    templateSmartsLoading.value = false
+    templateSmartsError.value = ''
   }
 })
 
@@ -935,6 +951,7 @@ const dockLigandCentroid = ref<{ x: number; y: number; z: number } | null>(null)
 const dockLigandParsing = ref(false)
 const dockLigandError = ref('')
 const dockAtomsToDock = ref('')
+const dockManualAtomsOpen = ref(false)
 const dockSketchOpen = ref(false)
 const dockLigandSequence = useRequestSequence()
 let parsedDockLigandFile: File | null = null
@@ -949,6 +966,7 @@ function resetDockLigandInputs(): void {
   dockLigandError.value = ''
   dockLigandParsing.value = false
   dockAtomsToDock.value = ''
+  dockManualAtomsOpen.value = false
   parsedDockLigandFile = null
 }
 
@@ -1675,12 +1693,68 @@ function handleTemplateLigandUpload(file: File): boolean {
   }
   templateLigandFile.value = file
   templateLigandName.value = file.name
+  templateCoreIndices.value = []
+  templateSmartsError.value = ''
+  templateSmartsSequence.next()
+  void parseTemplateLigandFile(file)
   return false
 }
 
+async function parseTemplateLigandFile(file: File): Promise<void> {
+  const seq = templateLigandSequence.next()
+  templateLigandMolecule.value = null
+  templateLigandParsing.value = true
+  try {
+    const text = await file.text()
+    if (!templateLigandSequence.isCurrent(seq) || templateLigandFile.value !== file) return
+    const prepared = await parseAndNormalizeLigandUpload(file, text)
+    if (!templateLigandSequence.isCurrent(seq) || templateLigandFile.value !== file) return
+    templateLigandMolecule.value = prepared?.molecule ?? null
+  } catch {
+    if (templateLigandSequence.isCurrent(seq) && templateLigandFile.value === file) {
+      templateLigandMolecule.value = null
+    }
+  } finally {
+    if (templateLigandSequence.isCurrent(seq) && templateLigandFile.value === file) {
+      templateLigandParsing.value = false
+    }
+  }
+}
+
+async function handleTemplateSketchConfirm(payload: { selectedIndices: number[]; exportedFile: File | null }): Promise<void> {
+  const file = templateLigandFile.value
+  if (!file || !payload.selectedIndices.length) return
+  templateCoreIndices.value = [...payload.selectedIndices]
+  templateSmartsError.value = ''
+  templateSmartsLoading.value = true
+  const seq = templateSmartsSequence.next()
+  try {
+    const res = await extractSubstructureSmarts(file, payload.selectedIndices)
+    if (!templateSmartsSequence.isCurrent(seq) || templateLigandFile.value !== file) return
+    coreSmarts.value = res.data.smarts
+    templateCoreIndices.value = res.data.selected_heavy_indices
+    message.success(t('screening.config.templateSmartsGenerated'))
+  } catch (err) {
+    if (!templateSmartsSequence.isCurrent(seq) || templateLigandFile.value !== file) return
+    const detail = err instanceof Error ? err.message : ''
+    templateSmartsError.value = detail || t('screening.config.templateSmartsFailed')
+  } finally {
+    if (templateSmartsSequence.isCurrent(seq)) {
+      templateSmartsLoading.value = false
+    }
+  }
+}
+
 function clearTemplateLigand(): void {
+  templateLigandSequence.next()
+  templateSmartsSequence.next()
   templateLigandFile.value = null
   templateLigandName.value = ''
+  templateLigandMolecule.value = null
+  templateLigandParsing.value = false
+  templateCoreIndices.value = []
+  templateSmartsLoading.value = false
+  templateSmartsError.value = ''
   pharmacophoreFilter.value = false
 }
 
@@ -2727,9 +2801,31 @@ const visibleParamFields = computed(() =>
           </a-form-item>
 
           <a-form-item v-if="templateMode === 'mcs'" :label="t('screening.config.coreSmarts')" data-testid="screen-template-core-smarts">
+            <MoleculeInlineFragmentCard
+              v-if="templateLigandMolecule && !templateLigandParsing"
+              class="screen-config__template-card"
+              :filename="templateLigandName || templateLigandMolecule.name"
+              :atoms="templateLigandMolecule.atoms"
+              :bonds="templateLigandMolecule.bonds"
+              :selected-indices="templateCoreIndices"
+              mode="template"
+              :disabled="submitting || templateSmartsLoading"
+              @open-sketch="templateSketchOpen = true"
+            />
+            <p v-if="templateSmartsLoading" class="screen-config__hint" data-testid="screen-template-smarts-loading">
+              {{ t('screening.config.templateSmartsGenerating') }}
+            </p>
+            <a-alert
+              v-if="templateSmartsError"
+              type="warning"
+              show-icon
+              class="screen-config__smarts-alert"
+              :message="templateSmartsError"
+              data-testid="screen-template-smarts-error"
+            />
             <a-input
               v-model:value="coreSmarts"
-              :disabled="submitting"
+              :disabled="submitting || templateSmartsLoading"
               :placeholder="t('screening.config.coreSmartsPlaceholder')"
               data-testid="screen-template-core-smarts-input"
             />
@@ -2837,18 +2933,31 @@ const visibleParamFields = computed(() =>
             />
             <a-alert v-if="dockLigandError || (unsupportedDockHandoff && !dockLigandUpload)" type="warning" show-icon :message="dockLigandError || t('screening.config.lddmCsvUnsupported')" />
             <div class="screen-config__atoms-field">
-              <label class="screen-config__atoms-label" for="screen-dock-atoms">{{ t('design.molecule.atomsToDock') }}</label>
-              <a-input
-                id="screen-dock-atoms"
-                v-model:value="dockAtomsToDock"
-                :disabled="submitting"
-                :status="dockAtomsInvalid ? 'error' : undefined"
-                placeholder="0 1 2"
-                data-testid="screen-dock-atoms-input"
-              />
-              <span class="screen-config__hint">
-                {{ t(dockAtomsInvalid ? dockAtomsErrorKey : 'design.molecule.atomsToDockHint') }}
-              </span>
+              <div class="screen-config__atoms-toggle">
+                <a-button
+                  type="link"
+                  size="small"
+                  class="screen-config__atoms-toggle-btn"
+                  data-testid="screen-dock-atoms-toggle"
+                  @click="dockManualAtomsOpen = !dockManualAtomsOpen"
+                >
+                  {{ t('screening.config.manualAtomsToggle') }}
+                </a-button>
+              </div>
+              <template v-if="dockManualAtomsOpen || dockAtomsInvalid">
+                <label class="screen-config__atoms-label" for="screen-dock-atoms">{{ t('design.molecule.atomsToDock') }}</label>
+                <a-input
+                  id="screen-dock-atoms"
+                  v-model:value="dockAtomsToDock"
+                  :disabled="submitting"
+                  :status="dockAtomsInvalid ? 'error' : undefined"
+                  placeholder="0 1 2"
+                  data-testid="screen-dock-atoms-input"
+                />
+                <span class="screen-config__hint">
+                  {{ t(dockAtomsInvalid ? dockAtomsErrorKey : 'design.molecule.atomsToDockHint') }}
+                </span>
+              </template>
             </div>
           </a-form-item>
 
@@ -3241,6 +3350,15 @@ const visibleParamFields = computed(() =>
       mode="dock"
       @confirm="handleDockSketchConfirm"
     />
+
+    <FragmentSketchModal
+      v-if="isTemplateDock && templateMode === 'mcs'"
+      v-model:open="templateSketchOpen"
+      :molecule="templateLigandMolecule"
+      :selected-indices="templateCoreIndices"
+      mode="template"
+      @confirm="handleTemplateSketchConfirm"
+    />
   </main>
 </template>
 
@@ -3342,5 +3460,19 @@ const visibleParamFields = computed(() =>
 
 .screen-config__atoms-label {
   font-weight: 500;
+}
+
+.screen-config__atoms-toggle {
+  display: flex;
+  align-items: center;
+}
+
+.screen-config__atoms-toggle-btn {
+  padding-left: 0;
+}
+
+.screen-config__template-card,
+.screen-config__smarts-alert {
+  margin-bottom: 10px;
 }
 </style>
