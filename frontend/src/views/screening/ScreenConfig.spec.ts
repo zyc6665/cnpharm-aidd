@@ -2656,6 +2656,8 @@ describe('ScreenConfig template sketch and RDKit core SMARTS', () => {
     await wrapper.find('[data-testid="screen-template-smarts-undo"]').trigger('click')
     await flushPromises()
     expect((input.element as HTMLInputElement).value).toBe('c1ccncc1')
+    const modalsAfterUndo = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    expect(modalsAfterUndo[modalsAfterUndo.length - 1]!.props('selectedIndices')).toEqual([])
   })
 
   it('surfaces backend 422 detail via buildErrorDisplayMessage on SMARTS failure', async () => {
