@@ -66,13 +66,27 @@
         </span>
       </section>
 
-      <a-alert
+      <div
         v-if="tableMissing"
-        type="warning"
-        show-icon
-        :message="t('design.results.tableMissing')"
+        class="results-table-missing"
         data-testid="results-table-missing"
-      />
+      >
+        <a-alert
+          type="warning"
+          show-icon
+          :message="tableMissingMessage"
+          :description="t('design.results.tableMissingDescription')"
+        />
+        <details
+          class="results-table-missing__diagnostics"
+          data-testid="results-table-missing-diagnostics"
+        >
+          <summary>{{ t('design.results.tableMissingDiagnostics') }}</summary>
+          <p class="results-table-missing__technical">
+            {{ t('design.results.tableMissingTechnical', { type: 'molecule_table' }) }}
+          </p>
+        </details>
+      </div>
 
       <template v-if="columns.length">
         <section class="results-filters" data-testid="results-filters">
@@ -955,6 +969,11 @@
   const sequenceColumn = computed(() => findColumn([/sequence/i, /序列/i]))
   const moleculeIdColumn = computed(() => findColumn([/^(molecule_id|ligand_id|compound_id|id)$/i]))
   const isPeptideResult = computed(() => Boolean(sequenceColumn.value) && !smilesColumn.value)
+  const tableMissingMessage = computed(() =>
+    isPeptideResult.value
+      ? t('design.results.tableMissingPeptide')
+      : t('design.results.tableMissingMolecule')
+  )
   const toolSlug = computed(() => detail.value?.tool_slug ?? taskDetail.value?.tool_slug)
   const canStartGeneration = computed(() =>
     isTerminal.value && detail.value?.project_id && !isPeptideResult.value &&
@@ -2818,5 +2837,29 @@
     .results-viewer__stage {
       height: 360px;
     }
+  }
+
+  .results-table-missing {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .results-table-missing__diagnostics {
+    padding: 8px 12px;
+    border: 1px dashed @border-color;
+    border-radius: 8px;
+    background: @surface-sunken;
+    color: @text-secondary;
+    font-size: @font-size-xs;
+
+    summary {
+      cursor: pointer;
+    }
+  }
+
+  .results-table-missing__technical {
+    margin: 8px 0 0;
+    font-family: @font-family-mono;
   }
 </style>
