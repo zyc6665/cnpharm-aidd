@@ -2,7 +2,37 @@
   <main class="candidate-detail-page">
     <AppPageHeader :title="candidateTitle" :subtitle="t('candidates.subtitle')">
       <template #actions>
-        <a-space>
+        <a-space wrap>
+          <span
+            v-if="sourceSetLabel"
+            class="candidate-provenance"
+            data-testid="candidate-source-set"
+          >
+            {{ sourceSetLabel }}
+          </span>
+          <router-link v-if="candidate?.project_id" :to="`/projects/${candidate.project_id}`">
+            <a-button data-testid="candidate-project-link">{{ t('candidates.detail.projectLink') }}</a-button>
+          </router-link>
+          <router-link v-if="sourceSetId" :to="`/candidate-sets/${encodeURIComponent(sourceSetId)}`">
+            <a-button data-testid="candidate-back-set">{{ t('candidates.detail.backToSet') }}</a-button>
+          </router-link>
+          <template v-if="siblingItems.length > 1">
+            <router-link v-if="previousSibling" :to="candidateSiblingRoute(previousSibling.candidate_id)">
+              <a-button data-testid="candidate-sibling-prev">{{ t('candidates.detail.previousSibling') }}</a-button>
+            </router-link>
+            <a-button v-else disabled data-testid="candidate-sibling-prev">
+              {{ t('candidates.detail.previousSibling') }}
+            </a-button>
+            <span class="candidate-sibling-position" data-testid="candidate-sibling-position">
+              {{ siblingPosition }}
+            </span>
+            <router-link v-if="nextSibling" :to="candidateSiblingRoute(nextSibling.candidate_id)">
+              <a-button data-testid="candidate-sibling-next">{{ t('candidates.detail.nextSibling') }}</a-button>
+            </router-link>
+            <a-button v-else disabled data-testid="candidate-sibling-next">
+              {{ t('candidates.detail.nextSibling') }}
+            </a-button>
+          </template>
           <a-button :loading="loading" data-testid="candidate-refresh" @click="loadCandidate">
             {{ t('common.refresh') }}
           </a-button>
@@ -172,14 +202,14 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, onMounted, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import AppDescriptionList from '@/components/common/AppDescriptionList.vue'
   import Smiles2DCell from '@/components/tasks/Smiles2DCell.vue'
-  import { getCandidate } from '@/api/compounds'
+  import { getCandidate, getCandidateSet, listCandidateSetItems } from '@/api/compounds'
   import { listCandidateResults } from '@/api/results'
   import {
     PROPERTY_COLUMNS,
@@ -187,7 +217,7 @@
     formatPropertyValue,
     readPropertyValue
   } from '@/domain/compounds'
-  import type { Candidate, ProjectResultSummary } from '@/types/compounds'
+  import type { Candidate, CandidateSetItem, ProjectResultSummary } from '@/types/compounds'
   import { formatNullable, humanizeKey, formatDateTimeOrDash } from '@/domain/common/format'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
 
@@ -195,15 +225,75 @@
   const { t } = useI18n()
 
   const candidateId = computed(() => String(route.params.candidateId || ''))
+  const sourceSetId = computed(() =>
+    typeof route.query.set_id === 'string' ? route.query.set_id.trim() : ''
+  )
+  const sourceSetName = ref(
+    typeof route.query.set_name === 'string' ? route.query.set_name.trim() : ''
+  )
+  const siblingItems = ref<CandidateSetItem[]>([])
+  const siblingIndex = computed(() =>
+    siblingItems.value.findIndex(item => item.candidate_id === candidateId.value)
+  )
+  const previousSibling = computed(() =>
+    siblingIndex.value > 0 ? siblingItems.value[siblingIndex.value - 1] ?? null : null
+  )
+  const nextSibling = computed(() =>
+    siblingIndex.value >= 0 && siblingIndex.value < siblingItems.value.length - 1
+      ? siblingItems.value[siblingIndex.value + 1] ?? null
+      : null
+  )
+  const siblingPosition = computed(() =>
+    siblingIndex.value >= 0 ? `${siblingIndex.value + 1} / ${siblingItems.value.length}` : ''
+  )
+  const sourceSetLabel = computed(() => {
+    if (!sourceSetId.value) return ''
+    return t('candidates.detail.sourceSet', {
+      name: sourceSetName.value || sourceSetId.value
+    })
+  })
+
+  function candidateSiblingRoute(id: string): string {
+    const params = new URLSearchParams()
+    const projectId = candidate.value?.project_id
+    if (projectId) params.set('project_id', projectId)
+    if (sourceSetId.value) params.set('set_id', sourceSetId.value)
+    if (sourceSetName.value) params.set('set_name', sourceSetName.value)
+    const query = params.toString()
+    return `/candidates/${encodeURIComponent(id)}${query ? `?${query}` : ''}`
+  }
 
   /**
-   * 化合物详情页拿不到所属项目，跳转时必须带上候选物的 `project_id`，
-   * 否则 P-13 的「返回数据资产」会退化成死链。
+   * 化合物详情页拿不到所属项目，跳转时必须带上候选物的 `project_id` 与来源候选集上下文，
+   * 否则「返回数据资产 / 返回候选集」会退化成死链。
    */
   function compoundRoute(compoundId: string): string {
     const projectId = candidate.value?.project_id
+    const params = new URLSearchParams()
+    if (projectId) params.set('project_id', projectId)
+    if (sourceSetId.value) params.set('candidate_set_id', sourceSetId.value)
+    if (sourceSetName.value) params.set('candidate_set_name', sourceSetName.value)
+    if (candidateId.value) params.set('candidate_id', candidateId.value)
     const base = `/compounds/${encodeURIComponent(compoundId)}`
-    return projectId ? `${base}?project_id=${encodeURIComponent(projectId)}` : base
+    const query = params.toString()
+    return query ? `${base}?${query}` : base
+  }
+
+  async function loadSetContext(): Promise<void> {
+    if (!sourceSetId.value) {
+      siblingItems.value = []
+      return
+    }
+    try {
+      const [setResponse, itemsResponse] = await Promise.all([
+        getCandidateSet(sourceSetId.value),
+        listCandidateSetItems(sourceSetId.value, { page: 1, page_size: 200 })
+      ])
+      if (!sourceSetName.value) sourceSetName.value = setResponse.data.name || ''
+      siblingItems.value = itemsResponse.data.items ?? []
+    } catch {
+      siblingItems.value = []
+    }
   }
 
   function resultRoute(taskId: string): string {
@@ -314,6 +404,13 @@
   onMounted(() => {
     void loadCandidate()
     void loadResults()
+    void loadSetContext()
+  })
+
+  watch(candidateId, () => {
+    void loadCandidate()
+    void loadResults()
+    void loadSetContext()
   })
 </script>
 
@@ -328,6 +425,18 @@
 
   .candidate-alert {
     margin-bottom: @spacing-lg;
+  }
+
+  .candidate-provenance {
+    align-self: center;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .candidate-sibling-position {
+    align-self: center;
+    color: @text-secondary;
+    font-size: @font-size-sm;
   }
 
   .candidate-section {

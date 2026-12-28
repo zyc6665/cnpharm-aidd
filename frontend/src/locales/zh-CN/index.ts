@@ -1651,7 +1651,12 @@ export default {
     detail: {
       title: '化合物详情',
       subtitle: '查看化合物结构、分子性质与相似化合物',
-      noStructure: '该化合物没有可渲染的结构'
+      noStructure: '该化合物没有可渲染的结构',
+      projectLink: '所属项目',
+      backToCandidateSet: '返回候选集',
+      backToCandidate: '返回候选物',
+      sourceCandidateSet: '来源候选集：{name}',
+      sourceCandidate: '来源：候选物'
     },
     tabs: {
       compounds: '化合物',
@@ -1853,7 +1858,12 @@ export default {
       relatedResult: '查看结果详情',
       noRelatedTask: '未关联任务',
       relatedResults: '相关计算结果',
-      noRelatedResults: '暂无关联此候选物的任务，可在设计页提交任务时选择该候选物'
+      noRelatedResults: '暂无关联此候选物的任务，可在设计页提交任务时选择该候选物',
+      sourceSet: '来源候选集：{name}',
+      projectLink: '所属项目',
+      backToSet: '返回候选集',
+      previousSibling: '上一条',
+      nextSibling: '下一条'
     },
     resultColumns: {
       name: '任务',
@@ -1876,7 +1886,11 @@ export default {
       pickHint: '从左侧候选物列表中选择要对比的对象',
       empty: '未选择候选物',
       rowHeader: '性质',
-      exportEmpty: '没有可导出的对比数据'
+      exportEmpty: '没有可导出的对比数据',
+      goCompare: '对比选中 ({count})',
+      diffOnly: '仅看差异项',
+      noDiff: '所选候选物在所有对比项上均一致，暂无差异项',
+      backToCandidates: '返回候选物列表'
     },
     set: {
       title: '候选集详情',
@@ -2029,6 +2043,7 @@ export default {
     backToProject: '返回项目总览',
     appendOnlyNotice: '决策记录仅支持新增，不可修改或删除',
     appendOnlyDescription: '如需更正，请追加一条新的决策记录并说明原因，历史记录会一并保留。',
+    rulesSummary: '规则说明与当前阶段',
     create: '记录一次决策',
     filterPoint: '按决策点筛选',
     timeline: {
@@ -2043,6 +2058,7 @@ export default {
       collapse: '收起成员快照',
       basisTasks: '依据任务',
       basisMetrics: '依据指标',
+      evidenceLinks: '证据链接',
       noBasisTasks: '未关联依据任务',
       noBasisMetrics: '未记录依据指标'
     },

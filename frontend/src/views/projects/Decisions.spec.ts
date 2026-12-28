@@ -397,6 +397,23 @@ describe('决策记录页 P-39', () => {
     expect(link.attributes('href')).toContain(taskId)
   })
 
+  it('U31 决策页优先展示最新决策与证据链接，规则说明默认折叠', async () => {
+    const wrapper = await mountPage()
+
+    const html = wrapper.html()
+    expect(html.indexOf('decisions-timeline')).toBeGreaterThan(-1)
+    expect(html.indexOf('decisions-timeline')).toBeLessThan(html.indexOf('decisions-rules'))
+
+    const rules = wrapper.get('[data-testid="decisions-rules"]')
+    expect(rules.attributes('open')).toBeUndefined()
+    expect(rules.find('[data-testid="decisions-append-only-notice"]').exists()).toBe(true)
+    expect(rules.find('[data-testid="decisions-stage"]').exists()).toBe(true)
+
+    const evidence = wrapper.get('[data-testid="decisions-record-evidence"]')
+    expect(evidence.findAll('[data-testid="decisions-record-evidence-link"]')).toHaveLength(1)
+    expect(evidence.text()).toContain('task-1')
+  })
+
   it('决策记录保持只读：记录与明细里没有编辑/删除入口', async () => {
     const wrapper = await mountPage()
     await wrapper.get('[data-testid="decisions-record-toggle"]').trigger('click')
