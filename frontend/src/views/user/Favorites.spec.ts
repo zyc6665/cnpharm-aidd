@@ -8,9 +8,12 @@ import i18n from '@/locales'
 import type { Tool } from '@/types/models'
 
 const pushMock = vi.fn()
+const replaceMock = vi.fn()
+const routeState = vi.hoisted(() => ({ query: {} as Record<string, unknown> }))
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRoute: () => routeState,
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -35,10 +38,11 @@ const stubs = {
   SkeletonList: { template: '<div />' },
   LoadingBar: { template: '<div />' },
   'a-input-search': { template: '<input />' },
+  'a-select': { props: ['value', 'options'], template: '<select><slot /></select>' },
   'a-card': { template: '<div><slot name="cover" /><slot /></div>' },
   'a-row': { template: '<div><slot /></div>' },
   'a-col': { template: '<div><slot /></div>' },
-  'a-card-meta': { template: '<div><slot name="description" /><slot /></div>' },
+  'a-card-meta': { props: ['title'], template: '<div><span>{{ title }}</span><slot name="description" /><slot /></div>' },
   'a-tag': { template: '<span><slot /></span>' },
   'a-tooltip': { template: '<div><slot /></div>' },
   'a-button': { template: '<button><slot /></button>' },
@@ -79,6 +83,9 @@ describe('Favorites usage statistics', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.mocked(getToolList).mockReset()
+    pushMock.mockReset()
+    replaceMock.mockReset()
+    routeState.query = {}
   })
 
   it('statistics 缺失时显示占位符而不是假零', async () => {
@@ -113,5 +120,47 @@ describe('Favorites usage statistics', () => {
     const stats = wrapper.find('.tool-stats')
     expect(stats.text()).toContain('1.2k')
     expect(stats.text()).not.toContain(EMPTY_DISPLAY)
+  })
+
+  it('从路由恢复搜索与分类筛选条件，并保留项目上下文', async () => {
+    routeState.query = { q: 'dock', category: 'molecular-docking', project_id: 'project-1' }
+    vi.mocked(getToolList).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: {
+        items: [
+          makeFavoriteTool({ id: 'tool-1', name: 'Dock Tool', category: 'molecular-docking' }),
+          makeFavoriteTool({ id: 'tool-2', name: 'Other Tool', category: 'visualization' }),
+        ],
+        total: 2,
+      },
+    } as never)
+    const wrapper = mount(Favorites, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Dock Tool')
+    expect(wrapper.text()).not.toContain('Other Tool')
+
+    await wrapper.get('[data-testid="favorites-back-to-tools"]').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith({
+      path: '/tools',
+      query: {
+        from: 'favorites',
+        q: 'dock',
+        category: 'molecular-docking',
+        project_id: 'project-1',
+      },
+    })
+  })
+
+  it('进入工具详情时带上来源与项目上下文', async () => {
+    routeState.query = { project_id: 'project-1' }
+    const wrapper = await mountFavorites(makeFavoriteTool({ id: 'tool-9' }))
+
+    await wrapper.find('.tool-card').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith({
+      path: '/tools/tool-9',
+      query: { from: 'favorites', project_id: 'project-1' },
+    })
   })
 })

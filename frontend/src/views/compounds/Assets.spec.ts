@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   getTaskList: vi.fn(),
   getProjectTargetLibrary: vi.fn(),
   updateStructure: vi.fn(),
+  getProjectOverview: vi.fn(),
 }))
 
 const feedback = vi.hoisted(() => ({
@@ -33,6 +34,10 @@ vi.mock('@/api/tasks', () => ({
 vi.mock('@/api/targets', () => ({
   getProjectTargetLibrary: api.getProjectTargetLibrary,
   updateStructure: api.updateStructure,
+}))
+
+vi.mock('@/api/projects', () => ({
+  getProjectOverview: api.getProjectOverview,
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -120,7 +125,7 @@ const stubs = {
   ATag: PassThrough,
   AEmpty: true,
   AppPageHeader: { template: '<div><slot name="actions" /><slot /></div>' },
-  AppEmptyState: true,
+  AppEmptyState: { template: '<div class="empty-state-stub"><slot /></div>' },
   AppInlineError: true,
   ProjectViewSwitcher: true,
   ProjectWorkspaceNav: true,
@@ -185,6 +190,9 @@ describe('Assets 数据空间产物重命名', () => {
     api.getProjectTargetLibrary.mockResolvedValue({ data: { structures: [], pockets: [] } })
     api.updateStructure.mockResolvedValue({
       data: { id: 'struct-1', protein_id: 'prot-1', source_type: 'IMPORTED', display_name: 'EGFR-3HTB', filename: '3htb.pdb' },
+    })
+    api.getProjectOverview.mockResolvedValue({
+      data: { project: { id: 'project-1', name: '项目', role: 'owner' } },
     })
     api.updateArtifact.mockResolvedValue({
       data: makeArtifact({ name: '新的 EGFR 口袋' }),
@@ -382,5 +390,39 @@ describe('Assets 数据空间产物重命名', () => {
     const wrapper = await mountLoadedAssets()
 
     expect(wrapper.find('[data-testid="assets-target-library-error"]').exists()).toBe(true)
+  })
+
+  it('同屏只保留一个主上传入口：非空态在页头、空态在空状态区', async () => {
+    const wrapper = await mountLoadedAssets()
+    expect(wrapper.find('[data-testid="assets-upload-artifact-open"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-empty-upload"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assets-format-hint"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    api.getAllProjectArtifacts.mockResolvedValue({ data: { items: [], total: 0 } })
+    const emptyWrapper = await mountLoadedAssets()
+    expect(emptyWrapper.find('[data-testid="assets-upload-artifact-open"]').exists()).toBe(false)
+    expect(emptyWrapper.find('[data-testid="assets-empty-upload"]').exists()).toBe(true)
+  })
+
+  it('无写权限时不展示上传、重命名等编辑操作并给出只读说明', async () => {
+    api.getProjectOverview.mockResolvedValue({
+      data: { project: { id: 'project-1', name: '项目', role: 'viewer' } },
+    })
+    const wrapper = await mountLoadedAssets()
+
+    expect(wrapper.find('[data-testid="assets-upload-artifact-open"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assets-rename-artifact-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assets-readonly-hint"]').exists()).toBe(true)
+    // 只读用户仍可下载产物。
+    expect(wrapper.text()).toContain('common.download')
+  })
+
+  it('项目概览请求失败时提示重试，而非静默误判为只读角色', async () => {
+    api.getProjectOverview.mockRejectedValue(new Error('500'))
+    const wrapper = await mountLoadedAssets()
+
+    expect(wrapper.find('[data-testid="assets-role-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-readonly-hint"]').exists()).toBe(false)
   })
 })
