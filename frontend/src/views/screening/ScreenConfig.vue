@@ -615,20 +615,31 @@ watch(templateLigandSource, source => {
   }
 })
 
+const selectedTemplateArtifactTargetKey = computed(() => {
+  const artifactId = selectedTemplateArtifactId.value
+  if (!artifactId) return ''
+  const artifact = projectLigandArtifacts.value.find(
+    item => item.latest_version?.id === artifactId || item.id === artifactId
+  )
+  if (!artifact) return ''
+  const target = resolveTemplateArtifactSource(artifact)
+  return target ? `${artifactId}|${target.url}|${target.filename}` : `${artifactId}|missing`
+})
+
 watch(
-  [templateLigandSource, selectedTemplateArtifactId, projectLigandArtifacts, isTemplateDock, templateMode],
-  async ([source, artifactId, artifacts, templateDock, mode]) => {
+  [templateLigandSource, selectedTemplateArtifactId, selectedTemplateArtifactTargetKey, isTemplateDock, templateMode],
+  async ([source, artifactId, targetKey, templateDock, mode]) => {
     if (source !== 'project' || !templateDock || mode !== 'mcs') return
     if (!artifactId) {
       resetTemplateSketchState()
       return
     }
+    if (!targetKey) return
     if (artifactId === loadedTemplateArtifactId && templateLigandSketchFile.value) return
-    const artifact = artifacts.find(
+    const artifact = projectLigandArtifacts.value.find(
       item => item.latest_version?.id === artifactId || item.id === artifactId
     )
-    if (!artifact) return
-    const target = resolveTemplateArtifactSource(artifact)
+    const target = artifact ? resolveTemplateArtifactSource(artifact) : null
     if (!target) {
       resetTemplateSketchState()
       templateLigandError.value = t('screening.config.templateLigandParseFailed')
@@ -1858,6 +1869,7 @@ function undoCoreSmartsOverwrite(): void {
   if (previousCoreSmarts.value === null) return
   coreSmarts.value = previousCoreSmarts.value
   previousCoreSmarts.value = null
+  templateCoreIndices.value = []
 }
 
 function clearTemplateLigand(): void {
