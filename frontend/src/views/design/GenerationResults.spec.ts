@@ -210,6 +210,22 @@ describe('GenerationResults', () => {
     mockTable(smilesOnlyTable)
   })
 
+  describe('U27 table-missing user-facing explanation', () => {
+    it('shows a user-facing result type explanation and folds molecule_table into diagnostics', async () => {
+      vi.mocked(findMoleculeTableArtifact).mockReturnValue(null)
+      const wrapper = await mountResults()
+
+      const block = wrapper.find('[data-testid="results-table-missing"]')
+      expect(block.exists()).toBe(true)
+      expect(block.find('.a-alert__message').text()).not.toContain('molecule_table')
+      expect(block.find('.a-alert__desc').text()).toBe(t('design.results.tableMissingDescription'))
+      const diagnostics = block.find('[data-testid="results-table-missing-diagnostics"]')
+      expect(diagnostics.exists()).toBe(true)
+      expect(diagnostics.find('summary').text()).toBe(t('design.results.tableMissingDiagnostics'))
+      expect(diagnostics.text()).toContain('molecule_table')
+    })
+  })
+
   describe('LDDM standard artifacts', () => {
     const ligandUrl = '/api/v1/artifacts/ligands/versions/v1/files/structure_file/download'
     const sdfRecord = (name: string) => `${name}\n  LDDM\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n`
