@@ -226,6 +226,8 @@ beforeEach(async () => {
   mocks.upload.mockResolvedValue({ data: { id: 'ligand' } })
   mocks.listArtifacts.mockResolvedValue({ data: { items: [] } })
   mocks.getArtifact.mockResolvedValue({ data: { id: 'artifact', latest_version: { id: 'v1', files: [] } } })
+  selectPocketSpy.mockClear()
+  handleRelayPocketSelectedSpy.mockClear()
   wrapper = mountPage()
   await flushPromises()
   await get('pick-pocket').trigger('click')

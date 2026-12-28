@@ -18,6 +18,8 @@ const listPocketsMock = vi.fn().mockResolvedValue({ data: { items: [] } })
 const submitToolTaskMock = vi.fn()
 const uploadFileMock = vi.fn()
 const getFileDetailMock = vi.fn()
+const extractSubstructureSmartsMock = vi.fn()
+const fetchProtectedFileTextMock = vi.fn()
 
 /**
  * example/gnina/tool-package/tool.yaml 中 gnina-docking 的 parameters_schema 允许键
@@ -99,6 +101,14 @@ vi.mock('@/api/targets', () => ({
 
 vi.mock('@/api/screening', () => ({
   submitToolTask: (...args: unknown[]) => submitToolTaskMock(...args)
+}))
+
+vi.mock('@/api/chemistry', () => ({
+  extractSubstructureSmarts: (...args: unknown[]) => extractSubstructureSmartsMock(...args)
+}))
+
+vi.mock('@/utils/protected-file-access', () => ({
+  fetchProtectedFileText: (...args: unknown[]) => fetchProtectedFileTextMock(...args)
 }))
 
 vi.mock('@/api/files', () => ({
@@ -2519,5 +2529,247 @@ describe('ScreenConfig toolchain Vina engine', () => {
     })
     expect(Object.keys(payload.inputBindings)).toHaveLength(0)
     expect(pushMock).toHaveBeenCalledWith('/tasks/task-toolchain/result')
+  })
+})
+
+describe('ScreenConfig template sketch and RDKit core SMARTS', () => {
+  const makeTextFile = (name: string, text: string): File => {
+    const file = new File([text], name)
+    Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) })
+    return file
+  }
+
+  const validBenzeneSdf = [
+    'Benzene',
+    '  RDKit          3D',
+    '',
+    '  6  6  0  0  0  0  0  0  0  0999 V2000',
+    '    1.4000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '    0.7000    1.2124    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '   -0.7000    1.2124    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '   -1.4000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '   -0.7000   -1.2124    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '    0.7000   -1.2124    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+    '  1  2  4  0',
+    '  2  3  4  0',
+    '  3  4  4  0',
+    '  4  5  4  0',
+    '  5  6  4  0',
+    '  6  1  4  0',
+    'M  END',
+    '$$$$',
+    ''
+  ].join('\n')
+
+  beforeEach(() => {
+    route.query = { project_id: 'p1' }
+    extractSubstructureSmartsMock.mockReset()
+    fetchProtectedFileTextMock.mockReset()
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: 'Demo', role: 'owner', status: 'active' }] }
+    })
+    listTargetsMock.mockResolvedValue({ data: { items: [] } })
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    getAllProjectArtifactsMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'art-tpl-1',
+            project_id: 'p1',
+            artifact_type: 'ligand_structure',
+            semantic_type: 'ligand_structure',
+            name: 'template-artifact.sdf',
+            latest_version: {
+              id: 'ver-1',
+              version: 1,
+              filename: 'template-artifact.sdf',
+              size_bytes: validBenzeneSdf.length,
+              sha256: 'abc',
+              status: 'ready',
+              created_at: '2026-12-28T00:00:00Z',
+              files: [
+                {
+                  id: 'af-1',
+                  role: 'structure_3d_sdf',
+                  file_id: 'file-tpl-1',
+                  is_primary: true,
+                  sort_order: 0,
+                  filename: 'template-artifact.sdf',
+                  download_url: '/api/v1/files/file-tpl-1/download'
+                }
+              ]
+            },
+            created_at: '2026-12-28T00:00:00Z',
+            updated_at: '2026-12-28T00:00:00Z'
+          }
+        ],
+        total: 1
+      }
+    })
+  })
+
+  async function openTemplateDock() {
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'gnina-docking' }
+    ]
+    const wrapper = mountPage()
+    await flushPromises()
+    const workflowGroup = wrapper.findAllComponents(ARadioGroupStub)[0]!
+    workflowGroup.vm.$emit('update:value', 'template-dock')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('fills coreSmarts from sketch confirm and supports undo overwrite', async () => {
+    extractSubstructureSmartsMock.mockResolvedValue({
+      data: {
+        smarts: '[#6]1:[#6]:[#6]:[#6]:[#6]:[#6]:1',
+        smiles: 'c1ccccc1',
+        selected_heavy_indices: [0, 1, 2, 3, 4, 5],
+        atom_count: 6,
+        heavy_atom_count: 6
+      }
+    })
+    const wrapper = await openTemplateDock()
+    await wrapper.find('[data-testid="screen-template-core-smarts-input"]').setValue('c1ccncc1')
+    const templateUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-template-ligand-upload')!
+    const templateFile = makeTextFile('template.sdf', validBenzeneSdf)
+    await (templateUpload.props('beforeUpload') as (f: File) => boolean)(templateFile)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(true)
+    const modals = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    modals[modals.length - 1]!.vm.$emit('confirm', {
+      selectedIndices: [0, 1, 2, 3, 4, 5],
+      exportedFile: null
+    })
+    await flushPromises()
+
+    expect(extractSubstructureSmartsMock).toHaveBeenCalledWith(templateFile, [0, 1, 2, 3, 4, 5])
+    const input = wrapper.find('[data-testid="screen-template-core-smarts-input"]')
+    expect((input.element as HTMLInputElement).value).toBe('[#6]1:[#6]:[#6]:[#6]:[#6]:[#6]:1')
+    expect(wrapper.find('[data-testid="screen-template-smarts-undo"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="screen-template-smarts-undo"]').trigger('click')
+    await flushPromises()
+    expect((input.element as HTMLInputElement).value).toBe('c1ccncc1')
+  })
+
+  it('surfaces backend 422 detail via buildErrorDisplayMessage on SMARTS failure', async () => {
+    const axiosErr = Object.assign(new Error('Request failed with status code 422'), {
+      isAxiosError: true,
+      response: { status: 422, data: { detail: '选区仅包含氢原子，请至少选择一个重原子' } }
+    })
+    extractSubstructureSmartsMock.mockRejectedValue(axiosErr)
+    const wrapper = await openTemplateDock()
+    const templateUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-template-ligand-upload')!
+    await (templateUpload.props('beforeUpload') as (f: File) => boolean)(
+      makeTextFile('template.sdf', validBenzeneSdf)
+    )
+    await flushPromises()
+
+    const modals = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    modals[modals.length - 1]!.vm.$emit('confirm', { selectedIndices: [0, 1], exportedFile: null })
+    await flushPromises()
+
+    const alert = wrapper.find('[data-testid="screen-template-smarts-error"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('选区仅包含氢原子')
+  })
+
+  it('discards stale SMARTS response after switching template file', async () => {
+    let resolveFirst!: (val: unknown) => void
+    extractSubstructureSmartsMock.mockImplementationOnce(
+      () => new Promise(resolve => { resolveFirst = resolve })
+    )
+    const wrapper = await openTemplateDock()
+    const templateUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-template-ligand-upload')!
+    await (templateUpload.props('beforeUpload') as (f: File) => boolean)(
+      makeTextFile('first.sdf', validBenzeneSdf)
+    )
+    await flushPromises()
+
+    const modals = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    modals[modals.length - 1]!.vm.$emit('confirm', { selectedIndices: [0, 1], exportedFile: null })
+    await flushPromises()
+
+    // Upload a second file while first SMARTS request is still pending
+    await (templateUpload.props('beforeUpload') as (f: File) => boolean)(
+      makeTextFile('second.sdf', validBenzeneSdf)
+    )
+    await flushPromises()
+
+    resolveFirst({
+      data: {
+        smarts: '[#6]:[#6]',
+        smiles: null,
+        selected_heavy_indices: [0, 1],
+        atom_count: 6,
+        heavy_atom_count: 6
+      }
+    })
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="screen-template-core-smarts-input"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('shows sketch canvas symmetrically when template ligand comes from project artifact', async () => {
+    fetchProtectedFileTextMock.mockResolvedValue(validBenzeneSdf)
+    extractSubstructureSmartsMock.mockResolvedValue({
+      data: {
+        smarts: '[#6]1:[#6]:[#6]:[#6]:[#6]:[#6]:1',
+        smiles: 'c1ccccc1',
+        selected_heavy_indices: [0, 1, 2, 3, 4, 5],
+        atom_count: 6,
+        heavy_atom_count: 6
+      }
+    })
+    const wrapper = await openTemplateDock()
+    const templateSourceSelector = wrapper
+      .findAllComponents({ name: 'ToolInputSourceSelector' })
+      .find(item => item.props('testId') === 'screen-template-ligand-source')!
+    templateSourceSelector.vm.$emit('update:modelValue', 'project')
+    await flushPromises()
+
+    const artifactSelect = wrapper.find('[data-testid="screen-template-ligand-artifact"]')
+    await artifactSelect.setValue('ver-1')
+    await flushPromises()
+
+    expect(fetchProtectedFileTextMock).toHaveBeenCalledWith('/api/v1/files/file-tpl-1/download')
+    expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(true)
+
+    const modals = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    modals[modals.length - 1]!.vm.$emit('confirm', {
+      selectedIndices: [0, 1, 2, 3, 4, 5],
+      exportedFile: null
+    })
+    await flushPromises()
+
+    expect(extractSubstructureSmartsMock).toHaveBeenCalledTimes(1)
+    expect((extractSubstructureSmartsMock.mock.calls[0]![0] as File).name).toBe('template-artifact.sdf')
+    expect((wrapper.find('[data-testid="screen-template-core-smarts-input"]').element as HTMLInputElement).value).toBe(
+      '[#6]1:[#6]:[#6]:[#6]:[#6]:[#6]:1'
+    )
+  })
+
+  it('shows warning when uploaded template ligand cannot be parsed for the sketch canvas', async () => {
+    const wrapper = await openTemplateDock()
+    const templateUpload = wrapper
+      .findAllComponents(AUploadStub)
+      .find(item => item.attributes('data-testid') === 'screen-template-ligand-upload')!
+    await (templateUpload.props('beforeUpload') as (f: File) => boolean)(
+      makeTextFile('broken.sdf', 'not-a-valid-sdf')
+    )
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-template-ligand-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(false)
   })
 })
