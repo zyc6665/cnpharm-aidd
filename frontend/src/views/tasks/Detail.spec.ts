@@ -237,3 +237,73 @@ describe('TaskDetail dispatch status card', () => {
     wrapper.unmount()
   })
 })
+
+describe('TaskDetail 执行状态与产物状态分列 (U22)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.state.task = null
+  })
+
+  it('成功但无产物：分列展示产物缺失，并提供日志、输入参数与重新运行入口', async () => {
+    const wrapper = await mountWithTask(
+      makeTask({
+        status: 'success',
+        tool_id: 'tool-1',
+        project_id: 'project-9',
+        output_data: null,
+        output_files: [],
+      })
+    )
+
+    expect(wrapper.get('[data-testid="task-artifact-status"]').text()).toContain(
+      'tasks.artifactStatus.missing'
+    )
+    expect(wrapper.get('[data-testid="task-artifact-status"]').text()).toContain(
+      'tasks.artifactStatus.missingHint'
+    )
+    expect(wrapper.find('[data-testid="task-no-artifact"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="task-no-artifact-view-logs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="task-no-artifact-view-inputs"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="task-no-artifact-run-again"]').trigger('click')
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      path: '/tools/tool-1',
+      query: { project_id: 'project-9' },
+    })
+    wrapper.unmount()
+  })
+
+  it('成功且有产物时不显示无产物恢复卡片', async () => {
+    const wrapper = await mountWithTask(
+      makeTask({
+        status: 'success',
+        output_files: [{ id: 'file-1', original_name: 'result.csv', size: 10 }],
+      })
+    )
+
+    expect(wrapper.get('[data-testid="task-artifact-status"]').text()).toContain(
+      'tasks.artifactStatus.available'
+    )
+    expect(wrapper.find('[data-testid="task-no-artifact"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('运行中的任务产物状态为待确认，不显示缺失恢复卡片', async () => {
+    const wrapper = await mountWithTask(makeTask({ status: 'running' }))
+
+    expect(wrapper.get('[data-testid="task-artifact-status"]').text()).toContain(
+      'tasks.artifactStatus.pending'
+    )
+    expect(wrapper.find('[data-testid="task-no-artifact"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('刷新后按任务数据恢复所属项目归属并改写网址', async () => {
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+
+    expect(mocks.router.replace).toHaveBeenCalledWith('/projects/project-9/tasks/task-1')
+    wrapper.unmount()
+  })
+})

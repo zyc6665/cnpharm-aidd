@@ -48,7 +48,39 @@ describe('PropertyPredictResult', () => {
     expect(wrapper.get('[data-testid="predict-result-matrix"]').text()).toContain('2')
     await wrapper.get('[data-testid="predict-result-send-screening"]').trigger('click')
     await flushPromises()
-    expect(push).toHaveBeenCalledWith({ name: 'ScreenConfig', query: { project_id: 'p1', tool: 'autodock-vina-docking', file_id: 'f-handoff-1', filename: 'prediction-task-1-screening.csv' } })
+    expect(push).toHaveBeenCalledWith({ name: 'ScreenConfig', query: { project_id: 'p1', tool: 'autodock-vina-docking', file_id: 'f-handoff-1', filename: 'prediction-task-1-screening.csv', molecule_count: '2' } })
+  })
+
+  it('U28 无结果表时隐藏无效操作并提供返回提交与任务详情入口', async () => {
+    loadMoleculeTable.mockResolvedValue({
+      columns: [],
+      rows: [],
+      detail: { project_id: 'p1', model_family: 'admet', tool_name: 'tool' }
+    })
+    const clickableStubs = {
+      ...stubs,
+      'a-button': {
+        emits: ['click'],
+        template: '<button @click="$emit(\'click\')"><slot /></button>'
+      }
+    }
+    const wrapper = mount(PropertyPredictResult, { global: { plugins: [i18n], stubs: clickableStubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="predict-save-candidates"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-result-send-screening"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="predict-result-export"]').exists()).toBe(false)
+
+    const empty = wrapper.get('[data-testid="predict-result-empty"]')
+    expect(empty.find('[data-testid="predict-result-empty-hint"]').text()).toBe(
+      i18n.global.t('predict.result.emptyHint')
+    )
+
+    await wrapper.get('[data-testid="predict-result-empty-submit"]').trigger('click')
+    expect(push).toHaveBeenCalledWith({ path: '/predict', query: { project_id: 'p1' } })
+
+    await wrapper.get('[data-testid="predict-result-empty-task"]').trigger('click')
+    expect(push).toHaveBeenCalledWith('/tasks/task-1')
   })
 
   it('hides directional affinity sub-scores from the matrix and pickers but keeps them in CSV export', async () => {

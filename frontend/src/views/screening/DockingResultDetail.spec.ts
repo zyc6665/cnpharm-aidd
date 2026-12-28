@@ -39,4 +39,24 @@ describe('DockingResultDetail source contract', () => {
     expect(source).toContain('ligand_file_id')
     expect(source).toContain('ligand_name')
   })
+
+  it('U29 缺少任务参数或无姿势时提供可恢复入口且不暴露内部参数名', () => {
+    expect(source).toContain('data-testid="docking-detail-error-panel"')
+    expect(source).toContain('data-testid="docking-detail-error-back"')
+    expect(source).toContain('data-testid="docking-detail-error-task"')
+    expect(source).toContain('data-testid="docking-detail-error-retry"')
+    expect(source).toContain("t('screening.detail.needTaskHint')")
+    expect(source).toContain('taskId ? `/tasks/${taskId}/screening` : \'/tasks\'')
+
+    for (const locale of ['zh-CN', 'en-US']) {
+      const messages = readFileSync(
+        resolve(process.cwd(), `src/locales/${locale}/index.ts`),
+        'utf8'
+      )
+      expect(messages).not.toContain('缺少 task_id')
+      expect(messages).not.toContain('Missing task_id')
+      expect(messages).toContain('needTaskHint:')
+      expect(messages).toContain('recoveryHint:')
+    }
+  })
 })

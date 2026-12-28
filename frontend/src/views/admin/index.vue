@@ -149,13 +149,16 @@ function navigate(key: string) {
 
 .admin-layout {
   display: flex;
-  gap: @spacing-lg;
+  gap: @spacing-md;
   align-items: flex-start;
+  min-width: 0;
 }
 
+// 全局导航在进入 /admin 时自动收起（见 AppShell），二级导航仍保持紧凑宽度：
+// 1280 宽下内容区由约 760px 提升到约 950px，足够放下宽表。
 .admin-nav {
-  flex: 0 0 208px;
-  width: 208px;
+  flex: 0 0 184px;
+  width: 184px;
   position: sticky;
   top: @spacing-lg;
   display: flex;
@@ -214,7 +217,7 @@ function navigate(key: string) {
   flex: 1;
   min-width: 0;
   min-height: 60vh;
-  padding-inline: @spacing-sm;
+  // 页面本身不出现横向滚动条：宽表统一在表格内部滚动，并固定右侧操作列。
   overflow-x: hidden;
 
   // 统一后台各页表格/卡片观感（只作用于管理后台内容区）
@@ -238,6 +241,17 @@ function navigate(key: string) {
 
   :deep(.ant-table-pagination.ant-pagination) {
     margin: @spacing-md 0 0;
+  }
+
+  :deep(.ant-table-wrapper) {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 1440px) {
+  .admin-nav {
+    flex-basis: 168px;
+    width: 168px;
   }
 }
 

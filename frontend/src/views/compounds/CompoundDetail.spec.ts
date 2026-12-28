@@ -19,11 +19,13 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 
+const routeState = {
+  params: { compoundId: 'c-0' },
+  query: { project_id: 'project-1' } as Record<string, string>
+}
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({
-    params: { compoundId: 'c-0' },
-    query: { project_id: 'project-1' }
-  })
+  useRoute: () => routeState
 }))
 
 /** `a-table` 用带 `bodyCell` 插槽的轻量替身，让模板里的 `record.*` 取值真正被渲染出来。 */
@@ -55,7 +57,7 @@ const PassThrough = { template: '<div><slot /></div>' }
 const stubs = {
   ATable: ATableStub,
   RouterLink: RouterLinkStub,
-  AppPageHeader: PassThrough,
+  AppPageHeader: { template: '<header><slot /><slot name="actions" /></header>' },
   SkeletonDetail: true,
   Smiles2DCell: true,
   AAlert: PassThrough,
@@ -117,6 +119,7 @@ async function mountPage() {
 
 describe('CompoundDetail 相似性检索表格', () => {
   beforeEach(() => {
+    routeState.query = { project_id: 'project-1' }
     getCompoundMock.mockReset()
     searchCompoundsMock.mockReset()
     getCompoundMock.mockResolvedValue({ code: 0, message: 'ok', data: compound() })
@@ -154,5 +157,24 @@ describe('CompoundDetail 相似性检索表格', () => {
     expect(searchCompoundsMock).toHaveBeenCalledTimes(1)
     const firstCall = searchCompoundsMock.mock.calls[0]!
     expect(firstCall[0]).toEqual({ smiles: 'CCO' })
+  })
+
+  it('U31 标题旁展示来源候选集、项目归属与返回候选集入口', async () => {
+    routeState.query = {
+      project_id: 'project-1',
+      candidate_set_id: 'set-1',
+      candidate_set_name: '活性候选集',
+      candidate_id: 'cand-1'
+    }
+    const wrapper = await mountPage()
+
+    expect(wrapper.get('[data-testid="compound-source"]').text()).toBe(
+      'compounds.detail.sourceCandidateSet'
+    )
+    const hrefs = wrapper.findAll('.router-link').map(link => link.attributes('href') ?? '')
+    expect(hrefs).toContain('/projects/project-1')
+    expect(hrefs).toContain('/candidate-sets/set-1')
+    const backCandidate = hrefs.find(href => href.includes('/candidates/cand-1'))
+    expect(backCandidate).toContain('set_id=set-1')
   })
 })

@@ -43,6 +43,9 @@ const catalog = ref<ReturnType<typeof sortDockingPoseCatalog>>([])
 const activeFocusResidue = ref<ResidueFocusTarget | null>(null)
 const taskId = computed(() => (typeof route.query.task_id === 'string' ? route.query.task_id : ''))
 const poseId = computed(() => String(route.params.id ?? ''))
+const errorHint = computed(() =>
+  !taskId.value ? t('screening.detail.needTaskHint') : t('screening.detail.recoveryHint')
+)
 const poseRank = computed(() => poseMeta.value?.rank ?? 0)
 const catalogIndex = computed(() => catalog.value.findIndex(item => item.pose.pose_id === poseMeta.value?.pose_id))
 const LIGAND_STRUCTURE_STANDARD = 'ligand_structure@1'
@@ -507,14 +510,41 @@ const poseSections = computed<DescriptionSection[]>(() => {
           >
             {{ t('screening.result.usePoseMd') }}
           </a-button>
-          <router-link :to="`/tasks/${taskId}/screening`">
+          <router-link :to="taskId ? `/tasks/${taskId}/screening` : '/tasks'">
             <a-button data-testid="docking-detail-back">{{ t('screening.detail.back') }}</a-button>
           </router-link>
         </a-space>
       </template>
     </AppPageHeader>
 
-    <a-alert v-if="errorMessage" type="error" show-icon data-testid="docking-detail-error" :message="errorMessage" />
+    <div v-if="errorMessage" class="docking-detail__error" data-testid="docking-detail-error-panel">
+      <a-alert
+        type="error"
+        show-icon
+        data-testid="docking-detail-error"
+        :message="errorMessage"
+        :description="errorHint"
+      />
+      <a-space wrap>
+        <router-link :to="taskId ? `/tasks/${taskId}/screening` : '/tasks'">
+          <a-button type="primary" data-testid="docking-detail-error-back">
+            {{ taskId ? t('screening.detail.back') : t('screening.detail.backToScreeningList') }}
+          </a-button>
+        </router-link>
+        <router-link v-if="taskId" :to="`/tasks/${taskId}`">
+          <a-button data-testid="docking-detail-error-task">
+            {{ t('tasks.taskWorkspace.detail') }}
+          </a-button>
+        </router-link>
+        <a-button
+          :loading="loading"
+          data-testid="docking-detail-error-retry"
+          @click="load"
+        >
+          {{ t('screening.detail.reload') }}
+        </a-button>
+      </a-space>
+    </div>
     <div v-if="loading" data-testid="docking-detail-loading"><a-spin /> {{ t('screening.detail.loading') }}</div>
 
     <template v-else-if="!errorMessage && poseMeta">
@@ -614,6 +644,15 @@ const poseSections = computed<DescriptionSection[]>(() => {
   flex-direction: column;
   gap: 16px;
   padding: 24px;
+}
+
+.docking-detail__error {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--ant-color-border, #e5e7eb);
+  border-radius: 8px;
 }
 
 .docking-detail__groups {
