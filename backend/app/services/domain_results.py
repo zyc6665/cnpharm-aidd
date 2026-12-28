@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.execution.result_parser import ParsedStandardArtifact
 from app.files.content import read_file_bytes
+from app.models.artifacts import Artifact
 from app.models.files import File as FileModel
 from app.models.targets import (
     STRUCTURE_SOURCE_PREDICTED,
@@ -149,6 +150,49 @@ def _stamp_marker(task: Task, marker: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
+_GENERIC_STRUCTURE_ARTIFACT_NAMES = frozenset(
+    {
+        "",
+        "prepared structure",
+        "prepared_structure",
+        "predicted structure",
+        "predicted_structure",
+        "protein structure",
+        "protein_structure",
+        "prepared.pdb",
+        "predicted.pdb",
+        "structure.pdb",
+        "structure",
+        "output",
+    }
+)
+
+
+async def _enrich_structure_artifact_name(
+    db: AsyncSession,
+    *,
+    persistence_result: StandardArtifactPersistenceResult,
+    ref: str,
+    protein_name: str | None,
+    suffix: str,
+) -> None:
+    """将泛化默认产物名（如 ``Prepared structure``）补全为含蛋白上下文的可读名称。"""
+    clean_protein = (protein_name or "").strip()
+    if not clean_protein:
+        return
+    artifact_id = persistence_result.artifact_ids_by_ref.get(ref)
+    if not artifact_id:
+        return
+    artifact_row = await db.get(Artifact, artifact_id)
+    if artifact_row is None:
+        return
+    current = (artifact_row.name or "").strip()
+    if current.lower() not in _GENERIC_STRUCTURE_ARTIFACT_NAMES:
+        return
+    artifact_row.name = f"{clean_protein} · {suffix}"[:255]
+    await db.flush()
+
+
 async def _write_structure_prediction(
     db: AsyncSession,
     *,
@@ -191,6 +235,13 @@ async def _write_structure_prediction(
     structure.tool_name = _tool_name(tool)
     structure.tool_version = _tool_version_name(tool_version)
     await db.flush()
+    await _enrich_structure_artifact_name(
+        db,
+        persistence_result=persistence_result,
+        ref=ref,
+        protein_name=protein.name,
+        suffix="预测结构",
+    )
 
     return {
         "status": STATUS_WRITTEN,
@@ -238,6 +289,14 @@ async def _write_structure_preparation(
     if structure.tool_version is None:
         structure.tool_version = _tool_version_name(tool_version)
     await db.flush()
+    protein = await db.get(Protein, structure.protein_id)
+    await _enrich_structure_artifact_name(
+        db,
+        persistence_result=persistence_result,
+        ref=ref,
+        protein_name=protein.name if protein is not None else None,
+        suffix="结构准备",
+    )
 
     return {
         "status": STATUS_WRITTEN,
