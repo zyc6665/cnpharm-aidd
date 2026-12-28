@@ -48,6 +48,21 @@
       </template>
     </a-alert>
 
+    <a-alert
+      v-if="targetLibraryError"
+      class="assets-alert"
+      type="warning"
+      show-icon
+      :message="t('compounds.dataSpaceTargetLibraryLoadFailed')"
+      data-testid="assets-target-library-error"
+    >
+      <template #action>
+        <a-button size="small" @click="loadTargetLibrary(projectId)">
+          {{ t('common.listStates.retry') }}
+        </a-button>
+      </template>
+    </a-alert>
+
     <AppInlineError
       v-if="loadError"
       class="assets-alert"
@@ -370,17 +385,28 @@
           <div v-if="artifactUploadFile" class="import-file-name">
             {{ artifactUploadFile.name }}
           </div>
-          <div class="import-file-hint">
-            {{ t('compounds.dataSpaceUploadFormatHint') }}
+          <div class="import-file-hint" data-testid="assets-upload-format-hint">
+            {{ uploadFormatHint }}
+          </div>
+          <div v-if="isUploadFilePdb" class="import-file-hint import-file-hint--warn" data-testid="assets-upload-pdb-hint">
+            {{ t('compounds.dataSpaceUploadPdbHint') }}
           </div>
         </a-form-item>
         <a-form-item :label="t('compounds.dataSpaceUploadTypeLabel')" required>
-          <a-select v-model:value="artifactUploadType" :options="artifactTypeOptions" />
+          <a-select v-model:value="artifactUploadType" :options="artifactTypeOptions" data-testid="assets-upload-type-select" />
+        </a-form-item>
+        <a-form-item :label="t('compounds.dataSpaceUploadNameLabel')">
+          <a-input
+            v-model:value="artifactUploadName"
+            :maxlength="255"
+            :placeholder="t('compounds.dataSpaceUploadNamePlaceholder')"
+            data-testid="assets-upload-name-input"
+          />
         </a-form-item>
         <a-form-item :label="t('compounds.dataSpaceUploadDescLabel')">
           <a-input
             v-model:value="artifactUploadDescription"
-            :placeholder="t('compounds.dataSpaceUploadDescPlaceholder')"
+            :placeholder="uploadDescPlaceholder"
           />
         </a-form-item>
       </a-form>
@@ -431,7 +457,7 @@
     uploadProjectArtifact
   } from '@/api/artifacts'
   import { getTaskList } from '@/api/tasks'
-  import { getTarget, listPockets, listStructures, listTargets, updateStructure } from '@/api/targets'
+  import { getProjectTargetLibrary, updateStructure } from '@/api/targets'
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
   import {
     classifyArtifactCategory,
@@ -477,6 +503,7 @@
   const artifacts = ref<TypedArtifact[]>([])
   const targetStructures = ref<TargetStructureRow[]>([])
   const targetPockets = ref<TargetPocketRow[]>([])
+  const targetLibraryError = ref(false)
   const taskMap = ref<Record<string, Task>>({})
   const expandedGroupKeys = ref<string[]>([])
 
@@ -688,8 +715,55 @@
   const artifactUploading = ref(false)
   const artifactUploadFile = ref<File | null>(null)
   const artifactUploadType = ref<AssetArtifactType>('protein_structure')
+  const artifactUploadName = ref('')
   const artifactUploadDescription = ref('')
   const lastStandardization = ref<ArtifactStandardizationSummary | null>(null)
+
+  const isUploadFilePdb = computed(() =>
+    Boolean(artifactUploadFile.value?.name.toLowerCase().endsWith('.pdb'))
+  )
+
+  const uploadFormatHint = computed(() => {
+    switch (artifactUploadType.value) {
+      case 'protein_structure':
+        return t('compounds.dataSpaceUploadFormatHintProtein')
+      case 'binding_pocket':
+        return t('compounds.dataSpaceUploadFormatHintPocket')
+      case 'dataset':
+        return t('compounds.dataSpaceUploadFormatHintDataset')
+      default:
+        return t('compounds.dataSpaceUploadFormatHint')
+    }
+  })
+
+  const uploadDescPlaceholder = computed(() => {
+    switch (artifactUploadType.value) {
+      case 'ligand_structure':
+        return t('compounds.dataSpaceUploadDescPlaceholderLigand')
+      case 'binding_pocket':
+        return t('compounds.dataSpaceUploadDescPlaceholderPocket')
+      case 'molecule_table':
+        return t('compounds.dataSpaceUploadDescPlaceholderTable')
+      case 'dataset':
+        return t('compounds.dataSpaceUploadDescPlaceholderDataset')
+      default:
+        return t('compounds.dataSpaceUploadDescPlaceholder')
+    }
+  })
+
+  function defaultUploadTypeForCategory(category: DataSpaceCategory): AssetArtifactType {
+    switch (category) {
+      case 'pocket':
+        return 'binding_pocket'
+      case 'small_molecule':
+        return 'ligand_structure'
+      case 'peptide':
+      case 'simulation':
+        return 'dataset'
+      default:
+        return 'protein_structure'
+    }
+  }
 
   const renameArtifactVisible = ref(false)
   const renameArtifactSaving = ref(false)
@@ -733,66 +807,31 @@
   const standardizationWarnings = computed(() => lastStandardization.value?.warnings ?? [])
 
   async function loadTargetLibrary(project: string): Promise<void> {
+    targetLibraryError.value = false
     try {
-      const targetsRes = await listTargets(project, { page: 1, page_size: 50 })
-      const targets = targetsRes.data.items ?? []
-      const details = await Promise.allSettled(targets.map(target => getTarget(target.id)))
-      const proteinItems: Array<{ targetName: string; proteinId: string; proteinName: string }> = []
-      for (let i = 0; i < details.length; i += 1) {
-        const res = details[i]
-        if (!res || res.status !== 'fulfilled') continue
-        const target = targets[i]
-        for (const protein of res.value.data.proteins ?? []) {
-          proteinItems.push({
-            targetName: target?.name || res.value.data.name || '-',
-            proteinId: protein.id,
-            proteinName: protein.name,
-          })
+      const response = await getProjectTargetLibrary(project)
+      const labelByStructureId = new Map<string, string>()
+      targetStructures.value = (response.data.structures ?? []).map(entry => {
+        const displayName = structureOptionLabel(entry.structure)
+        labelByStructureId.set(entry.structure.id, displayName)
+        return {
+          id: entry.structure.id,
+          targetName: entry.target_name || '-',
+          proteinName: entry.protein_name || '-',
+          displayName,
+          structure: entry.structure,
         }
-      }
-      const structResults = await Promise.allSettled(
-        proteinItems.map(item => listStructures(item.proteinId))
-      )
-      const nextStructures: TargetStructureRow[] = []
-      const pocketJobs: Array<{ structureId: string; label: string }> = []
-      for (let i = 0; i < structResults.length; i += 1) {
-        const res = structResults[i]
-        const owner = proteinItems[i]
-        if (!res || res.status !== 'fulfilled' || !owner) continue
-        for (const structure of res.value.data.items ?? []) {
-          const displayName = structureOptionLabel(structure)
-          nextStructures.push({
-            id: structure.id,
-            targetName: owner.targetName,
-            proteinName: owner.proteinName,
-            displayName,
-            structure,
-          })
-          pocketJobs.push({ structureId: structure.id, label: displayName })
-        }
-      }
-      targetStructures.value = nextStructures
-      const pocketResults = await Promise.allSettled(
-        pocketJobs.map(job => listPockets(job.structureId))
-      )
-      const nextPockets: TargetPocketRow[] = []
-      for (let i = 0; i < pocketResults.length; i += 1) {
-        const res = pocketResults[i]
-        const job = pocketJobs[i]
-        if (!res || res.status !== 'fulfilled' || !job) continue
-        for (const pocket of res.value.data.items ?? []) {
-          nextPockets.push({
-            id: pocket.id,
-            structureId: job.structureId,
-            structureLabel: job.label,
-            pocket,
-          })
-        }
-      }
-      targetPockets.value = nextPockets
+      })
+      targetPockets.value = (response.data.pockets ?? []).map(entry => ({
+        id: entry.pocket.id,
+        structureId: entry.structure_id,
+        structureLabel: labelByStructureId.get(entry.structure_id) ?? entry.structure_id.slice(0, 8),
+        pocket: entry.pocket,
+      }))
     } catch {
       targetStructures.value = []
       targetPockets.value = []
+      targetLibraryError.value = true
     }
   }
 
@@ -831,7 +870,9 @@
   function openArtifactUpload(): void {
     artifactUploadVisible.value = true
     artifactUploadFile.value = null
+    artifactUploadName.value = ''
     artifactUploadDescription.value = ''
+    artifactUploadType.value = defaultUploadTypeForCategory(activeCategory.value)
   }
 
   function handleArtifactFileChange(event: Event): void {
@@ -879,6 +920,14 @@
           : {}),
         description: artifactUploadDescription.value.trim() || undefined,
       })
+      const desiredName = artifactUploadName.value.trim()
+      if (desiredName && response.data?.id) {
+        try {
+          await updateArtifact(response.data.id, { name: desiredName })
+        } catch {
+          message.warning(t('compounds.dataSpaceUploadNameFailed'))
+        }
+      }
       const summary = response.data?.standardization ?? null
       lastStandardization.value = summary
       message.success(t('compounds.dataSpaceUploadSuccess'))
@@ -1112,6 +1161,10 @@
     color: @text-tertiary;
     font-size: @font-size-xs;
     line-height: 1.5;
+  }
+
+  .import-file-hint--warn {
+    color: @warning-color;
   }
 
   .standardization-warnings {
