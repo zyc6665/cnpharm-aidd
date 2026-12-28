@@ -1054,6 +1054,7 @@ END
 // LDDM 口袋对接与局部对接状态
 const dockLigandFile = ref<File | null>(null)
 const dockLigandUpload = ref<File | null>(null)
+const dockLigandSketchFile = ref<File | null>(null)
 const dockLigandMolecule = ref<FragmentMolecule | null>(null)
 const dockLigandAtomCount = ref<number | null>(null)
 const dockLigandCentroid = ref<{ x: number; y: number; z: number } | null>(null)
@@ -1064,11 +1065,20 @@ const dockManualAtomsOpen = ref(false)
 const dockSketchOpen = ref(false)
 const dockLigandSequence = useRequestSequence()
 let parsedDockLigandFile: File | null = null
+let loadedDockArtifactId = ''
+
+function hasMultipleSdfRecords(filename: string, text: string): boolean {
+  const lowerName = filename.toLowerCase()
+  if (!lowerName.endsWith('.sdf') && !lowerName.endsWith('.sd')) return false
+  const records = text.split(/^\s*\$\$\$\$\s*$/m).filter(segment => segment.trim().length > 0)
+  return records.length > 1
+}
 
 function resetDockLigandInputs(): void {
   dockLigandSequence.next()
   dockLigandFile.value = null
   dockLigandUpload.value = null
+  dockLigandSketchFile.value = null
   dockLigandMolecule.value = null
   dockLigandAtomCount.value = null
   dockLigandCentroid.value = null
@@ -1077,16 +1087,91 @@ function resetDockLigandInputs(): void {
   dockAtomsToDock.value = ''
   dockManualAtomsOpen.value = false
   parsedDockLigandFile = null
+  loadedDockArtifactId = ''
 }
 
 watch(singleLigandSource, source => {
   if (source === 'upload') {
     selectedSingleLigandArtifactId.value = ''
+    resetDockLigandInputs()
     return
   }
   clearLigands()
   resetDockLigandInputs()
 })
+
+const selectedDockArtifactTargetKey = computed(() => {
+  const artifactId = selectedSingleLigandArtifactId.value
+  if (!artifactId) return ''
+  const artifact = projectLigandArtifacts.value.find(
+    item => item.latest_version?.id === artifactId || item.id === artifactId
+  )
+  if (!artifact) return ''
+  const target = resolveTemplateArtifactSource(artifact)
+  return target ? `${artifactId}|${target.url}|${target.filename}` : `${artifactId}|missing`
+})
+
+watch(
+  [singleLigandSource, selectedSingleLigandArtifactId, selectedDockArtifactTargetKey, isLddmDock],
+  async ([source, artifactId, targetKey, lddmDock]) => {
+    if (source !== 'project' || !lddmDock) return
+    if (!artifactId) {
+      resetDockLigandInputs()
+      return
+    }
+    if (!targetKey) return
+    if (artifactId === loadedDockArtifactId && dockLigandSketchFile.value) return
+    const artifact = projectLigandArtifacts.value.find(
+      item => item.latest_version?.id === artifactId || item.id === artifactId
+    )
+    const target = artifact ? resolveTemplateArtifactSource(artifact) : null
+    if (!target) {
+      resetDockLigandInputs()
+      dockLigandError.value = t('screening.config.dockLigandUnreadable')
+      return
+    }
+    const seq = dockLigandSequence.next()
+    dockLigandFile.value = null
+    dockLigandUpload.value = null
+    dockLigandSketchFile.value = null
+    dockLigandMolecule.value = null
+    dockLigandAtomCount.value = null
+    dockLigandCentroid.value = null
+    dockLigandError.value = ''
+    dockAtomsToDock.value = ''
+    dockLigandParsing.value = true
+    loadedDockArtifactId = artifactId
+    try {
+      const text = await fetchProtectedFileText(target.url)
+      if (!dockLigandSequence.isCurrent(seq) || selectedSingleLigandArtifactId.value !== artifactId) return
+      if (hasMultipleSdfRecords(target.filename, text)) {
+        dockLigandError.value = t('screening.config.dockLigandSingleOnly')
+        return
+      }
+      const file = new File([text], target.filename, { type: templateContentType(target.filename) })
+      // Explicit convertNonSdfToSdf: false keeps file atom order aligned with backend atoms_to_dock indices
+      const prepared = await parseAndNormalizeLigandUpload(file, text, { convertNonSdfToSdf: false })
+      if (!dockLigandSequence.isCurrent(seq) || selectedSingleLigandArtifactId.value !== artifactId) return
+      if (!prepared?.molecule) {
+        dockLigandError.value = t('screening.config.dockLigandUnreadable')
+        return
+      }
+      dockLigandSketchFile.value = file
+      dockLigandMolecule.value = prepared.molecule
+      dockLigandAtomCount.value = prepared.atomCount
+      dockLigandCentroid.value = parseReferenceLigandGeometry(text, file.name)?.center ?? null
+    } catch {
+      if (dockLigandSequence.isCurrent(seq) && selectedSingleLigandArtifactId.value === artifactId) {
+        loadedDockArtifactId = ''
+        dockLigandError.value = t('screening.config.dockLigandUnreadable')
+      }
+    } finally {
+      if (dockLigandSequence.isCurrent(seq)) {
+        dockLigandParsing.value = false
+      }
+    }
+  }
+)
 
 const dockPocketPanelRef = ref<InstanceType<typeof PocketCoordinatePanel> | null>(null)
 const dockPocketMode = ref<PocketDefineMode>('ref_ligand')
@@ -1623,6 +1708,8 @@ async function handleDockLigandUpload(file: File): Promise<boolean> {
   const seq = dockLigandSequence.next()
   dockLigandFile.value = file
   parsedDockLigandFile = file
+  loadedDockArtifactId = ''
+  dockLigandSketchFile.value = null
   dockLigandUpload.value = null
   dockLigandMolecule.value = null
   dockLigandAtomCount.value = null
@@ -1635,13 +1722,9 @@ async function handleDockLigandUpload(file: File): Promise<boolean> {
     if (!dockLigandSequence.isCurrent(seq) || parsedDockLigandFile !== file || dockLigandFile.value !== file) {
       return false
     }
-    const lowerName = file.name.toLowerCase()
-    if (lowerName.endsWith('.sdf') || lowerName.endsWith('.sd')) {
-      const records = text.split(/^\s*\$\$\$\$\s*$/m).filter(segment => segment.trim().length > 0)
-      if (records.length > 1) {
-        dockLigandError.value = t('screening.config.dockLigandSingleOnly')
-        return false
-      }
+    if (hasMultipleSdfRecords(file.name, text)) {
+      dockLigandError.value = t('screening.config.dockLigandSingleOnly')
+      return false
     }
     const prepared = await parseAndNormalizeLigandUpload(file, text, { convertNonSdfToSdf: false })
     if (!dockLigandSequence.isCurrent(seq) || parsedDockLigandFile !== file || dockLigandFile.value !== file) {
@@ -3031,15 +3114,6 @@ const visibleParamFields = computed(() =>
               <span v-if="dockLigandFile" class="screen-config__file" data-testid="screen-dock-ligand-name">
                 {{ dockLigandFile.name }}
               </span>
-              <a-button
-                v-if="dockLigandCentroid"
-                type="link"
-                size="small"
-                data-testid="screen-dock-use-ligand-center"
-                @click="applyCenterToCoords(dockLigandCentroid, 'screening.config.dockLigandCenterApplied')"
-              >
-                {{ t('screening.config.dockUseLigandCenter') }}
-              </a-button>
             </div>
             <template v-else>
               <a-select
@@ -3063,14 +3137,23 @@ const visibleParamFields = computed(() =>
                 {{ t('screening.config.noProjectLigands') }}
               </p>
             </template>
+            <a-button
+              v-if="dockLigandCentroid"
+              type="link"
+              size="small"
+              data-testid="screen-dock-use-ligand-center"
+              @click="applyCenterToCoords(dockLigandCentroid, 'screening.config.dockLigandCenterApplied')"
+            >
+              {{ t('screening.config.dockUseLigandCenter') }}
+            </a-button>
             <p class="screen-config__hint">{{ t('screening.config.dockLigandHint') }}</p>
-            <div v-if="dockLigandFile && !dockLigandParsing && dockLigandAtomCount !== null" class="screen-config__hint">
+            <div v-if="(dockLigandFile || dockLigandSketchFile) && !dockLigandParsing && dockLigandAtomCount !== null" class="screen-config__hint">
               {{ t('design.molecule.fragmentAtomCount', { count: dockLigandAtomCount, lastIndex: dockLigandAtomCount - 1 }) }}
             </div>
             <MoleculeInlineFragmentCard
               v-if="dockLigandMolecule && !dockLigandParsing"
               class="screen-config__sketch-card"
-              :filename="dockLigandFile?.name || dockLigandMolecule.name"
+              :filename="dockLigandFile?.name || dockLigandSketchFile?.name || dockLigandMolecule.name"
               :atoms="dockLigandMolecule.atoms"
               :bonds="dockLigandMolecule.bonds"
               :selected-indices="dockAtomsParsed.valid ? dockAtomsParsed.indices : []"

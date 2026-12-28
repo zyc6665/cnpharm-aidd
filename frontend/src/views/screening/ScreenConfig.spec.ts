@@ -2774,4 +2774,67 @@ describe('ScreenConfig template sketch and RDKit core SMARTS', () => {
     expect(wrapper.find('[data-testid="screen-template-ligand-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(false)
   })
+
+  it('shows sketch canvas symmetrically for single-lddm project artifact without re-uploading', async () => {
+    fetchProtectedFileTextMock.mockResolvedValue(validBenzeneSdf)
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'lddm-molecule-generation' }
+    ]
+    const wrapper = mountPage()
+    await flushPromises()
+    const workflowGroup = wrapper.findAllComponents(ARadioGroupStub)[0]!
+    workflowGroup.vm.$emit('update:value', 'single-lddm')
+    await flushPromises()
+
+    const sourceSelector = wrapper
+      .findAllComponents({ name: 'ToolInputSourceSelector' })
+      .find(item => item.props('testId') === 'screen-dock-ligand-source')!
+    sourceSelector.vm.$emit('update:modelValue', 'project')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-dock-ligand-artifact"]').setValue('ver-1')
+    await flushPromises()
+
+    expect(fetchProtectedFileTextMock).toHaveBeenCalledWith('/api/v1/files/file-tpl-1/download')
+    expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="screen-dock-use-ligand-center"]').exists()).toBe(true)
+    expect((wrapper.vm as unknown as { dockLigandUpload: File | null }).dockLigandUpload).toBeNull()
+
+    const modals = wrapper.findAllComponents({ name: 'FragmentSketchModal' })
+    modals[modals.length - 1]!.vm.$emit('confirm', {
+      selectedIndices: [0, 2, 4],
+      exportedFile: null
+    })
+    await flushPromises()
+
+    expect((wrapper.vm as unknown as { dockAtomsToDock: string }).dockAtomsToDock).toBe('0 2 4')
+  })
+
+  it('rejects multi-record SDF project artifact for single-lddm sketch canvas', async () => {
+    fetchProtectedFileTextMock.mockResolvedValue(`${validBenzeneSdf}${validBenzeneSdf}`)
+    mockModelState.optionsRef!.value = [
+      { slug: 'autodock-vina-docking' },
+      { slug: 'lddm-molecule-generation' }
+    ]
+    const wrapper = mountPage()
+    await flushPromises()
+    const workflowGroup = wrapper.findAllComponents(ARadioGroupStub)[0]!
+    workflowGroup.vm.$emit('update:value', 'single-lddm')
+    await flushPromises()
+
+    const sourceSelector = wrapper
+      .findAllComponents({ name: 'ToolInputSourceSelector' })
+      .find(item => item.props('testId') === 'screen-dock-ligand-source')!
+    sourceSelector.vm.$emit('update:modelValue', 'project')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="screen-dock-ligand-artifact"]').setValue('ver-1')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="open-fragment-sketch"]').exists()).toBe(false)
+    expect((wrapper.vm as unknown as { dockLigandError: string }).dockLigandError).toBe(
+      'screening.config.dockLigandSingleOnly'
+    )
+  })
 })
