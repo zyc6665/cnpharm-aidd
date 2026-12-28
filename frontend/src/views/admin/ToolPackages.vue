@@ -134,7 +134,7 @@
                   <a-form-item label="加速器">
                     <a-select v-model:value="guidedDraft.accelerator">
                       <a-select-option value="cpu">CPU</a-select-option>
-                      <a-select-option value="nvidia_cuda">NVIDIA CUDA</a-select-option>
+                      <a-select-option value="nvidia_cuda">通用 GPU</a-select-option>
                       <a-select-option value="haiguang_dcu">海光 DCU</a-select-option>
                     </a-select>
                   </a-form-item>
