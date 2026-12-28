@@ -4637,13 +4637,18 @@ export default {
     notFound: 'Page Not Found',
     serverError: 'Server Error',
     backHome: 'Back to Home',
+    backToPrevious: 'Back to previous page',
+    backToWorkspace: 'Back to workspace',
+    goToLogin: 'Go to sign in',
     '403': {
       title: '403',
-      description: "Sorry, you don't have permission to access this page"
+      description: 'Your account does not have permission to access this page or resource.',
+      source: 'Requested path: {path}',
+      contactAdmin: 'To request access, contact the project administrator and ask them to add your account under Project Settings → Members & Permissions with the appropriate project role (Runner or above to submit tasks, Editor or above to modify project content).'
     },
     '404': {
       title: '404',
-      description: 'Sorry, the page you visited does not exist'
+      description: 'This link may have expired, or the resource may have been removed. Signed-in users can return to the workspace to search again; otherwise, sign in first.'
     }
   },
 
