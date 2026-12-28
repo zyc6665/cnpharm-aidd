@@ -807,6 +807,7 @@
       if (ver.expires_at && new Date(ver.expires_at).getTime() <= now) return false
       return true
     })
+    // 当所有版本均不可用/已过期时仍回退展示 latest_version（与改动前行为一致）
     const candidates = usable.length > 0
       ? usable
       : (artifact.latest_version ? [artifact.latest_version] : [])
@@ -927,7 +928,13 @@
       const sections = Array.from(group.runs.values()).sort((a, b) =>
         (b.createdAt || '').localeCompare(a.createdAt || '')
       )
-      const totalCount = sections.reduce((sum, sec) => sum + sec.items.length, 0)
+      const uniqueArtifactIds = new Set<string>()
+      for (const sec of sections) {
+        for (const row of sec.items) {
+          uniqueArtifactIds.add(row.artifact.id)
+        }
+      }
+      const totalCount = uniqueArtifactIds.size
       return {
         key,
         kind: 'tool',
