@@ -156,16 +156,36 @@
                 />
                 <div v-else class="viewer-empty">
                   <a-empty
-                    description="该结构没有可渲染的坐标文件，请到结构详情页准备 / 上传 PDB"
+                    description="该结构没有可渲染的坐标文件，无法展示三维预览"
                   >
-                    <a-button @click="goStructureDetail">去结构详情</a-button>
+                    <a-space wrap>
+                      <a-button @click="goStructureDetail">去结构详情</a-button>
+                      <a-button
+                        v-if="selectedStructureTaskId"
+                        data-testid="viewer-empty-task-link"
+                        @click="goStructureTask"
+                      >
+                        查看生成任务
+                      </a-button>
+                      <a-button @click="goTargets">返回靶点与结构</a-button>
+                    </a-space>
                   </a-empty>
                 </div>
-                <div class="viewer-caption">
-                  <template v-if="pdbFallback">
-                    坐标来源：本地示例结构（{{ structureFileHint }}）
+                <div
+                  class="viewer-caption"
+                  data-testid="viewer-source"
+                  :data-source="pdbUrl ? (pdbFallback ? 'demo' : 'structure') : 'none'"
+                >
+                  <template v-if="!pdbUrl">
+                    三维数据来源：暂无可用坐标文件（可在结构详情页准备 / 上传 PDB）
                   </template>
-                  <template v-else>坐标来源：结构文件（{{ structureFileHint }}）</template>
+                  <template v-else-if="pdbFallback">
+                    <a-tag color="orange" data-testid="viewer-source-demo">示例演示</a-tag>
+                    三维数据来源：本地示例结构（{{ structureFileHint }}）
+                  </template>
+                  <template v-else>
+                    三维数据来源：结构文件（{{ structureFileHint }}）
+                  </template>
                 </div>
               </div>
             </div>
@@ -507,6 +527,11 @@ const structureFileHint = computed(() => {
   return structure?.structure_urn?.split('/').pop() || structureId.value
 })
 
+const selectedStructureTaskId = computed(() => {
+  const structure = structures.value.find((item) => item.id === structureId.value)
+  return structure?.task_id || ''
+})
+
 const filteredCandidates = computed(() => {
   if (candidateFilter.value === 'ALL') return candidates.value
   return candidates.value.filter((item) => item.candidate_type === candidateFilter.value)
@@ -836,6 +861,10 @@ function goStructureDetail() {
   if (structureId.value) router.push(`/structures/${structureId.value}`)
 }
 
+function goStructureTask() {
+  if (selectedStructureTaskId.value) router.push(`/tasks/${selectedStructureTaskId.value}`)
+}
+
 function goWorkflow() {
   router.push(projectId.value ? `/projects/${projectId.value}/workflow` : '/workflow')
 }
@@ -1082,6 +1111,10 @@ onBeforeUnmount(() => {
   min-height: 380px;
 }
 .viewer-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 8px 14px;
   font-size: 12px;
   color: var(--color-text-tertiary);
