@@ -3,9 +3,12 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message, type UploadFile } from 'ant-design-vue'
+import { isAxiosError } from 'axios'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import { getFileDetail, uploadFile } from '@/api/files'
 import { extractSubstructureSmarts } from '@/api/chemistry'
+import { buildErrorDisplayMessage } from '@/api/request'
+import { fetchProtectedFileText } from '@/utils/protected-file-access'
 import { getAllProjectArtifacts } from '@/api/artifacts'
 import { submitToolTask } from '@/api/screening'
 import ModelParameterForm, { type ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
@@ -137,14 +140,18 @@ const templateLigandSource = ref<'upload' | 'project'>('upload')
 const selectedTemplateArtifactId = ref('')
 const templateMode = ref<TemplateDockMode>(TEMPLATE_DOCK_DEFAULTS.template_mode)
 const coreSmarts = ref(TEMPLATE_DOCK_DEFAULTS.core_smarts)
+const previousCoreSmarts = ref<string | null>(null)
+const templateLigandSketchFile = ref<File | null>(null)
 const templateLigandMolecule = ref<FragmentMolecule | null>(null)
 const templateLigandParsing = ref(false)
+const templateLigandError = ref('')
 const templateCoreIndices = ref<number[]>([])
 const templateSketchOpen = ref(false)
 const templateSmartsLoading = ref(false)
 const templateSmartsError = ref('')
 const templateLigandSequence = useRequestSequence()
 const templateSmartsSequence = useRequestSequence()
+let loadedTemplateArtifactId = ''
 const maxCoreRmsd = ref<number | null>(TEMPLATE_DOCK_DEFAULTS.max_core_rmsd)
 const templateNumConfs = ref<number | null>(TEMPLATE_DOCK_DEFAULTS.template_num_confs)
 const cnnScoring = ref<GninaCnnScoring>(TEMPLATE_DOCK_DEFAULTS.cnn_scoring)
@@ -555,21 +562,112 @@ watch(selectedProteinId, async id => {
 
 watch(candidateSetId, () => { if (ligandSource.value === 'candidate') countedLigands.value = selectedCandidateSet.value?.item_count ?? 0 })
 
+function resetTemplateSketchState(): void {
+  templateLigandSequence.next()
+  templateSmartsSequence.next()
+  loadedTemplateArtifactId = ''
+  templateLigandSketchFile.value = null
+  templateLigandMolecule.value = null
+  templateLigandParsing.value = false
+  templateLigandError.value = ''
+  templateCoreIndices.value = []
+  templateSmartsLoading.value = false
+  templateSmartsError.value = ''
+  previousCoreSmarts.value = null
+}
+
+function resolveTemplateArtifactSource(artifact: TypedArtifact): { url: string; filename: string } | null {
+  const version = artifact.latest_version
+  if (!version) return null
+  const files = version.files ?? []
+  const preferred =
+    files.find(item => item.role === 'structure_3d_sdf') ??
+    files.find(item => item.role === 'structure_file') ??
+    files.find(item => item.is_primary) ??
+    files[0]
+  if (preferred?.download_url) {
+    return { url: preferred.download_url, filename: preferred.filename || version.filename || `${artifact.name || 'template'}.sdf` }
+  }
+  if (version.id) {
+    return {
+      url: `/api/v1/artifacts/${artifact.id}/versions/${version.id}/download`,
+      filename: version.filename || `${artifact.name || 'template'}.sdf`
+    }
+  }
+  return null
+}
+
+function templateContentType(filename: string): string {
+  const lower = filename.toLowerCase()
+  if (lower.endsWith('.mol2')) return 'chemical/x-mol2'
+  if (lower.endsWith('.pdb')) return 'chemical/x-pdb'
+  if (lower.endsWith('.mol')) return 'chemical/x-mdl-molfile'
+  return 'chemical/x-mdl-sdfile'
+}
+
 watch(templateLigandSource, source => {
+  resetTemplateSketchState()
   if (source === 'upload') {
     selectedTemplateArtifactId.value = ''
   } else {
-    templateLigandSequence.next()
-    templateSmartsSequence.next()
     templateLigandFile.value = null
     templateLigandName.value = ''
-    templateLigandMolecule.value = null
-    templateLigandParsing.value = false
-    templateCoreIndices.value = []
-    templateSmartsLoading.value = false
-    templateSmartsError.value = ''
   }
 })
+
+watch(
+  [templateLigandSource, selectedTemplateArtifactId, projectLigandArtifacts, isTemplateDock, templateMode],
+  async ([source, artifactId, artifacts, templateDock, mode]) => {
+    if (source !== 'project' || !templateDock || mode !== 'mcs') return
+    if (!artifactId) {
+      resetTemplateSketchState()
+      return
+    }
+    if (artifactId === loadedTemplateArtifactId && templateLigandSketchFile.value) return
+    const artifact = artifacts.find(
+      item => item.latest_version?.id === artifactId || item.id === artifactId
+    )
+    if (!artifact) return
+    const target = resolveTemplateArtifactSource(artifact)
+    if (!target) {
+      resetTemplateSketchState()
+      templateLigandError.value = t('screening.config.templateLigandParseFailed')
+      return
+    }
+    const seq = templateLigandSequence.next()
+    templateSmartsSequence.next()
+    templateCoreIndices.value = []
+    templateSmartsError.value = ''
+    templateLigandError.value = ''
+    templateLigandMolecule.value = null
+    templateLigandSketchFile.value = null
+    templateLigandParsing.value = true
+    loadedTemplateArtifactId = artifactId
+    try {
+      const text = await fetchProtectedFileText(target.url)
+      if (!templateLigandSequence.isCurrent(seq) || selectedTemplateArtifactId.value !== artifactId) return
+      const file = new File([text], target.filename, { type: templateContentType(target.filename) })
+      // Explicit convertNonSdfToSdf: false keeps file atom order aligned with backend RDKit removeHs=False
+      const prepared = await parseAndNormalizeLigandUpload(file, text, { convertNonSdfToSdf: false })
+      if (!templateLigandSequence.isCurrent(seq) || selectedTemplateArtifactId.value !== artifactId) return
+      if (!prepared?.molecule) {
+        templateLigandError.value = t('screening.config.templateLigandParseFailed')
+        return
+      }
+      templateLigandSketchFile.value = file
+      templateLigandMolecule.value = prepared.molecule
+    } catch {
+      if (templateLigandSequence.isCurrent(seq) && selectedTemplateArtifactId.value === artifactId) {
+        loadedTemplateArtifactId = ''
+        templateLigandError.value = t('screening.config.templateLigandParseFailed')
+      }
+    } finally {
+      if (templateLigandSequence.isCurrent(seq)) {
+        templateLigandParsing.value = false
+      }
+    }
+  }
+)
 
 watch(hasReferenceLigand, ready => {
   if (!ready) pharmacophoreFilter.value = false
@@ -1691,11 +1789,10 @@ function handleTemplateLigandUpload(file: File): boolean {
     message.warning(t(projectFileWriteBlockedReasonKey.value))
     return false
   }
+  resetTemplateSketchState()
   templateLigandFile.value = file
   templateLigandName.value = file.name
-  templateCoreIndices.value = []
-  templateSmartsError.value = ''
-  templateSmartsSequence.next()
+  templateLigandSketchFile.value = file
   void parseTemplateLigandFile(file)
   return false
 }
@@ -1703,26 +1800,34 @@ function handleTemplateLigandUpload(file: File): boolean {
 async function parseTemplateLigandFile(file: File): Promise<void> {
   const seq = templateLigandSequence.next()
   templateLigandMolecule.value = null
+  templateLigandError.value = ''
   templateLigandParsing.value = true
   try {
     const text = await file.text()
-    if (!templateLigandSequence.isCurrent(seq) || templateLigandFile.value !== file) return
-    const prepared = await parseAndNormalizeLigandUpload(file, text)
-    if (!templateLigandSequence.isCurrent(seq) || templateLigandFile.value !== file) return
-    templateLigandMolecule.value = prepared?.molecule ?? null
-  } catch {
-    if (templateLigandSequence.isCurrent(seq) && templateLigandFile.value === file) {
+    if (!templateLigandSequence.isCurrent(seq) || templateLigandSketchFile.value !== file) return
+    // Explicit convertNonSdfToSdf: false keeps file atom order aligned with backend RDKit removeHs=False
+    const prepared = await parseAndNormalizeLigandUpload(file, text, { convertNonSdfToSdf: false })
+    if (!templateLigandSequence.isCurrent(seq) || templateLigandSketchFile.value !== file) return
+    if (!prepared?.molecule) {
       templateLigandMolecule.value = null
+      templateLigandError.value = t('screening.config.templateLigandParseFailed')
+      return
+    }
+    templateLigandMolecule.value = prepared.molecule
+  } catch {
+    if (templateLigandSequence.isCurrent(seq) && templateLigandSketchFile.value === file) {
+      templateLigandMolecule.value = null
+      templateLigandError.value = t('screening.config.templateLigandParseFailed')
     }
   } finally {
-    if (templateLigandSequence.isCurrent(seq) && templateLigandFile.value === file) {
+    if (templateLigandSequence.isCurrent(seq) && templateLigandSketchFile.value === file) {
       templateLigandParsing.value = false
     }
   }
 }
 
 async function handleTemplateSketchConfirm(payload: { selectedIndices: number[]; exportedFile: File | null }): Promise<void> {
-  const file = templateLigandFile.value
+  const file = templateLigandSketchFile.value
   if (!file || !payload.selectedIndices.length) return
   templateCoreIndices.value = [...payload.selectedIndices]
   templateSmartsError.value = ''
@@ -1730,14 +1835,18 @@ async function handleTemplateSketchConfirm(payload: { selectedIndices: number[];
   const seq = templateSmartsSequence.next()
   try {
     const res = await extractSubstructureSmarts(file, payload.selectedIndices)
-    if (!templateSmartsSequence.isCurrent(seq) || templateLigandFile.value !== file) return
+    if (!templateSmartsSequence.isCurrent(seq) || templateLigandSketchFile.value !== file) return
+    if (coreSmarts.value !== res.data.smarts) {
+      previousCoreSmarts.value = coreSmarts.value
+    }
     coreSmarts.value = res.data.smarts
     templateCoreIndices.value = res.data.selected_heavy_indices
     message.success(t('screening.config.templateSmartsGenerated'))
   } catch (err) {
-    if (!templateSmartsSequence.isCurrent(seq) || templateLigandFile.value !== file) return
-    const detail = err instanceof Error ? err.message : ''
-    templateSmartsError.value = detail || t('screening.config.templateSmartsFailed')
+    if (!templateSmartsSequence.isCurrent(seq) || templateLigandSketchFile.value !== file) return
+    templateSmartsError.value = isAxiosError(err)
+      ? buildErrorDisplayMessage(err)
+      : t('screening.config.templateSmartsFailed')
   } finally {
     if (templateSmartsSequence.isCurrent(seq)) {
       templateSmartsLoading.value = false
@@ -1745,16 +1854,16 @@ async function handleTemplateSketchConfirm(payload: { selectedIndices: number[];
   }
 }
 
+function undoCoreSmartsOverwrite(): void {
+  if (previousCoreSmarts.value === null) return
+  coreSmarts.value = previousCoreSmarts.value
+  previousCoreSmarts.value = null
+}
+
 function clearTemplateLigand(): void {
-  templateLigandSequence.next()
-  templateSmartsSequence.next()
+  resetTemplateSketchState()
   templateLigandFile.value = null
   templateLigandName.value = ''
-  templateLigandMolecule.value = null
-  templateLigandParsing.value = false
-  templateCoreIndices.value = []
-  templateSmartsLoading.value = false
-  templateSmartsError.value = ''
   pharmacophoreFilter.value = false
 }
 
@@ -2801,16 +2910,31 @@ const visibleParamFields = computed(() =>
           </a-form-item>
 
           <a-form-item v-if="templateMode === 'mcs'" :label="t('screening.config.coreSmarts')" data-testid="screen-template-core-smarts">
+            <p
+              v-if="templateLigandParsing && templateLigandSource === 'project'"
+              class="screen-config__hint"
+              data-testid="screen-template-artifact-loading"
+            >
+              {{ t('screening.config.templateArtifactLoading') }}
+            </p>
             <MoleculeInlineFragmentCard
               v-if="templateLigandMolecule && !templateLigandParsing"
               class="screen-config__template-card"
-              :filename="templateLigandName || templateLigandMolecule.name"
+              :filename="templateLigandSketchFile?.name || templateLigandName || templateLigandMolecule.name"
               :atoms="templateLigandMolecule.atoms"
               :bonds="templateLigandMolecule.bonds"
               :selected-indices="templateCoreIndices"
               mode="template"
               :disabled="submitting || templateSmartsLoading"
               @open-sketch="templateSketchOpen = true"
+            />
+            <a-alert
+              v-if="templateLigandError && !templateLigandParsing"
+              type="warning"
+              show-icon
+              class="screen-config__smarts-alert"
+              :message="templateLigandError"
+              data-testid="screen-template-ligand-error"
             />
             <p v-if="templateSmartsLoading" class="screen-config__hint" data-testid="screen-template-smarts-loading">
               {{ t('screening.config.templateSmartsGenerating') }}
@@ -2829,7 +2953,18 @@ const visibleParamFields = computed(() =>
               :placeholder="t('screening.config.coreSmartsPlaceholder')"
               data-testid="screen-template-core-smarts-input"
             />
-            <p class="screen-config__hint">{{ t('screening.config.coreSmartsHint') }}</p>
+            <div class="screen-config__smarts-meta">
+              <p class="screen-config__hint">{{ t('screening.config.coreSmartsHint') }}</p>
+              <a-button
+                v-if="previousCoreSmarts !== null"
+                type="link"
+                size="small"
+                data-testid="screen-template-smarts-undo"
+                @click="undoCoreSmartsOverwrite"
+              >
+                {{ t('screening.config.templateSmartsUndo') }}
+              </a-button>
+            </div>
           </a-form-item>
 
           <a-form-item :label="t('screening.config.maxCoreRmsd')">
@@ -3474,5 +3609,13 @@ const visibleParamFields = computed(() =>
 .screen-config__template-card,
 .screen-config__smarts-alert {
   margin-bottom: 10px;
+}
+
+.screen-config__smarts-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>

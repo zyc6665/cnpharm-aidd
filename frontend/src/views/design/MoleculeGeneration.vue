@@ -146,7 +146,6 @@
                         class="source-control"
                         data-testid="pocket-pocket"
                         @update:value="handleProjectPocketSelect"
-                        @change="handleProjectPocketSelect"
                       />
                       <span v-if="!projectPocketState.structureId" class="source-hint">
                         {{ t('design.molecule.selectStructureFirst') }}
@@ -668,8 +667,8 @@
   }
 
   function formatProjectPocketLabel(pocket: PocketSummary): string {
-    const rank = pocket.rank === null ? '-' : `#${pocket.rank}`
-    const score = pocket.score === null ? '' : ` · ${pocket.score.toFixed(3)}`
+    const rank = pocket.rank === null || pocket.rank === undefined ? '-' : `#${pocket.rank}`
+    const score = typeof pocket.score === 'number' ? ` · ${pocket.score.toFixed(3)}` : ''
     return `${rank}${score}`
   }
 
