@@ -4054,6 +4054,15 @@ export default {
     tasksSubtitle: 'Review and handle platform tasks across users',
     system: 'System Settings',
     backToSite: 'Back to Site',
+    accountActions: 'Account actions',
+    allTasks: 'All tasks',
+    taskStatusFilter: 'Filter tasks by status',
+    taskStatusFilterHint: 'Select a count to filter the list below',
+    systemMonitoring: 'Monitoring',
+    systemMonitoringReadonly: 'Read-only monitoring · service health and runtime stats',
+    serviceHealth: 'Service health',
+    systemConfigHintTitle: 'System configuration is a read-only snapshot',
+    systemConfigHint: 'This view shows the configuration currently in effect. Changes must be made in the deployment configuration and followed by a service restart; do not edit production values here.',
     // List four-state: per-page load-error and guided empty copy
     listStates: {
       usersLoadError: 'Failed to load users',
@@ -4131,6 +4140,13 @@ export default {
       emptyNodeTitle: 'This node declares no slots',
       emptyNodeHint: 'The node is registered but its slots list is empty. Check its entry in slots.yaml.',
       loadError: 'Failed to load the slot view. Retry later or ask operations to check the backend service.',
+      errorHint: 'Cluster information could not be read. Check the K8s adapter configuration and network connectivity, then retry.',
+      unconfiguredTitle: 'Kubernetes cluster not connected',
+      unconfiguredHint: 'No K8s adapter configuration is available yet. Once the cluster is connected, GPU capacity, nodes, and tasks appear here.',
+      idleTitle: 'Cluster connected and idle',
+      idleHint: 'The Kubernetes cluster is reachable and no GPU task is currently running.',
+      technicalDetails: 'Technical details',
+      technicalHint: 'Nodes, pods, slots, and allocations are for troubleshooting and stay collapsed by default.',
       allocations: 'Active Allocations',
       noAllocations: 'No active compute allocations',
       nodeId: 'Node ID',
@@ -4180,7 +4196,10 @@ export default {
       createdAt: 'Time',
       target: 'Target',
       ip: 'Source IP',
-      appendOnly: 'Immutable'
+      appendOnly: 'Immutable',
+      showAdvanced: 'Advanced filters',
+      hideAdvanced: 'Hide advanced filters',
+      noticeToggle: 'Audit notes'
     },
     // Dashboard
     todayNew: 'New Today',

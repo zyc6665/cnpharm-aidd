@@ -8,16 +8,16 @@
       </template>
     </AppPageHeader>
 
-    <a-alert
-      class="audit-notice"
-      type="info"
-      show-icon
-      :message="t('admin.audit.appendOnlyNotice')"
-      :description="t('admin.audit.detailNotice')"
-    />
-
+    <!-- 首屏只保留常用筛选；结果、资源类型与审计说明按需展开，把首屏让给日志表格。 -->
     <AppFilterBar class="audit-filters">
       <a-form layout="inline" :model="filters" @submit.prevent>
+        <a-form-item :label="t('admin.audit.timeRange')">
+          <a-range-picker
+            v-model:value="dateRange"
+            show-time
+            :placeholder="[t('admin.audit.startTime'), t('admin.audit.endTime')]"
+          />
+        </a-form-item>
         <a-form-item :label="t('admin.audit.actor')">
           <a-select
             v-model:value="filters.actor"
@@ -38,32 +38,6 @@
             style="min-width: 180px"
           />
         </a-form-item>
-        <a-form-item :label="t('admin.audit.result')">
-          <a-select
-            v-model:value="filters.result"
-            :options="resultOptions"
-            :placeholder="t('common.all')"
-            allow-clear
-            style="min-width: 150px"
-          />
-        </a-form-item>
-        <a-form-item :label="t('admin.audit.resourceType')">
-          <a-select
-            v-model:value="filters.resource_type"
-            :options="resourceTypeOptions"
-            :placeholder="t('common.all')"
-            allow-clear
-            show-search
-            style="min-width: 170px"
-          />
-        </a-form-item>
-        <a-form-item :label="t('admin.audit.timeRange')">
-          <a-range-picker
-            v-model:value="dateRange"
-            show-time
-            :placeholder="[t('admin.audit.startTime'), t('admin.audit.endTime')]"
-          />
-        </a-form-item>
         <a-form-item>
           <a-space>
             <a-button type="primary" @click="handleSearch">
@@ -72,9 +46,59 @@
             <a-button @click="handleReset">
               <ClearOutlined /> {{ t('common.reset') }}
             </a-button>
+            <a-button
+              type="link"
+              data-testid="audit-advanced-toggle"
+              @click="advancedOpen = !advancedOpen"
+            >
+              <FilterOutlined />
+              {{ advancedOpen ? t('admin.audit.hideAdvanced') : t('admin.audit.showAdvanced') }}
+            </a-button>
+            <a-button
+              type="text"
+              size="small"
+              data-testid="audit-notice-toggle"
+              @click="noticeOpen = !noticeOpen"
+            >
+              <InfoCircleOutlined />
+              {{ t('admin.audit.noticeToggle') }}
+            </a-button>
           </a-space>
         </a-form-item>
       </a-form>
+
+      <div v-if="advancedOpen" class="audit-advanced" data-testid="audit-advanced">
+        <a-form layout="inline" :model="filters" @submit.prevent>
+          <a-form-item :label="t('admin.audit.result')">
+            <a-select
+              v-model:value="filters.result"
+              :options="resultOptions"
+              :placeholder="t('common.all')"
+              allow-clear
+              style="min-width: 150px"
+            />
+          </a-form-item>
+          <a-form-item :label="t('admin.audit.resourceType')">
+            <a-select
+              v-model:value="filters.resource_type"
+              :options="resourceTypeOptions"
+              :placeholder="t('common.all')"
+              allow-clear
+              show-search
+              style="min-width: 170px"
+            />
+          </a-form-item>
+        </a-form>
+      </div>
+
+      <div v-if="noticeOpen" class="audit-notice" data-testid="audit-notice">
+        <a-alert
+          type="info"
+          show-icon
+          :message="t('admin.audit.appendOnlyNotice')"
+          :description="t('admin.audit.detailNotice')"
+        />
+      </div>
     </AppFilterBar>
 
     <SkeletonList v-if="loading && rows.length === 0" :count="6" />
@@ -100,7 +124,7 @@
 
     <a-table
       v-else
-      :scroll="{ x: 'max-content' }"
+      :scroll="tableScroll"
       :columns="columns"
       :data-source="rows"
       :loading="loading"
@@ -151,7 +175,13 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Dayjs } from 'dayjs'
-import { ClearOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import {
+  ClearOutlined,
+  FilterOutlined,
+  InfoCircleOutlined,
+  ReloadOutlined,
+  SearchOutlined
+} from '@ant-design/icons-vue'
 import AppFilterBar from '@/components/common/AppFilterBar.vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
@@ -178,6 +208,8 @@ const rows = ref<AuditLogRow[]>([])
 const facets = ref<AuditFacets | null>(null)
 const dateRange = ref<[Dayjs, Dayjs] | null>(null)
 const errorMessage = ref('')
+const advancedOpen = ref(false)
+const noticeOpen = ref(false)
 
 /** 请求序号：并发筛选时只允许最后一次响应落地，避免旧结果覆盖新结果。 */
 let requestSeq = 0
@@ -188,6 +220,9 @@ const filters = reactive({
   result: undefined as string | undefined,
   resource_type: undefined as string | undefined
 })
+
+// 审计表列多，统一在表格内部滚动，避免挤压主页面宽度。
+const tableScroll = { x: 1410 }
 
 const pagination = reactive({
   current: 1,
@@ -335,8 +370,9 @@ onMounted(refreshAuditData)
 @import '@/assets/styles/variables.less';
 
 .admin-audit {
-  .audit-notice {
-    margin-bottom: @spacing-md;
+  .audit-notice,
+  .audit-advanced {
+    width: 100%;
   }
 
   .audit-filters {

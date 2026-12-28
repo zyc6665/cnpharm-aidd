@@ -4027,6 +4027,15 @@ export default {
     tasksSubtitle: '跨用户查看与处理平台任务',
     system: '系统设置',
     backToSite: '返回前台',
+    accountActions: '账号操作',
+    allTasks: '全部任务',
+    taskStatusFilter: '按状态筛选任务',
+    taskStatusFilterHint: '点击数字按状态筛选下方列表',
+    systemMonitoring: '运行监控',
+    systemMonitoringReadonly: '只读监控 · 服务健康与运行统计',
+    serviceHealth: '服务健康',
+    systemConfigHintTitle: '系统配置为只读快照',
+    systemConfigHint: '此处展示后端当前生效的配置，修改需由运维更新部署配置并重启服务；不要在生产环境直接编辑。',
     // 列表四态：各页面加载失败与空状态引导文案
     listStates: {
       usersLoadError: '用户列表加载失败',
@@ -4098,6 +4107,13 @@ export default {
       emptyNodeTitle: '该节点尚未声明卡位',
       emptyNodeHint: '节点已注册但 slots 为空，检查该节点在 slots.yaml 中的 slots 列表。',
       loadError: '卡位视图加载失败，请稍后重试或联系运维检查后端服务',
+      errorHint: '集群信息读取失败。请确认 K8s 适配配置与网络连通性后重试。',
+      unconfiguredTitle: '尚未接入 Kubernetes 集群',
+      unconfiguredHint: '平台还没有可用的 K8s 适配配置。完成集群接入后，这里会显示 GPU 容量、节点与任务。',
+      idleTitle: '集群已接入，当前空闲',
+      idleHint: 'Kubernetes 集群连接正常，当前没有运行中的 GPU 任务。',
+      technicalDetails: '底层技术明细',
+      technicalHint: '节点、Pod、卡位与分配记录供排查使用，默认折叠，不影响上方容量概览。',
       allocations: '活跃分配',
       noAllocations: '当前没有活跃的算力分配',
       nodeId: '节点 ID',
@@ -4146,7 +4162,10 @@ export default {
       createdAt: '时间',
       target: '对象',
       ip: '来源 IP',
-      appendOnly: '不可篡改'
+      appendOnly: '不可篡改',
+      showAdvanced: '高级筛选',
+      hideAdvanced: '收起高级筛选',
+      noticeToggle: '审计说明'
     },
     // 仪表盘
     todayNew: '今日新增',
