@@ -1661,6 +1661,7 @@ export default {
     dataSpaceTabSimulation: 'Simulations & Reports',
     dataSpaceTargetStructuresTitle: 'Target Library Structures',
     dataSpaceTargetPocketsTitle: 'Target Library Pockets',
+    dataSpaceTargetLibraryLoadFailed: 'Failed to load target library structures and pockets. Please retry; artifacts are unaffected.',
     dataSpaceArtifactSectionTitle: 'Task & Uploaded Artifacts',
     dataSpaceViewStructure: 'View',
     dataSpaceRenameStructureTitle: 'Rename protein structure',
