@@ -861,4 +861,16 @@ describe('ToolDetail run preparation preview', () => {
       i18n.global.t('tools.runSummary.projectUnset')
     )
   })
+
+  it('缺少必填标准输入槽时显示槽位名而非 [object Object]', async () => {
+    routeState.params = { id: 'tool-lvpocket' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolPackageV2DetailWithLegacyFileSchema()
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    const summaryText = wrapper.get('[data-testid="tool-run-summary"]').text()
+    expect(summaryText).not.toContain('[object Object]')
+    expect(summaryText).toContain('protein')
+  })
 })

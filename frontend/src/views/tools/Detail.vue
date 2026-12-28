@@ -631,7 +631,7 @@
         color: 'warning',
         text: t('tools.runSummary.missingInputs'),
         hint: t('tasks.missingInputs', {
-          inputs: missingRequiredStandardSlots.value.join(', ')
+          inputs: missingRequiredStandardSlots.value.map(slot => slot.title || slot.name).join(', ')
         })
       }
     }

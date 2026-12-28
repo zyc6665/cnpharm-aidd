@@ -179,4 +179,22 @@ describe('tools List statistics', () => {
       query: { q: 'dock', category: 'molecular-docking' },
     })
   })
+
+  it('同步筛选条件到 URL 时保留无关查询参数', async () => {
+    routeState.query = { from: 'favorites', ref_tab: 'recent', q: 'dock' }
+    mockToolList([makeTool()])
+
+    const wrapper = await mountList()
+    const vm = wrapper.vm as unknown as { handleSearch: () => void }
+    vm.handleSearch()
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith({
+      query: expect.objectContaining({
+        from: 'favorites',
+        ref_tab: 'recent',
+        q: 'dock',
+      }),
+    })
+  })
 })

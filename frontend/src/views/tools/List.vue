@@ -309,7 +309,10 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
 
   /** 把筛选条件写回网址：收藏页 ↔ 工具目录往返时保留搜索、分类、标签与来源。 */
   const syncQuery = () => {
-    const query: Record<string, string> = {}
+    const query: Record<string, unknown> = { ...route.query }
+    for (const key of ['q', 'category', 'tag', 'sort', 'view', 'page', 'project_id', 'from']) {
+      delete query[key]
+    }
     if (searchKeyword.value.trim()) query.q = searchKeyword.value.trim()
     if (selectedCategory.value) query.category = selectedCategory.value
     if (selectedTag.value) query.tag = selectedTag.value
@@ -319,7 +322,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     if (queryProjectId.value) query.project_id = queryProjectId.value
     if (queryText(route.query?.from) === 'favorites') query.from = 'favorites'
     if (typeof router.replace === 'function') {
-      void router.replace({ query })
+      void router.replace({ query: query as Record<string, string> })
     }
   }
 
