@@ -188,7 +188,7 @@ describe('Project workspace', () => {
     const wrapper = renderWorkspace()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('还没有研究项目')
+    expect(wrapper.text()).toContain('暂无研究项目')
     expect(wrapper.text()).toContain('暂无待审批或失败任务')
     expect(wrapper.text()).toContain('暂无 Artifact')
   })
@@ -252,7 +252,7 @@ describe('Project workspace', () => {
 
     expect(deleteProject).toHaveBeenCalledWith('project-1')
     expect(wrapper.text()).not.toContain('EGFR 口袋研究')
-    expect(wrapper.text()).toContain('还没有研究项目')
+    expect(wrapper.text()).toContain('暂无研究项目')
   })
 
   it('U09 创建项目完成后立即写回共享项目列表并只导航一次进入新项目总览', async () => {
