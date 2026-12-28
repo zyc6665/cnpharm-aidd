@@ -22,6 +22,8 @@ export interface ProjectArtifactListParams {
   page_size?: number
   /** 游标分页（C-2）：传入后返回 total=null，nextCursor=null 表示到底 */
   cursor?: string
+  /** 是否返回每个产物的完整版本列表（versions），用于按运行查看历史版本 */
+  include_versions?: boolean
 }
 
 export const getProjectArtifacts = (
