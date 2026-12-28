@@ -308,6 +308,10 @@ async def list_artifacts(
     cursor: str | None = Query(
         default=None, description="游标（keyset）翻页；传入后不再返回 total"
     ),
+    include_versions: bool = Query(
+        default=False,
+        description="是否附带每个产物的完整版本列表（versions），口径与 GET /artifacts/{id} 一致",
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -389,7 +393,10 @@ async def list_artifacts(
             has_more = len(fetched) > page_size
             page_items = fetched[:page_size]
             payload = paginated_response(
-                items=[artifact_data(item) for item in page_items],
+                items=[
+                    artifact_data(item, include_versions=include_versions)
+                    for item in page_items
+                ],
                 total=0,
                 page=page,
                 page_size=page_size,
@@ -420,7 +427,10 @@ async def list_artifacts(
         )
         has_more = offset + len(rows) < total
         payload = paginated_response(
-            items=[artifact_data(item) for item in rows],
+            items=[
+                artifact_data(item, include_versions=include_versions)
+                for item in rows
+            ],
             total=total,
             page=page,
             page_size=page_size,
@@ -478,7 +488,10 @@ async def list_artifacts(
         page_items = remaining[:page_size]
         has_more = len(remaining) > page_size
         payload = paginated_response(
-            items=[artifact_data(item) for item in page_items],
+            items=[
+                artifact_data(item, include_versions=include_versions)
+                for item in page_items
+            ],
             total=0,
             page=page,
             page_size=page_size,
@@ -500,7 +513,10 @@ async def list_artifacts(
     page_items = visible[start : start + page_size]
     has_more = start + len(page_items) < total
     payload = paginated_response(
-        items=[artifact_data(item) for item in page_items],
+        items=[
+            artifact_data(item, include_versions=include_versions)
+            for item in page_items
+        ],
         total=total,
         page=page,
         page_size=page_size,
