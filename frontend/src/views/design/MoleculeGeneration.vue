@@ -73,6 +73,7 @@
                   <template #project>
                     <div class="source-body">
                       <PocketPicker
+                        ref="pocketPickerRef"
                         v-model="pocketSelection"
                         :default-project-id="defaultProjectId"
                         :project-id="uploadProjectId"
@@ -81,8 +82,9 @@
                         :initial-structure-id="initialStructureId"
                         :initial-pocket-id="initialPocketId"
                         hide-project-select
-                        :hide-pocket-select="activePocketMode !== 'project'"
+                        :hide-pocket-select="true"
                         @structure-change="handleProjectStructureChange"
+                        @pockets-change="handleProjectPocketsChange"
                       />
                     </div>
                   </template>
@@ -130,7 +132,40 @@
                   :allow-project-mode="sourceMode === 'project'"
                   :disabled="submitting"
                   @change="handlePocketStateChange"
-                />
+                >
+                  <template #project>
+                    <div class="source-field">
+                      <span class="source-label">{{ t('design.pocket.pocket') }}</span>
+                      <a-select
+                        :value="projectPocketState.selectedPocketId"
+                        allow-clear
+                        :disabled="submitting || !projectPocketState.structureId"
+                        :loading="projectPocketState.loading"
+                        :options="projectPocketOptions"
+                        :placeholder="t('design.pocket.selectPlaceholder')"
+                        class="source-control"
+                        data-testid="pocket-pocket"
+                        @update:value="handleProjectPocketSelect"
+                        @change="handleProjectPocketSelect"
+                      />
+                      <span v-if="!projectPocketState.structureId" class="source-hint">
+                        {{ t('design.molecule.selectStructureFirst') }}
+                      </span>
+                      <section
+                        v-else-if="!projectPocketState.loading && !projectPocketState.pockets.length"
+                        class="project-pocket-relay"
+                        data-testid="pocket-missing-pocket"
+                      >
+                        <div class="project-pocket-relay__title">{{ t('design.upstream.missingPocket') }}</div>
+                        <PocketPredictPanel
+                          :structure-id="projectPocketState.structureId"
+                          :project-id="projectPocketState.projectId || uploadProjectId"
+                          @selected="handleProjectRelayPocketSelected"
+                        />
+                      </section>
+                    </div>
+                  </template>
+                </PocketCoordinatePanel>
               </div>
             </div>
       </section>
@@ -413,11 +448,12 @@
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
-  import PocketPicker from './components/PocketPicker.vue'
+  import PocketPicker, { type PocketPickerPocketState } from './components/PocketPicker.vue'
   import PocketCoordinatePanel, {
     type PocketCoordinateState,
     type PocketDefineMode
   } from '@/components/design/PocketCoordinatePanel.vue'
+  import PocketPredictPanel from '@/components/design/PocketPredictPanel.vue'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
   import ParameterPresets from '@/components/design/ParameterPresets.vue'
@@ -459,6 +495,7 @@
     DesignStructureSelection,
     ResolvedDesignTool
   } from '@/types/design'
+  import type { PocketSummary } from '@/types/targets'
   import type { ToolSchema } from '@/types/models'
   import type { ParameterFieldOverride } from '@/components/design/ModelParameterForm.vue'
   import { MOLECULE_GENERATION_TOOL_SLUG } from '@/types/design'
@@ -506,10 +543,18 @@
    *    因此选了项目里的蛋白质后，依然可以直接上传参考配体或输入中心坐标。
    */
   const sourceMode = ref<'project' | 'upload'>('project')
+  const pocketPickerRef = ref<InstanceType<typeof PocketPicker> | null>(null)
   const pocketPanelRef = ref<InstanceType<typeof PocketCoordinatePanel> | null>(null)
-  const pocketDefineMode = ref<PocketDefineMode>('project')
+  const pocketDefineMode = ref<PocketDefineMode>('coords')
+  const projectPocketState = ref<PocketPickerPocketState>({
+    structureId: undefined,
+    projectId: '',
+    pockets: [],
+    loading: false,
+    selectedPocketId: undefined
+  })
   const pocketPanelState = ref<PocketCoordinateState>({
-    mode: 'project',
+    mode: 'coords',
     center: null,
     boxSize: null,
     label: '-',
@@ -521,7 +566,7 @@
   })
   const activePocketMode = computed<PocketDefineMode>(() =>
     sourceMode.value === 'upload' && pocketDefineMode.value === 'project'
-      ? 'ref_ligand'
+      ? 'coords'
       : pocketDefineMode.value
   )
 
@@ -618,10 +663,35 @@
     projectStructure.value = value
   }
 
+  function handleProjectPocketsChange(state: PocketPickerPocketState): void {
+    projectPocketState.value = state
+  }
+
+  function formatProjectPocketLabel(pocket: PocketSummary): string {
+    const rank = pocket.rank === null ? '-' : `#${pocket.rank}`
+    const score = pocket.score === null ? '' : ` · ${pocket.score.toFixed(3)}`
+    return `${rank}${score}`
+  }
+
+  const projectPocketOptions = computed(() =>
+    projectPocketState.value.pockets.map((pocket) => ({
+      value: pocket.id,
+      label: formatProjectPocketLabel(pocket)
+    }))
+  )
+
+  function handleProjectPocketSelect(value: unknown): void {
+    pocketPickerRef.value?.selectPocket(typeof value === 'string' ? value : undefined)
+  }
+
+  function handleProjectRelayPocketSelected(pocket: PocketSummary): void {
+    void pocketPickerRef.value?.handleRelayPocketSelected(pocket)
+  }
+
   watch(sourceMode, (mode, prevMode) => {
     if (mode !== prevMode) cancelPendingSubmit()
     if (mode === 'upload' && pocketDefineMode.value === 'project') {
-      pocketDefineMode.value = 'ref_ligand'
+      pocketDefineMode.value = 'coords'
     } else if (mode === 'project' && prevMode === 'upload') {
       detectedHetatm.value = null
       hetatmCoordsApplied.value = false
@@ -662,7 +732,7 @@
     projectStructure.value = null
     pocketSelection.value = null
     pocketPanelRef.value?.reset()
-    pocketDefineMode.value = sourceMode.value === 'upload' ? 'ref_ligand' : 'project'
+    pocketDefineMode.value = 'coords'
     fragmentSource.value = 'upload'
     clearFragment()
   }
@@ -2116,5 +2186,20 @@
   .design-actions {
     display: flex;
     justify-content: flex-end;
+  }
+
+  .project-pocket-relay {
+    margin-top: @spacing-sm;
+    padding: @spacing-md;
+    border: 1px solid @accent-color-border;
+    border-radius: @border-radius-md;
+    background: @accent-color-light;
+  }
+
+  .project-pocket-relay__title {
+    margin-bottom: @spacing-sm;
+    color: @accent-color;
+    font-size: @font-size-sm;
+    font-weight: @font-weight-medium;
   }
 </style>
