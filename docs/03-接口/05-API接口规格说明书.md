@@ -394,6 +394,7 @@
 |---|---|---|
 | POST | `/api/v1/projects/{id}/targets` | 创建靶点 |
 | GET | `/api/v1/projects/{id}/targets` | 靶点列表 |
+| GET | `/api/v1/projects/{id}/targets/library` | 靶点库聚合查询（一次返回项目全部结构与口袋，含 `target_name` / `protein_name` / `display_name` / `filename`，供数据空间使用） |
 | GET | `/api/v1/targets/{id}` | 靶点详情（含蛋白与结构概览） |
 | PUT/DELETE | `/api/v1/targets/{id}` | 更新/删除 |
 | POST | `/api/v1/targets/{id}/proteins` | 导入蛋白序列或结构 |
@@ -401,7 +402,8 @@
 | POST | `/api/v1/proteins/{id}/structures:predict` | ★ 提交结构预测任务 |
 | POST | `/api/v1/proteins/{id}/structures:import` | 导入已有结构 |
 | GET | `/api/v1/proteins/{id}/structures` | 结构列表 |
-| GET | `/api/v1/structures/{id}` | 结构详情（含 pLDDT、文件 URN） |
+| GET | `/api/v1/structures/{id}` | 结构详情（含 pLDDT、文件 URN、`display_name`、`filename`） |
+| PATCH | `/api/v1/structures/{id}` | 更新蛋白结构展示名 `display_name`（空串/`null` 重置回退文件名；同步同项目关联 `protein_structure` 产物 `name`） |
 | POST | `/api/v1/structures/{id}:prepare` | 结构准备（生成 PDB/PDBQT） |
 | POST | `/api/v1/structures/{id}/pockets:predict` | ★ 提交口袋预测任务 |
 | GET | `/api/v1/structures/{id}/pockets` | 口袋列表（按评分排序） |

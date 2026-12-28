@@ -210,6 +210,66 @@ async def create_project_target(
     )
 
 
+@project_router.get("/{project_id}/targets/library", response_model=dict)
+async def get_project_target_library(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """项目靶点库聚合查询：单次返回全部蛋白结构（附靶点/蛋白/文件名）与全部结合口袋，避免前端 N+1。"""
+    await require_project_role(
+        db, project_id=project_id, user=current_user, allowed_roles=domain_targets.READ_ROLES
+    )
+    target_result = await db.execute(
+        select(Target)
+        .options(
+            selectinload(Target.proteins)
+            .selectinload(Protein.structures)
+            .selectinload(ProteinStructure.pockets)
+        )
+        .where(Target.project_id == project_id)
+        .order_by(Target.created_at.desc())
+    )
+    targets = list(target_result.scalars().all())
+    all_structures: list[tuple[Target, Protein, ProteinStructure]] = []
+    for target in targets:
+        for protein in domain_targets.loaded_relationship(target, "proteins") or []:
+            for structure in domain_targets.loaded_relationship(protein, "structures") or []:
+                all_structures.append((target, protein, structure))
+    filenames = await domain_targets.load_structure_filenames(
+        db, [structure for _, _, structure in all_structures]
+    )
+    structures_payload: list[dict] = []
+    pockets_payload: list[dict] = []
+    for target, protein, structure in sorted(
+        all_structures,
+        key=lambda row: row[2].created_at.isoformat() if row[2].created_at else "",
+        reverse=True,
+    ):
+        serialized_structure = domain_targets.serialize_structure(
+            structure, filename=filenames.get(str(structure.id))
+        )
+        structures_payload.append(
+            {
+                "target_id": target.id,
+                "target_name": target.name,
+                "protein_id": protein.id,
+                "protein_name": protein.name,
+                "structure": serialized_structure,
+            }
+        )
+        for pocket in domain_targets.loaded_relationship(structure, "pockets") or []:
+            pockets_payload.append(
+                {
+                    "structure_id": structure.id,
+                    "pocket": domain_targets.serialize_pocket(pocket),
+                }
+            )
+    return success_response(
+        data={"structures": structures_payload, "pockets": pockets_payload}
+    )
+
+
 @project_router.get("/{project_id}/targets/{target_id}", response_model=dict)
 async def get_project_target(
     project_id: str,
