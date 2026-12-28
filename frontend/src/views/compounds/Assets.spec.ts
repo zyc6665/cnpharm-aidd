@@ -278,4 +278,73 @@ describe('Assets 数据空间产物重命名', () => {
     expect(api.updateStructure).toHaveBeenCalledWith('struct-1', { display_name: 'EGFR-3HTB' })
     expect(feedback.success).toHaveBeenCalledWith('compounds.dataSpaceRenameStructureSuccess')
   })
+
+  it('手动上传按业务类型分区域，多次同类工具运行合并为一个面板', async () => {
+    api.getAllProjectArtifacts.mockResolvedValue({
+      data: {
+        items: [
+          makeArtifact({ id: 'm-1', name: 'egfr.pdb', artifact_type: 'protein_structure' }),
+          makeArtifact({ id: 'm-2', name: 'ligands.sdf', artifact_type: 'ligand_structure' }),
+          makeArtifact({
+            id: 'd-1',
+            name: 'dock-out-1',
+            artifact_type: 'ligand_structure',
+            latest_version: {
+              id: 'vd-1',
+              version: 1,
+              filename: 'pose1.sdf',
+              size_bytes: 100,
+              sha256: 'b'.repeat(64),
+              status: 'available',
+              source_task_id: 'task-1',
+              created_at: '2026-11-02T00:00:00Z',
+            },
+          }),
+          makeArtifact({
+            id: 'd-2',
+            name: 'dock-out-2',
+            artifact_type: 'ligand_structure',
+            latest_version: {
+              id: 'vd-2',
+              version: 1,
+              filename: 'pose2.sdf',
+              size_bytes: 100,
+              sha256: 'c'.repeat(64),
+              status: 'available',
+              source_task_id: 'task-2',
+              created_at: '2026-11-03T00:00:00Z',
+            },
+          }),
+        ],
+        total: 4,
+      },
+    })
+    api.getTaskList.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'task-1',
+            name: 'EGFR 对接轮次 1',
+            tool_name: 'AutoDock Vina',
+            created_at: '2026-11-02T00:00:00Z',
+          },
+          {
+            id: 'task-2',
+            name: 'EGFR 对接轮次 2',
+            tool_name: 'AutoDock Vina',
+            created_at: '2026-11-03T00:00:00Z',
+          },
+        ],
+      },
+    })
+
+    const wrapper = await mountLoadedAssets()
+    // 手动上传按蛋白 / 小分子分出两个子区域
+    expect(wrapper.find('[data-testid="assets-subsection-manual-protein"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-subsection-manual-small_molecule"]').exists()).toBe(true)
+    // 两次 AutoDock Vina 运行合并到一个面板（2 个子区块），不再拆成 2 个顶层折叠栏
+    expect(wrapper.find('[data-testid="assets-subsection-task-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-subsection-task-2"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="assets-artifact-folders"] > section').length).toBe(2)
+  })
 })

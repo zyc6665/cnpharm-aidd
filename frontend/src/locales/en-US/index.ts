@@ -1600,6 +1600,7 @@ export default {
     dataSpaceFilterPlaceholder: 'Filter by type',
     dataSpaceHint: 'Grouped by tool run. Click "View Results" to inspect generated molecules.',
     dataSpaceArtifactUnit: 'artifacts',
+    dataSpaceRunUnit: 'runs',
     dataSpaceViewResult: 'View Results →',
     dataSpaceManualGroup: 'Manual Uploads / Base Files',
     dataSpaceColType: 'Type',

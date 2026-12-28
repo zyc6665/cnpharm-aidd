@@ -43,10 +43,37 @@ export function classifyArtifactCategory(artifact: TypedArtifact): DataSpaceCate
   }
 }
 
+export const DATA_SPACE_SUBGROUP_ORDER: readonly Exclude<DataSpaceCategory, 'all'>[] = [
+  'protein',
+  'pocket',
+  'small_molecule',
+  'peptide',
+  'simulation',
+]
+
 export function matchesDataSpaceCategory(
   artifact: TypedArtifact,
   category: DataSpaceCategory
 ): boolean {
   if (category === 'all') return true
   return classifyArtifactCategory(artifact) === category
+}
+
+export function groupManualArtifactsByCategory(
+  items: readonly TypedArtifact[]
+): Array<{ category: Exclude<DataSpaceCategory, 'all'>; items: TypedArtifact[] }> {
+  const buckets = new Map<Exclude<DataSpaceCategory, 'all'>, TypedArtifact[]>()
+  for (const item of items) {
+    const raw = classifyArtifactCategory(item)
+    const cat: Exclude<DataSpaceCategory, 'all'> = raw === 'all' ? 'simulation' : raw
+    const list = buckets.get(cat)
+    if (list) list.push(item)
+    else buckets.set(cat, [item])
+  }
+  return DATA_SPACE_SUBGROUP_ORDER.filter(cat => (buckets.get(cat)?.length ?? 0) > 0).map(
+    category => ({
+      category,
+      items: buckets.get(category)!,
+    })
+  )
 }

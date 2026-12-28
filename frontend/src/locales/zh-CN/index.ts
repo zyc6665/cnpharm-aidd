@@ -1589,6 +1589,7 @@ export default {
     dataSpaceFilterPlaceholder: '按类型筛选',
     dataSpaceHint: '按每次工具调用分组成目录，点击「查看结果」即可钻进该次生成的分子明细。',
     dataSpaceArtifactUnit: '个产物',
+    dataSpaceRunUnit: '次执行',
     dataSpaceViewResult: '查看结果 →',
     dataSpaceManualGroup: '手动上传 / 基础文件',
     dataSpaceColType: '类型',

@@ -249,7 +249,10 @@
             <template #header>
               <div class="artifact-folder-head">
                 <span class="artifact-folder-title">{{ group.title }}</span>
-                <a-tag>{{ group.items.length }} {{ t('compounds.dataSpaceArtifactUnit') }}</a-tag>
+                <a-tag v-if="group.kind === 'tool' && group.sections.length > 1">
+                  {{ group.sections.length }} {{ t('compounds.dataSpaceRunUnit') }}
+                </a-tag>
+                <a-tag>{{ group.totalCount }} {{ t('compounds.dataSpaceArtifactUnit') }}</a-tag>
                 <span v-if="group.createdAt" class="artifact-folder-time">
                   {{ formatDateTimeOrDash(group.createdAt) }}
                 </span>
@@ -257,64 +260,90 @@
             </template>
             <template #extra>
               <router-link
-                v-if="group.taskId"
-                :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(group.taskId)}/result`"
+                v-if="group.sections.length === 1 && group.sections[0]?.taskId"
+                :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(group.sections[0].taskId)}/result`"
                 @click.stop
               >
                 {{ t('compounds.dataSpaceViewResult') }}
               </router-link>
             </template>
 
-            <a-table
-              :scroll="{ x: 'max-content' }"
-              :columns="artifactColumns"
-              :data-source="group.items"
-              :pagination="false"
-              row-key="id"
-              size="small"
-              data-testid="assets-artifact-table"
+            <div
+              v-for="section in group.sections"
+              :key="section.key"
+              class="artifact-subsection"
+              :data-testid="`assets-subsection-${section.key}`"
             >
-              <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'artifact_type'">
-                  <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+              <div
+                v-if="group.kind === 'manual' || group.sections.length > 1"
+                class="artifact-subsection-head"
+              >
+                <div class="artifact-subsection-meta">
+                  <span class="artifact-subsection-title">{{ section.title }}</span>
+                  <a-tag>{{ section.items.length }}</a-tag>
+                  <span v-if="section.createdAt && group.kind === 'tool'" class="artifact-folder-time">
+                    {{ formatDateTimeOrDash(section.createdAt) }}
+                  </span>
+                </div>
+                <router-link
+                  v-if="section.taskId"
+                  :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(section.taskId)}/result`"
+                >
+                  {{ t('compounds.dataSpaceViewResult') }}
+                </router-link>
+              </div>
+
+              <a-table
+                :scroll="{ x: 'max-content' }"
+                :columns="artifactColumns"
+                :data-source="section.items"
+                :pagination="false"
+                row-key="id"
+                size="small"
+                data-testid="assets-artifact-table"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.key === 'artifact_type'">
+                    <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+                  </template>
+                  <template v-else-if="column.key === 'filename'">
+                    <span class="mono">{{ record.latest_version?.filename || '-' }}</span>
+                  </template>
+                  <template v-else-if="column.key === 'version'">
+                    v{{ record.latest_version?.version ?? 1 }}
+                  </template>
+                  <template v-else-if="column.key === 'molecule_count'">
+                    <a-tag v-if="moleculeCount(record)" color="blue">
+                      {{ t('compounds.dataSpaceMoleculeCount', { count: moleculeCount(record) }) }}
+                    </a-tag>
+                    <span v-else>-</span>
+                  </template>
+                  <template v-else-if="column.key === 'created_at'">
+                    {{ formatDateTimeOrDash(record.created_at) }}
+                  </template>
+                  <template v-else-if="column.key === 'actions'">
+                    <a-space>
+                      <a-button
+                        v-if="record.latest_version?.id"
+                        type="link"
+                        size="small"
+                        @click="downloadArtifactItem(record)"
+                      >
+                        {{ t('common.download') }}
+                      </a-button>
+                      <a-button
+                        type="link"
+                        size="small"
+                        data-testid="assets-rename-artifact-btn"
+                        @click="openArtifactRename(record)"
+                      >
+                        {{ t('compounds.dataSpaceRename') }}
+                      </a-button>
+                    </a-space>
+                  </template>
                 </template>
-                <template v-else-if="column.key === 'filename'">
-                  <span class="mono">{{ record.latest_version?.filename || '-' }}</span>
-                </template>
-                <template v-else-if="column.key === 'version'">
-                  v{{ record.latest_version?.version ?? 1 }}
-                </template>
-                <template v-else-if="column.key === 'molecule_count'">
-                  <a-tag v-if="moleculeCount(record)" color="blue">
-                    {{ t('compounds.dataSpaceMoleculeCount', { count: moleculeCount(record) }) }}
-                  </a-tag>
-                  <span v-else>-</span>
-                </template>
-                <template v-else-if="column.key === 'created_at'">
-                  {{ formatDateTimeOrDash(record.created_at) }}
-                </template>
-                <template v-else-if="column.key === 'actions'">
-                  <a-space>
-                    <a-button
-                      v-if="record.latest_version?.id"
-                      type="link"
-                      size="small"
-                      @click="downloadArtifactItem(record)"
-                    >
-                      {{ t('common.download') }}
-                    </a-button>
-                    <a-button
-                      type="link"
-                      size="small"
-                      data-testid="assets-rename-artifact-btn"
-                      @click="openArtifactRename(record)"
-                    >
-                      {{ t('compounds.dataSpaceRename') }}
-                    </a-button>
-                  </a-space>
-                </template>
-              </template>
-            </a-table>
+              </a-table>
+            </div>
           </a-collapse-panel>
         </a-collapse>
       </a-spin>
@@ -406,6 +435,7 @@
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
   import {
     classifyArtifactCategory,
+    groupManualArtifactsByCategory,
     matchesDataSpaceCategory,
     type DataSpaceCategory,
   } from '@/domain/compounds/data-space-categories'
@@ -540,7 +570,7 @@
     return `${center.x.toFixed(1)}, ${center.y.toFixed(1)}, ${center.z.toFixed(1)}`
   }
 
-  interface ArtifactFolderGroup {
+  interface ArtifactSection {
     key: string
     taskId: string | null
     title: string
@@ -548,33 +578,102 @@
     items: TypedArtifact[]
   }
 
+  interface ArtifactFolderGroup {
+    key: string
+    kind: 'manual' | 'tool'
+    title: string
+    createdAt: string
+    totalCount: number
+    sections: ArtifactSection[]
+  }
+
+  const categoryLabelKey: Record<Exclude<DataSpaceCategory, 'all'>, string> = {
+    protein: 'compounds.dataSpaceTabProtein',
+    pocket: 'compounds.dataSpaceTabPocket',
+    small_molecule: 'compounds.dataSpaceTabSmallMolecule',
+    peptide: 'compounds.dataSpaceTabPeptide',
+    simulation: 'compounds.dataSpaceTabSimulation',
+  }
+
   const artifactGroups = computed<ArtifactFolderGroup[]>(() => {
-    const groups = new Map<string, ArtifactFolderGroup>()
+    const manualItems: TypedArtifact[] = []
+    const toolMap = new Map<string, { title: string; createdAt: string; runs: Map<string, ArtifactSection> }>()
+
     for (const item of filteredArtifacts.value) {
       const taskId = item.latest_version?.source_task_id ?? null
-      const key = taskId ?? '__manual__'
-      let group = groups.get(key)
-      if (!group) {
-        const task = taskId ? taskMap.value[taskId] : undefined
-        const title = taskId
-          ? task?.name || task?.tool_name || task?.tool?.name || `#${taskId.slice(0, 8)}`
-          : t('compounds.dataSpaceManualGroup')
-        group = {
-          key,
-          taskId,
-          title,
+      if (!taskId) {
+        manualItems.push(item)
+        continue
+      }
+      const task = taskMap.value[taskId]
+      const toolLabel = task?.tool?.name || task?.tool_name || task?.name || `#${taskId.slice(0, 8)}`
+      const toolKey = `tool:${task?.tool?.id || task?.tool_name || task?.tool?.name || taskId}`
+      let toolGroup = toolMap.get(toolKey)
+      if (!toolGroup) {
+        toolGroup = {
+          title: toolLabel,
           createdAt: task?.created_at ?? item.created_at,
+          runs: new Map<string, ArtifactSection>(),
+        }
+        toolMap.set(toolKey, toolGroup)
+      }
+      const runCreatedAt = task?.created_at ?? item.created_at
+      if ((runCreatedAt || '').localeCompare(toolGroup.createdAt || '') > 0) {
+        toolGroup.createdAt = runCreatedAt
+      }
+      let runSection = toolGroup.runs.get(taskId)
+      if (!runSection) {
+        runSection = {
+          key: taskId,
+          taskId,
+          title: task?.name || toolLabel,
+          createdAt: runCreatedAt,
           items: [],
         }
-        groups.set(key, group)
+        toolGroup.runs.set(taskId, runSection)
       }
-      group.items.push(item)
+      runSection.items.push(item)
     }
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.key === '__manual__') return -1
-      if (b.key === '__manual__') return 1
-      return (b.createdAt || '').localeCompare(a.createdAt || '')
+
+    const result: ArtifactFolderGroup[] = []
+    if (manualItems.length > 0) {
+      const sections: ArtifactSection[] = groupManualArtifactsByCategory(manualItems).map(sub => ({
+        key: `manual-${sub.category}`,
+        taskId: null,
+        title: t(categoryLabelKey[sub.category]),
+        createdAt: '',
+        items: sub.items,
+      }))
+      const latestManual = manualItems.reduce(
+        (acc, item) => ((item.created_at || '') > acc ? item.created_at || '' : acc),
+        ''
+      )
+      result.push({
+        key: '__manual__',
+        kind: 'manual',
+        title: t('compounds.dataSpaceManualGroup'),
+        createdAt: latestManual,
+        totalCount: manualItems.length,
+        sections,
+      })
+    }
+
+    const toolGroups: ArtifactFolderGroup[] = Array.from(toolMap.entries()).map(([key, group]) => {
+      const sections = Array.from(group.runs.values()).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      )
+      const totalCount = sections.reduce((sum, sec) => sum + sec.items.length, 0)
+      return {
+        key,
+        kind: 'tool',
+        title: group.title,
+        createdAt: group.createdAt,
+        totalCount,
+        sections,
+      }
     })
+    toolGroups.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+    return [...result, ...toolGroups]
   })
 
   function artifactTypeLabel(type: string): string {
@@ -947,6 +1046,33 @@
   .assets-space-hint {
     color: @text-tertiary;
     font-size: @font-size-xs;
+  }
+
+  .artifact-subsection + .artifact-subsection {
+    margin-top: @spacing-md;
+    padding-top: @spacing-sm;
+    border-top: 1px dashed @border-color;
+  }
+
+  .artifact-subsection-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-xs;
+  }
+
+  .artifact-subsection-meta {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+    flex-wrap: wrap;
+  }
+
+  .artifact-subsection-title {
+    font-size: @font-size-sm;
+    font-weight: @font-weight-semibold;
+    color: @text-secondary;
   }
 
   .artifact-folder-head {
