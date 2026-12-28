@@ -41,7 +41,7 @@ def _require_rdkit() -> Any:
     return Chem
 
 
-def _finalize_unsanitized(Chem: Any, mol: Any) -> Any:
+def _finish_sanitization(Chem: Any, mol: Any) -> Any:
     """尝试对 sanitize=False 解析得到的分子补齐价态与芳香性，失败时统一转 4xx 校验错误。"""
     try:
         Chem.SanitizeMol(mol)
@@ -88,21 +88,21 @@ def _load_molecule(content: bytes, filename: str) -> Any:
                     mol = candidate
                     break
             if mol is not None:
-                mol = _finalize_unsanitized(Chem, mol)
+                mol = _finish_sanitization(Chem, mol)
     elif ext == "mol2":
         text = content.decode("utf-8", errors="replace")
         mol = Chem.MolFromMol2Block(text, sanitize=True, removeHs=False)
         if mol is None:
             mol = Chem.MolFromMol2Block(text, sanitize=False, removeHs=False)
             if mol is not None:
-                mol = _finalize_unsanitized(Chem, mol)
+                mol = _finish_sanitization(Chem, mol)
     elif ext == "pdb":
         text = content.decode("utf-8", errors="replace")
         mol = Chem.MolFromPDBBlock(text, sanitize=True, removeHs=False)
         if mol is None:
             mol = Chem.MolFromPDBBlock(text, sanitize=False, removeHs=False)
             if mol is not None:
-                mol = _finalize_unsanitized(Chem, mol)
+                mol = _finish_sanitization(Chem, mol)
 
     if mol is None or mol.GetNumAtoms() == 0:
         raise ValidationException("无法解析上传的分子文件，请检查文件格式与结构完整性")

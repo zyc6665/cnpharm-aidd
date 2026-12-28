@@ -116,7 +116,9 @@ def test_extract_smarts_from_mol2():
         "  6 6 1 ar\n"
     ).encode("utf-8")
     result = extract_substructure_smarts(mol2, "benzene.mol2", [0, 1, 2, 3, 4, 5])
-    assert Chem.MolFromSmarts(result.smarts) is not None
+    pattern = Chem.MolFromSmarts(result.smarts)
+    assert pattern is not None
+    assert pattern.GetNumAtoms() == 6
     assert result.heavy_atom_count == 6
     assert result.selected_heavy_indices == [0, 1, 2, 3, 4, 5]
 
