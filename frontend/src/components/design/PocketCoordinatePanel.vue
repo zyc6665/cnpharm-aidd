@@ -29,7 +29,15 @@
     </div>
 
     <div
-      v-if="effectiveMode !== 'project'"
+      v-if="effectiveMode === 'project' && $slots.project"
+      class="pocket-coordinate-panel__body"
+      :data-testid="ids.projectPanel"
+    >
+      <slot name="project" />
+    </div>
+
+    <div
+      v-else-if="effectiveMode !== 'project'"
       class="pocket-coordinate-panel__body"
       :data-testid="ids.panel"
     >
@@ -152,6 +160,7 @@ export interface PocketTestIds {
   modeRefLigand?: string
   modeCoords?: string
   modeFile?: string
+  projectPanel?: string
   panel?: string
   refLigandUpload?: string
   refLigandName?: string
@@ -203,6 +212,7 @@ const ids = computed(() => ({
   modeRefLigand: props.testIds.modeRefLigand ?? 'molecule-pocket-mode-ligand',
   modeCoords: props.testIds.modeCoords ?? 'molecule-pocket-mode-coords',
   modeFile: props.testIds.modeFile ?? 'molecule-pocket-mode-file',
+  projectPanel: props.testIds.projectPanel ?? 'molecule-project-pocket-panel',
   panel: props.testIds.panel ?? 'molecule-custom-pocket-panel',
   refLigandUpload: props.testIds.refLigandUpload ?? 'molecule-upload-ref-ligand',
   refLigandName: props.testIds.refLigandName ?? 'molecule-upload-ref-ligand-name',

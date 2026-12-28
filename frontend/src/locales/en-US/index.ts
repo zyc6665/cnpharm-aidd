@@ -2294,6 +2294,7 @@ export default {
       pocketModeRefLigand: 'Reference ligand',
       pocketModeCoords: 'Center XYZ',
       pocketModeFile: 'Pocket PDB',
+      selectStructureFirst: 'Select a protein structure above first to choose an existing project pocket.',
       project: 'Project',
       projectPlaceholder: 'Choose a project (results are filed there)',
       needProject: 'Choose a project first — results must be filed somewhere',

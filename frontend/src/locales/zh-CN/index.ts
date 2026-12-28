@@ -2274,6 +2274,7 @@ export default {
       pocketModeRefLigand: '参考配体',
       pocketModeCoords: '中心坐标',
       pocketModeFile: '口袋文件',
+      selectStructureFirst: '请先在上方选择蛋白结构，再选取项目已有口袋。',
       project: '项目',
       projectPlaceholder: '请选择项目（结果会归档到这个项目）',
       needProject: '请先选择项目，生成结果将归档至所选项目',
