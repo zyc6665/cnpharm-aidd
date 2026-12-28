@@ -489,14 +489,28 @@ describe('Assets 数据空间产物重命名', () => {
 
     const wrapper = await mountLoadedAssets()
     expect(api.getAllProjectArtifacts).toHaveBeenCalledWith('project-1', { include_versions: true })
-    // 唯一产物计数保持 1，不会因 2 个版本虚高为 2
+    // 唯一产物计数保持 1（Tab 与工具组头部均不因 2 个版本虚高为 2）
     expect(wrapper.find('.a-tab-pane').text()).toContain('(1)')
+    const groupHead = wrapper.find('.artifact-folder-head').text()
+    expect(groupHead).toContain('2 compounds.dataSpaceRunUnit')
+    expect(groupHead).toContain('1 compounds.dataSpaceArtifactUnit')
     // 内层折叠存在 2 次运行，默认仅展开最新 1 次（task-new）
     const runCollapse = wrapper.find('[data-testid="assets-tool-runs-tool:LDDM"]')
     expect(runCollapse.exists()).toBe(true)
     expect(runCollapse.attributes('data-active-keys')).toBe('task-new')
     expect(wrapper.find('[data-testid="assets-subsection-task-old"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="assets-subsection-task-new"]').exists()).toBe(true)
+
+    // 用户手动切换展开状态后刷新数据，expandedRunKeys 不应被重置回默认项
+    ;(wrapper.vm as unknown as { setExpandedRuns: (k: string, v: string[]) => void }).setExpandedRuns(
+      'tool:LDDM',
+      ['task-old']
+    )
+    await (wrapper.vm as unknown as { loadAll: () => Promise<void> }).loadAll()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="assets-tool-runs-tool:LDDM"]').attributes('data-active-keys')).toBe(
+      'task-old'
+    )
 
     // 下载旧轮次时必须指向旧版本 ver-1
     const oldDownloadBtn = wrapper
