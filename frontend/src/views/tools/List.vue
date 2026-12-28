@@ -49,33 +49,47 @@
           allow-clear
           @search="handleSearch"
         />
-        <a-select
-          v-model:value="selectedTag"
-          :placeholder="t('tools.filterTags')"
-          class="tool-filter-select"
-          size="large"
-          allow-clear
-          @change="handleTagChange"
+        <a-button
+          v-if="showBackToFavorites"
+          data-testid="tools-back-to-favorites"
+          @click="goToFavorites"
         >
-          <a-select-option v-for="tag in tags" :key="tag.id" :value="tag.name">
-            <a-tag :color="tag.color" size="small">{{ tag.name }}</a-tag>
-          </a-select-option>
-        </a-select>
+          <HeartOutlined />
+          {{ t('tools.backToFavorites') }}
+        </a-button>
+        <!-- 标签与排序属低频筛选，默认收起，避免把首屏让给筛选控件。 -->
+        <a-collapse ghost class="advanced-filters" data-testid="tools-advanced-filters">
+          <a-collapse-panel key="filters" :header="t('tools.moreFilters')">
+            <div class="advanced-filters__body">
+              <a-select
+                v-model:value="selectedTag"
+                :placeholder="t('tools.filterTags')"
+                class="tool-filter-select"
+                allow-clear
+                @change="handleTagChange"
+              >
+                <a-select-option v-for="tag in tags" :key="tag.id" :value="tag.name">
+                  <a-tag :color="tag.color" size="small">{{ tag.name }}</a-tag>
+                </a-select-option>
+              </a-select>
 
-        <a-dropdown>
-          <a-button size="large">
-            <SortAscendingOutlined />
-            {{ sortLabel }}
-            <DownOutlined />
-          </a-button>
-          <template #overlay>
-            <a-menu @click="handleSortChange">
-              <a-menu-item key="popular">{{ t('tools.sortPopular') }}</a-menu-item>
-              <a-menu-item key="newest">{{ t('tools.sortNewest') }}</a-menu-item>
-              <a-menu-item key="name">{{ t('tools.sortName') }}</a-menu-item>
-            </a-menu>
-          </template>
-        </a-dropdown>
+              <a-dropdown>
+                <a-button>
+                  <SortAscendingOutlined />
+                  {{ sortLabel }}
+                  <DownOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu @click="handleSortChange">
+                    <a-menu-item key="popular">{{ t('tools.sortPopular') }}</a-menu-item>
+                    <a-menu-item key="newest">{{ t('tools.sortNewest') }}</a-menu-item>
+                    <a-menu-item key="name">{{ t('tools.sortName') }}</a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+            </div>
+          </a-collapse-panel>
+        </a-collapse>
       </AppFilterBar>
 
     <div class="tools-results-summary">
@@ -207,7 +221,7 @@
 
 <script setup lang="ts">
   import { ref, computed, onMounted } from 'vue'
-  import { useRouter } from 'vue-router'
+  import { useRoute, useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import AppFilterBar from '@/components/common/AppFilterBar.vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
@@ -236,18 +250,28 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   import { resolvePaginationChange } from '@/utils/pagination'
   import type { Tool, ToolView } from '@/types/models'
 
+  const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
   const toolsStore = useToolsStore()
   const userStore = useUserStore()
 
-  const searchKeyword = ref('')
-  const selectedCategory = ref<string | undefined>()
-  const selectedTag = ref<string | undefined>()
-  const currentPage = ref(1)
+  function queryText(value: unknown): string {
+    const raw = Array.isArray(value) ? value[0] : value
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+
+  const queryProjectId = computed(() => queryText(route.query?.project_id) || queryText(route.query?.projectId))
+  const searchKeyword = ref(queryText(route.query?.q) || queryText(route.query?.search))
+  const selectedCategory = ref<string | undefined>(queryText(route.query?.category) || undefined)
+  const selectedTag = ref<string | undefined>(queryText(route.query?.tag) || undefined)
+  const currentPage = ref(Math.max(1, Number.parseInt(queryText(route.query?.page) || '1', 10) || 1))
   const pageSize = ref(12)
-  const sortBy = ref('popular')
-  const currentView = ref<ToolView>('public')
+  const sortBy = ref(queryText(route.query?.sort) || 'popular')
+  const currentView = ref<ToolView>(queryText(route.query?.view) === 'favorites' ? 'favorites' : 'public')
+  const showBackToFavorites = computed(
+    () => queryText(route.query?.from) === 'favorites' || currentView.value === 'favorites'
+  )
 
   const loading = computed(() => toolsStore.loading)
   const isLoggedIn = computed(() => userStore.isLoggedIn)
@@ -283,18 +307,37 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     )
   }
 
+  /** 把筛选条件写回网址：收藏页 ↔ 工具目录往返时保留搜索、分类、标签与来源。 */
+  const syncQuery = () => {
+    const query: Record<string, string> = {}
+    if (searchKeyword.value.trim()) query.q = searchKeyword.value.trim()
+    if (selectedCategory.value) query.category = selectedCategory.value
+    if (selectedTag.value) query.tag = selectedTag.value
+    if (sortBy.value !== 'popular') query.sort = sortBy.value
+    if (currentView.value !== 'public') query.view = currentView.value
+    if (currentPage.value > 1) query.page = String(currentPage.value)
+    if (queryProjectId.value) query.project_id = queryProjectId.value
+    if (queryText(route.query?.from) === 'favorites') query.from = 'favorites'
+    if (typeof router.replace === 'function') {
+      void router.replace({ query })
+    }
+  }
+
   const handleViewChange = () => {
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
   const handleSearch = () => {
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
   const handleCategoryChange = () => {
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
@@ -309,12 +352,14 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
 
   const handleTagChange = () => {
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
   const handleSortChange = ({ key }: { key: string }) => {
     sortBy.value = key
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
@@ -330,6 +375,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
       pageSize.value = change.size
     }
     currentPage.value = change.page
+    syncQuery()
     fetchData()
   }
 
@@ -338,18 +384,40 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     selectedCategory.value = undefined
     selectedTag.value = undefined
     currentPage.value = 1
+    syncQuery()
     fetchData()
   }
 
+  const withProjectQuery = (path: string) =>
+    queryProjectId.value ? { path, query: { project_id: queryProjectId.value } } : path
+
   const goToDetail = (tool: Tool) => {
-    router.push(`/tools/${tool.id}`)
+    router.push(withProjectQuery(`/tools/${tool.id}`))
   }
 
   const goToWorkspace = (tool: Tool) => {
     // 「立即使用」优先进入专用工作台（分子生成 / 多肽 / 虚拟筛选 / 性质预测 / MD）；
     // 没有专用页的工具回落到通用 /tools/:id 表单。卡片主体始终进详情页。
     const workspace = resolveToolWorkspace(tool)
-    router.push(workspace ?? `/tools/${tool.id}`)
+    if (!workspace) {
+      router.push(withProjectQuery(`/tools/${tool.id}`))
+      return
+    }
+    router.push({
+      path: workspace.path,
+      query: {
+        ...workspace.query,
+        ...(queryProjectId.value ? { project_id: queryProjectId.value } : {}),
+      },
+    })
+  }
+
+  const goToFavorites = () => {
+    const query: Record<string, string> = {}
+    if (searchKeyword.value.trim()) query.q = searchKeyword.value.trim()
+    if (selectedCategory.value) query.category = selectedCategory.value
+    if (queryProjectId.value) query.project_id = queryProjectId.value
+    router.push({ path: '/user/favorites', query })
   }
 
   onMounted(async () => {
@@ -426,6 +494,28 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     width: 200px;
   }
 
+  .advanced-filters {
+    flex: 1 1 200px;
+    min-width: 160px;
+
+    :deep(.ant-collapse-header) {
+      padding: 0 !important;
+      align-items: center;
+      min-height: 40px;
+    }
+
+    :deep(.ant-collapse-content-box) {
+      padding: 8px 0 0 !important;
+    }
+  }
+
+  .advanced-filters__body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-sm;
+  }
+
   .tools-results-summary {
     display: flex;
     flex-wrap: wrap;
@@ -452,9 +542,10 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     .card();
     position: relative;
     overflow: hidden;
-    min-height: 234px;
+    min-height: 0;
     cursor: pointer;
-    height: 100%;
+    width: 100%;
+    height: auto;
     display: flex;
     flex-direction: column;
     border-radius: @border-radius-md;

@@ -835,4 +835,30 @@ describe('ToolDetail run preparation preview', () => {
     expect(select.exists()).toBe(true)
     expect((select.element as HTMLSelectElement).value).toBe('project-1')
   })
+
+  it('运行前固定汇总当前目标项目、必填文件清单与可提交状态', async () => {
+    routeState.params = { id: 'tool-lvpocket' }
+    routeState.query = { project_id: 'project-1' }
+    mockToolPackageV2DetailWithLegacyFileSchema()
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="tool-run-summary"]')
+    expect(summary.text()).toContain(i18n.global.t('tools.runSummary.title'))
+    expect(wrapper.get('[data-testid="tool-run-summary-project"]').text()).toContain('Project One')
+    expect(wrapper.get('[data-testid="tool-run-summary-inputs"]').text()).toContain('Protein PDB')
+    expect(wrapper.get('[data-testid="tool-run-summary-status"]').text()).toBeTruthy()
+  })
+
+  it('未选择项目时汇总明确提示未绑定项目，不自动替用户选择其他项目', async () => {
+    routeState.params = { id: 'tool-lvpocket' }
+    routeState.query = {}
+    mockToolDetail()
+    const wrapper = mount(ToolDetail, { global: { plugins: [i18n], stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="tool-run-summary-project"]').text()).toContain(
+      i18n.global.t('tools.runSummary.projectUnset')
+    )
+  })
 })

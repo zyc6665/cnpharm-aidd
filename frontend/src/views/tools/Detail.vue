@@ -87,6 +87,50 @@
                 @use-example="handleUseExample"
               />
 
+              <!-- 运行前固定汇总：目标项目、必填输入与可提交状态，不用在长表单里来回找。 -->
+              <section class="tool-run-summary" data-testid="tool-run-summary">
+                <div class="tool-run-summary__head">
+                  <h3>{{ t('tools.runSummary.title') }}</h3>
+                  <a-tag
+                    :color="runReadyState.color"
+                    data-testid="tool-run-summary-status"
+                  >
+                    {{ runReadyState.text }}
+                  </a-tag>
+                </div>
+                <dl class="tool-run-summary__grid">
+                  <div class="tool-run-summary__item">
+                    <dt>{{ t('tools.runSummary.project') }}</dt>
+                    <dd data-testid="tool-run-summary-project">
+                      <span v-if="currentProjectName">{{ currentProjectName }}</span>
+                      <span v-else class="tool-run-summary__muted">
+                        {{ t('tools.runSummary.projectUnset') }}
+                      </span>
+                    </dd>
+                  </div>
+                  <div class="tool-run-summary__item">
+                    <dt>{{ t('tools.runSummary.requiredInputs') }}</dt>
+                    <dd data-testid="tool-run-summary-inputs">
+                      <template v-if="requiredInputItems.length">
+                        <a-tag
+                          v-for="item in requiredInputItems"
+                          :key="item.key"
+                          :color="item.kind === 'file' ? 'blue' : 'default'"
+                        >
+                          {{ item.label }}
+                        </a-tag>
+                      </template>
+                      <span v-else class="tool-run-summary__muted">
+                        {{ t('tools.runSummary.noRequiredInputs') }}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+                <p v-if="runReadyState.hint" class="tool-run-summary__hint">
+                  {{ runReadyState.hint }}
+                </p>
+              </section>
+
               <a-form ref="formRef" :model="formState" layout="vertical" @finish="onRunSubmit">
                 <a-form-item :label="t('tasks.name')">
                   <a-input
@@ -521,6 +565,90 @@
 
   const canSubmitAll = computed(() => canSubmit.value && projectAccess.allowed.value)
 
+  const currentProjectName = computed(() => {
+    const id = currentProjectId.value
+    if (!id) return ''
+    return projectOptions.value.find(project => project.value === id)?.label || id
+  })
+
+  interface RequiredInputItem {
+    key: string
+    label: string
+    kind: 'file' | 'param'
+  }
+
+  const requiredInputItems = computed<RequiredInputItem[]>(() => {
+    const items: RequiredInputItem[] = []
+    const seen = new Set<string>()
+    const add = (key: string, label: string, kind: RequiredInputItem['kind']) => {
+      const normalized = `${kind}:${label.trim().toLowerCase()}`
+      if (!label.trim() || seen.has(normalized)) return
+      seen.add(normalized)
+      items.push({ key, label: label.trim(), kind })
+    }
+    const schema = flattenedSchema.value
+    const schemaRequired = schema?.required ?? []
+    const schemaRequiredFileKeys = schemaRequired.filter(key => {
+      const property = schema?.properties?.[key]
+      return property ? isFileSchemaProperty(property) : false
+    })
+    // 标准产物输入以槽位为准；旧版具体文件字段以 schema 必填项为准，避免同一输入列两遍。
+    if (showStandardArtifactInputs.value || schemaRequiredFileKeys.length === 0) {
+      for (const slot of standardInputSlots.value) {
+        if (!slot.required) continue
+        add(`slot:${slot.name}`, slot.title || slot.name, 'file')
+      }
+    }
+    for (const key of schemaRequired) {
+      const property = schema?.properties?.[key]
+      if (!property) continue
+      add(
+        `field:${key}`,
+        property.title || key,
+        isFileSchemaProperty(property) ? 'file' : 'param'
+      )
+    }
+    return items
+  })
+
+  const runReadyState = computed<{ color: string; text: string; hint: string }>(() => {
+    if (!userStore.isAuthenticated) {
+      return {
+        color: 'default',
+        text: t('tools.runSummary.loginRequired'),
+        hint: ''
+      }
+    }
+    if (submitBlockedReasonKey.value) {
+      return {
+        color: 'error',
+        text: t('tools.runSummary.blocked'),
+        hint: t(submitBlockedReasonKey.value)
+      }
+    }
+    if (missingRequiredStandardSlots.value.length > 0) {
+      return {
+        color: 'warning',
+        text: t('tools.runSummary.missingInputs'),
+        hint: t('tasks.missingInputs', {
+          inputs: missingRequiredStandardSlots.value.join(', ')
+        })
+      }
+    }
+    if (canSubmitAll.value) {
+      return {
+        color: 'success',
+        text: t('tools.runSummary.ready'),
+        hint: ''
+      }
+    }
+    return {
+      color: 'warning',
+      text: t('tools.runSummary.notReady'),
+      hint: ''
+    }
+  })
+
   function onRunSubmit(): void {
     if (!tool.value) {
       message.error(t('tools.access.toolUnavailable'))
@@ -668,6 +796,72 @@
       margin-bottom: 0;
     }
 
+  }
+
+  .tool-run-summary {
+    position: sticky;
+    top: @spacing-md;
+    z-index: 2;
+    margin-bottom: @spacing-lg;
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-elevated;
+    box-shadow: @shadow-sm;
+  }
+
+  .tool-run-summary__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-xs;
+
+    h3 {
+      margin: 0;
+      color: @text-primary;
+      font-size: @font-size-sm;
+      font-weight: @font-weight-semibold;
+    }
+  }
+
+  .tool-run-summary__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    gap: @spacing-sm @spacing-lg;
+    margin: 0;
+  }
+
+  .tool-run-summary__item {
+    min-width: 0;
+
+    dt {
+      margin-bottom: 4px;
+      color: @text-tertiary;
+      font-size: @font-size-xs;
+    }
+
+    dd {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: @spacing-xs;
+      margin: 0;
+      color: @text-primary;
+      font-size: @font-size-sm;
+      line-height: 1.5;
+    }
+  }
+
+  .tool-run-summary__muted {
+    color: @text-tertiary;
+  }
+
+  .tool-run-summary__hint {
+    margin: @spacing-xs 0 0;
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+    line-height: 1.5;
   }
 
   .tool-project-context {

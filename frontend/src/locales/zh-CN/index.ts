@@ -1443,6 +1443,21 @@ export default {
     history: '历史版本',
     noTools: '暂无工具',
     noMatchingTools: '没有找到匹配的工具',
+    moreFilters: '更多筛选与排序',
+    backToFavorites: '返回收藏夹',
+    backToCatalog: '返回工具目录',
+    runSummary: {
+      title: '运行前确认',
+      project: '目标项目',
+      projectUnset: '未选择项目（任务不会关联到项目）',
+      requiredInputs: '必填输入 / 文件',
+      noRequiredInputs: '无必填输入',
+      ready: '可提交',
+      notReady: '待补全',
+      missingInputs: '缺少必填输入',
+      blocked: '暂不可提交',
+      loginRequired: '请先登录'
+    },
     detailUnavailableHint: '工具可能已被管理员下架，或当前账号无权访问。可返回工具列表重新选择，或联系平台管理员确认发布状态。',
     // 工具视图
     publicTools: '公开工具',
