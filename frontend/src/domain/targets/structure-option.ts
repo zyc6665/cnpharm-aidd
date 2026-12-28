@@ -14,17 +14,45 @@ const SOURCE_LABELS: Record<string, string> = {
   PREPARED: '准备结构'
 }
 
+const SOURCE_SHORT_LABELS: Record<string, string> = {
+  PREDICTED: '预测',
+  IMPORTED: '导入',
+  PREPARED: '准备'
+}
+
+export function structureSourceLabel(sourceType: string | null | undefined): string {
+  if (!sourceType) return '结构'
+  return SOURCE_LABELS[sourceType] ?? sourceType
+}
+
 export function structureOptionLabel(structure: ProteinStructureDetail): string {
+  const customName = structure.display_name?.trim() || ''
+  const filename = structure.filename?.trim() || ''
+  const primary = customName || filename
+
+  if (primary) {
+    const meta: string[] = []
+    if (structure.source_type) {
+      meta.push(SOURCE_SHORT_LABELS[structure.source_type] ?? structure.source_type)
+    }
+    if (structure.prepared_urn || structure.prepared_file_id) {
+      meta.push('已准备')
+    }
+    if (typeof structure.plddt_mean === 'number' && Number.isFinite(structure.plddt_mean)) {
+      meta.push(`pLDDT ${structure.plddt_mean.toFixed(1)}`)
+    }
+    const suffix = meta.length ? `（${meta.join(' · ')}）` : ''
+    return `${primary}${suffix}`
+  }
+
   const parts: string[] = []
-  const source = structure.source_type
-    ? SOURCE_LABELS[structure.source_type] ?? structure.source_type
-    : '结构'
+  const source = structureSourceLabel(structure.source_type)
   const model = structure.model?.name || structure.tool?.name || ''
   parts.push(model ? `${source} · ${model}` : source)
   if (typeof structure.plddt_mean === 'number' && Number.isFinite(structure.plddt_mean)) {
     parts.push(`pLDDT ${structure.plddt_mean.toFixed(1)}`)
   }
-  if (structure.prepared_urn) {
+  if (structure.prepared_urn || structure.prepared_file_id) {
     parts.push('已准备')
   }
   const created = formatDateTimeMinutes(structure.created_at)
