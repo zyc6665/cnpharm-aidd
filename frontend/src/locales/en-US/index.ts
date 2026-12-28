@@ -3557,7 +3557,14 @@ export default {
       protonateZnCysHelp: 'Helps prevent zinc-finger (Cys-ZN) coordination collapse during simulation. Only covers Zn-coordinating CYS residues; HIS protonation states (HID / HIE / HIP) are not auto-inferred.',
       estimateTitle: 'Estimated runtime (rough)',
       estimateValue: 'About {hours} hours on a single GPU',
+      estimateValueMinutes: 'About {minutes} minute(s) on a single GPU',
+      estimateValueHours: 'About {hours} hour(s) on a single GPU',
+      estimateRangeMinutes: 'Estimated range: about {min}–{max} minutes',
+      estimateRangeHours: 'Estimated range: about {min}–{max} hours',
+      estimateQueueHint: 'Queue note: the task may wait for an idle slot; actual start time is delayed when the queue is busy.',
       estimateDisclaimer: 'Estimate only, not a commitment; actual runtime depends on system size, GPU count and queue load.',
+      emptyProjectLocalInput: 'This project has no usable structures yet. Switch to a local PDB upload to provide input directly.',
+      switchToLocalUpload: 'Switch to local PDB upload',
       submit: 'Submit task',
       submitting: 'Submitting…',
       reset: 'Reset',
@@ -3656,8 +3663,18 @@ export default {
       chartXAxis: 'Time (ps)',
       chartResidueAxis: 'Residue index',
       sampledDisplay: 'Chart display is sampled to preserve peaks; downloads retain all rows.',
-      analysisLoadFailed: 'Could not load analysis data for: {roles}'
-
+      analysisLoadFailed: 'Could not load analysis data for: {roles}',
+      empty: {
+        missingResultTitle: 'Missing result file',
+        missingResultHint: 'No MD trajectory result artifact was found. The task may still be running or the artifact may be missing. Check the task details and logs, or reload.',
+        missingFileTitle: 'Missing analysis result file',
+        missingFileHint: 'The MD result artifact exists, but trajectory analysis files (analysis_csv / rmsf_csv) are missing. Check the task details and logs, or reload.',
+        noDataTitle: 'No calculation results',
+        noDataHint: 'Analysis files were found, but there is no plottable analysis data yet. Check the task details and logs, or reload.',
+        viewTask: 'Task details',
+        viewLogs: 'View logs',
+        reload: 'Reload'
+      }
     },
     freeEnergy: {
       title: 'Free Energy Result',
@@ -3678,6 +3695,19 @@ export default {
       axisY: 'ΔG (kcal/mol)',
       exportCsv: 'Export CSV',
       noData: 'No free energy data available',
+      empty: {
+        missingResult: 'Missing result file: no free energy result artifact was found',
+        missingFile: 'Missing result file: no usable energy table file was found in the artifact',
+        noData: 'No calculation results: the energy table contains no valid data'
+      },
+      emptyHint: {
+        missingResult: 'This task has not produced a free energy result artifact yet. It may still be running or may have failed. Check the task details or logs, then reload later.',
+        missingFile: 'The free energy artifact exists, but the per-frame energy table file is missing. Check the task details or logs to verify artifact integrity.',
+        noData: 'The energy table was read, but it contains no parseable per-frame free energy data. Reload or check the task logs.'
+      },
+      viewTask: 'View task details',
+      viewLogs: 'View logs',
+      reload: 'Reload',
       sourceNote: 'When the source has no standard-error column, the standard error is computed as the sample standard deviation of per-frame ΔG divided by √n.'
     }
   },

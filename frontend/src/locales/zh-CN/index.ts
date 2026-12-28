@@ -3531,7 +3531,14 @@ export default {
       protonateZnCysHelp: '用于避免锌指结构（Cys-ZN）在模拟中配位坍塌；仅自动处理与 ZN 配位的 CYS 残基，不会自动推断 HIS 质子化状态（HID / HIE / HIP）。',
       estimateTitle: '预计耗时（粗估）',
       estimateValue: '按单卡估算约 {hours} 小时',
+      estimateValueMinutes: '按单卡估算约 {minutes} 分钟',
+      estimateValueHours: '按单卡估算约 {hours} 小时',
+      estimateRangeMinutes: '估算区间：约 {min} ~ {max} 分钟',
+      estimateRangeHours: '估算区间：约 {min} ~ {max} 小时',
+      estimateQueueHint: '排队提示：提交后可能需要等待队列空闲，队列负载高时实际开始时间会延后。',
       estimateDisclaimer: '估算，不作为承诺；实际耗时取决于体系规模、并行卡数与队列负载。',
+      emptyProjectLocalInput: '当前项目暂无可用结构，可直接切换为本地 PDB 上传。',
+      switchToLocalUpload: '切换为本地 PDB 上传',
       submit: '提交任务',
       submitting: '提交中…',
       reset: '重置',
@@ -3630,7 +3637,18 @@ export default {
       chartXAxis: '时间 (ps)',
       chartResidueAxis: '残基序号',
       sampledDisplay: '图表为保留峰值的抽样展示；下载文件仍包含全部数据。',
-      analysisLoadFailed: '以下分析数据加载失败：{roles}'
+      analysisLoadFailed: '以下分析数据加载失败：{roles}',
+      empty: {
+        missingResultTitle: '缺少结果文件',
+        missingResultHint: '未找到 MD 轨迹结果产物，任务可能尚未完成或产物已缺失。可查看任务详情与日志，或重新加载。',
+        missingFileTitle: '缺少分析结果文件',
+        missingFileHint: '已找到 MD 结果产物，但其中缺少轨迹分析文件（analysis_csv / rmsf_csv）。可查看任务详情与日志，或重新加载。',
+        noDataTitle: '暂无计算结果',
+        noDataHint: '已找到分析文件，但当前没有可绘制的分析数据。可查看任务详情与日志，或重新加载。',
+        viewTask: '任务详情',
+        viewLogs: '查看日志',
+        reload: '重新加载'
+      }
     },
     freeEnergy: {
       title: '自由能结果',
@@ -3651,6 +3669,19 @@ export default {
       axisY: 'ΔG (kcal/mol)',
       exportCsv: '导出 CSV',
       noData: '暂无可用的自由能数据',
+      empty: {
+        missingResult: '缺少结果文件：未找到自由能结果产物',
+        missingFile: '缺少结果文件：产物中没有可用的能量表文件',
+        noData: '暂无计算结果：能量表中没有有效数据'
+      },
+      emptyHint: {
+        missingResult: '当前任务尚未产出自由能结果产物，可能仍在运行或计算失败。可查看任务详情或日志，稍后重新加载。',
+        missingFile: '已找到自由能结果产物，但其中缺少逐帧能量表文件。可查看任务详情或日志确认产物完整性。',
+        noData: '已读取能量表文件，但其中没有可解析的逐帧自由能数据。可重新加载或查看任务日志。'
+      },
+      viewTask: '查看任务详情',
+      viewLogs: '查看日志',
+      reload: '重新加载',
       sourceNote: '若数据源未提供标准误列，标准误按逐帧 ΔG 的样本标准差除以 √n 真实计算。'
     }
   },
