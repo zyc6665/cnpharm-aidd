@@ -8,6 +8,11 @@ const api = vi.hoisted(() => ({
   uploadProjectArtifact: vi.fn(),
   updateArtifact: vi.fn(),
   getTaskList: vi.fn(),
+  listTargets: vi.fn(),
+  getTarget: vi.fn(),
+  listStructures: vi.fn(),
+  listPockets: vi.fn(),
+  updateStructure: vi.fn(),
 }))
 
 const feedback = vi.hoisted(() => ({
@@ -26,6 +31,14 @@ vi.mock('@/api/artifacts', () => ({
 
 vi.mock('@/api/tasks', () => ({
   getTaskList: api.getTaskList,
+}))
+
+vi.mock('@/api/targets', () => ({
+  listTargets: api.listTargets,
+  getTarget: api.getTarget,
+  listStructures: api.listStructures,
+  listPockets: api.listPockets,
+  updateStructure: api.updateStructure,
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -95,6 +108,15 @@ const stubs = {
   ASelect: ASelectStub,
   ACollapse: PassThrough,
   ACollapsePanel: CollapsePanelStub,
+  ATabs: {
+    props: ['activeKey'],
+    emits: ['update:activeKey'],
+    template: '<div class="a-tabs"><slot /></div>',
+  },
+  ATabPane: {
+    props: ['tab'],
+    template: '<span class="a-tab-pane">{{ tab }}</span>',
+  },
   ASpace: PassThrough,
   ACard: PassThrough,
   AForm: PassThrough,
@@ -142,6 +164,7 @@ function makeArtifact(overrides: Partial<TypedArtifact> = {}): TypedArtifact {
 
 type AssetsVm = {
   artifacts: TypedArtifact[]
+  activeCategory: string
   renameArtifactName: string
   renameArtifactVisible: boolean
 }
@@ -165,6 +188,13 @@ describe('Assets 数据空间产物重命名', () => {
       data: { items: [makeArtifact()], total: 1 },
     })
     api.getTaskList.mockResolvedValue({ data: { items: [] } })
+    api.listTargets.mockResolvedValue({ data: { items: [] } })
+    api.getTarget.mockResolvedValue({ data: { id: 't1', name: 'EGFR', proteins: [] } })
+    api.listStructures.mockResolvedValue({ data: { items: [] } })
+    api.listPockets.mockResolvedValue({ data: { items: [] } })
+    api.updateStructure.mockResolvedValue({
+      data: { id: 'struct-1', protein_id: 'prot-1', source_type: 'IMPORTED', display_name: 'EGFR-3HTB', filename: '3htb.pdb' },
+    })
     api.updateArtifact.mockResolvedValue({
       data: makeArtifact({ name: '新的 EGFR 口袋' }),
     })
@@ -205,5 +235,47 @@ describe('Assets 数据空间产物重命名', () => {
     expect(api.updateArtifact).not.toHaveBeenCalled()
     expect(feedback.warning).toHaveBeenCalledWith('compounds.dataSpaceRenameRequired')
     expect((wrapper.vm as unknown as AssetsVm).renameArtifactVisible).toBe(true)
+  })
+
+  it('在蛋白与结构 Tab 中聚合展示靶点库结构并支持重命名同步', async () => {
+    api.listTargets.mockResolvedValue({ data: { items: [{ id: 't1', name: 'EGFR' }] } })
+    api.getTarget.mockResolvedValue({
+      data: { id: 't1', name: 'EGFR', proteins: [{ id: 'prot-1', name: 'EGFR kinase' }] },
+    })
+    api.listStructures.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'struct-1',
+            protein_id: 'prot-1',
+            source_type: 'IMPORTED',
+            filename: '3htb.pdb',
+            display_name: null,
+            prepared_file_id: 'prep-1',
+            plddt_mean: null,
+            model: { name: null, version: null },
+            tool: { name: null, version: null },
+            created_at: '2026-11-11T10:50:00Z',
+            updated_at: '2026-11-11T10:50:00Z',
+          },
+        ],
+      },
+    })
+    api.listPockets.mockResolvedValue({ data: { items: [] } })
+
+    const wrapper = await mountLoadedAssets()
+    ;(wrapper.vm as unknown as AssetsVm).activeCategory = 'protein'
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="assets-structure-table"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('3htb.pdb')
+
+    await wrapper.find('[data-testid="assets-rename-structure-btn"]').trigger('click')
+    await wrapper.find('[data-testid="assets-rename-name-input"]').setValue('EGFR-3HTB')
+    await wrapper.find('[data-testid="assets-rename-artifact-modal"] .modal-ok').trigger('click')
+    await flushPromises()
+
+    expect(api.updateStructure).toHaveBeenCalledWith('struct-1', { display_name: 'EGFR-3HTB' })
+    expect(feedback.success).toHaveBeenCalledWith('compounds.dataSpaceRenameStructureSuccess')
   })
 })
