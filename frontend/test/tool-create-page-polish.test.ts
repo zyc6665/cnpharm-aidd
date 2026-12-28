@@ -20,15 +20,16 @@ test('模型编辑页应提供独立工作区标题与返回操作', () => {
   assert.equal(source.includes('class="page-header"'), false)
 })
 
-test('模型编辑页应提供响应式三栏布局兜底', () => {
+test('模型编辑页应提供响应式两栏布局兜底，状态合入顶部标题区', () => {
   const source = readSource('src/views/tools/Create.vue')
 
   assert.equal(source.includes('model-editor__layout'), true)
   assert.equal(source.includes('model-editor__steps'), true)
-  assert.equal(source.includes('model-editor__summary'), true)
+  assert.equal(source.includes('model-editor__status'), true)
+  assert.equal(source.includes('model-editor__summary'), false)
   assert.equal(source.includes('@media (max-width: 1280px)'), true)
   assert.equal(source.includes('@media (max-width: @screen-md)'), true)
-  assert.equal(source.includes('grid-template-columns: 1fr'), true)
+  assert.equal(source.includes('grid-template-columns: minmax(0, 1fr)'), true)
 })
 
 test('工具执行配置应提供可复用的结构化键值和列表编辑器', () => {

@@ -1,7 +1,7 @@
 <template>
   <main class="candidate-compare-page">
-    <router-link :to="`/projects/${projectId}`" class="back-link">
-      {{ t('compounds.backToProject') }}
+    <router-link :to="`/projects/${projectId}/candidates`" class="back-link">
+      {{ t('candidates.compare.backToCandidates') }}
     </router-link>
     <ProjectWorkspaceNav :project-id="projectId" />
 
@@ -84,9 +84,19 @@
 
       <a-col :xs="24" :md="16">
         <section class="matrix-panel">
+          <div class="matrix-toolbar">
+            <label class="matrix-diff-toggle">
+              <a-switch
+                v-model:checked="diffOnly"
+                size="small"
+                data-testid="compare-diff-only"
+              />
+              <span>{{ t('candidates.compare.diffOnly') }}</span>
+            </label>
+          </div>
           <a-table
             :scroll="{ x: 640 }"
-            v-if="matrix.columns.length > 0"
+            v-if="matrix.columns.length > 0 && !(diffOnly && matrixRows.length === 0)"
             :columns="matrixColumns"
             :data-source="matrixRows"
             :pagination="false"
@@ -108,6 +118,13 @@
               </template>
             </template>
           </a-table>
+          <p
+            v-else-if="diffOnly && matrixRows.length === 0 && matrix.columns.length > 0"
+            class="section-empty"
+            data-testid="compare-no-diff"
+          >
+            {{ t('candidates.compare.noDiff') }}
+          </p>
           <p v-else class="section-empty" data-testid="compare-empty">
             {{ t('candidates.compare.empty') }}
           </p>
@@ -136,6 +153,12 @@
   } from '@/domain/compounds'
   import type { Candidate, ComparisonPropertySource } from '@/types/compounds'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
+  import {
+    clearCompareSelection,
+    parseSelectionQuery,
+    readCompareSelection,
+    writeCompareSelection
+  } from './candidate-selection'
 
   interface MatrixColumn {
     title: string
@@ -167,6 +190,23 @@
   const candidates = ref<Candidate[]>([])
   const selectedIds = ref<string[]>([])
   const comparisonItems = ref<ComparisonPropertySource[]>([])
+  const diffOnly = ref(false)
+  let selectionProject = ''
+  let suppressSelectionPersist = false
+
+  function applyProjectSelection(project: string): void {
+    if (selectionProject === project) return
+    selectionProject = project
+    const fromQuery = parseSelectionQuery(route.query.ids)
+    const initial = (fromQuery.length > 0 ? fromQuery : readCompareSelection(project)).slice(
+      0,
+      MAX_COMPARE_CANDIDATES
+    )
+    suppressSelectionPersist = true
+    selectedIds.value = initial
+    suppressSelectionPersist = false
+    if (initial.length > 0) writeCompareSelection(project, initial)
+  }
 
   const selected = computed(() =>
     selectedIds.value
@@ -202,12 +242,14 @@
   ])
 
   const matrixRows = computed<MatrixRow[]>(() =>
-    matrix.value.rows.map(row => ({
-      key: row.key,
-      labelKey: row.labelKey,
-      values: row.values,
-      highlight: row.highlight
-    }))
+    matrix.value.rows
+      .map(row => ({
+        key: row.key,
+        labelKey: row.labelKey,
+        values: row.values,
+        highlight: row.highlight
+      }))
+      .filter(row => !diffOnly.value || row.highlight.some(Boolean))
   )
 
   function candidateTitle(candidate: Candidate): string {
@@ -234,6 +276,7 @@
 
   function clearSelection(): void {
     selectedIds.value = []
+    writeCompareSelection(projectId.value, [])
   }
 
   function escapeCsvCell(value: string): string {
@@ -286,12 +329,16 @@
     }
   }
 
-  watch(selectedIds, () => {
+  watch(selectedIds, ids => {
+    if (!suppressSelectionPersist && selectionProject === projectId.value) {
+      writeCompareSelection(projectId.value, ids)
+    }
     void loadComparison()
   })
 
   async function loadCandidates(): Promise<void> {
     if (!projectId.value) return
+    applyProjectSelection(projectId.value)
 
     loading.value = true
     loadError.value = false
@@ -308,6 +355,20 @@
       loading.value = false
     }
   }
+
+  watch(projectId, (next, previous) => {
+    if (previous && previous !== next) {
+      clearCompareSelection(previous)
+    }
+    suppressSelectionPersist = true
+    selectedIds.value = []
+    comparisonItems.value = []
+    diffOnly.value = false
+    suppressSelectionPersist = false
+    selectionProject = ''
+    candidates.value = []
+    void loadCandidates()
+  })
 
   onMounted(() => {
     void loadCandidates()
@@ -390,6 +451,21 @@
     background: @bg-surface;
     border: 1px dashed @border-color;
     border-radius: @border-radius-md;
+  }
+
+  .matrix-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: @spacing-sm;
+  }
+
+  .matrix-diff-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: @spacing-xs;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+    cursor: pointer;
   }
 
   .matrix-cell {

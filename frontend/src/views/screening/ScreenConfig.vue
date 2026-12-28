@@ -313,6 +313,7 @@ const inlineText = ref('')
 const inlineParsed = computed(() => parseInlineSmiles(inlineText.value))
 const preuploadedLigandFileId = ref('')
 const preuploadedLigandFilename = ref('')
+const handoffMoleculeCount = ref<number | null>(null)
 const preuploadedReceptorFileId = ref('')
 const receptorHandoffChecking = ref(false)
 const receptorHandoffUnavailable = ref(false)
@@ -439,6 +440,8 @@ function resetProjectScopedScreenInputs(): void {
   dockHetatmCoordsApplied.value = false
   preuploadedLigandFileId.value = ''
   preuploadedLigandFilename.value = ''
+  handoffMoleculeCount.value = null
+  requestTrackers.handoff.invalidate()
   preuploadedReceptorFileId.value = ''
   resetReceptorHandoffState()
   preuploadedCenter.value = null
@@ -703,17 +706,37 @@ watch(ligandSource, source => {
   if (source !== 'inline') inlineText.value = ''
   preuploadedLigandFileId.value = ''
   preuploadedLigandFilename.value = ''
+  handoffMoleculeCount.value = null
 }, { flush: 'sync' })
 
 let appliedHandoffKey = ''
 function getHandoffKey(): string {
   return `${String(route.query.candidate_set_id ?? '')}|${String(route.query.file_id ?? '')}|${String(route.query.filename ?? '')}|${projectId.value}`
 }
+
+async function loadHandoffMoleculeCount(fileId: string, filename: string): Promise<void> {
+  const seq = requestTrackers.handoff.next()
+  try {
+    const text = await fetchProtectedFileText(`/api/v1/files/${encodeURIComponent(fileId)}/download`)
+    if (!requestTrackers.handoff.isCurrent(seq) || preuploadedLigandFileId.value !== fileId) return
+    if (typeof text !== 'string' || !text.trim()) return
+    const isCsv = /\.csv$/i.test(filename) || filename.trim() === ''
+    if (isCsv) {
+      handoffMoleculeCount.value = parseCsv(text).rows.length
+    } else {
+      const blocks = text.match(/\$\$\$\$/g)?.length ?? 0
+      handoffMoleculeCount.value = blocks > 0 ? blocks : 1
+    }
+  } catch {
+    // 分子数只是上游摘要的辅助信息；文件不可读时保留未知状态。
+  }
+}
+
 function applyQueryHandoff(): void {
   const key = getHandoffKey()
   if (key === appliedHandoffKey) return
   appliedHandoffKey = key
-  const { candidate_set_id: candidate, file_id: file, filename } = route.query
+  const { candidate_set_id: candidate, file_id: file, filename, molecule_count: moleculeCount } = route.query
   const candidateId = typeof candidate === 'string' ? candidate : ''
   const fileId = typeof file === 'string' ? file : ''
   if (!candidateId && !fileId && !preuploadedLigandFileId.value) return
@@ -726,6 +749,14 @@ function applyQueryHandoff(): void {
     if (!candidateId) {
       preuploadedLigandFileId.value = fileId
       preuploadedLigandFilename.value = typeof filename === 'string' ? filename : ''
+      const parsedCount = typeof moleculeCount === 'string' && moleculeCount.trim() !== ''
+        ? Number(moleculeCount)
+        : Number.NaN
+      handoffMoleculeCount.value =
+        Number.isFinite(parsedCount) && parsedCount >= 0 ? Math.round(parsedCount) : null
+      if (fileId && handoffMoleculeCount.value === null) {
+        void loadHandoffMoleculeCount(fileId, preuploadedLigandFilename.value)
+      }
     }
   } finally {
     applyingHandoff = false
@@ -1642,6 +1673,88 @@ const submitMissingHint = computed(() => {
   return ''
 })
 
+const receptorInputReady = computed(() =>
+  receptorSource.value === 'project'
+    ? Boolean(selectedStructureFileId.value)
+    : receptorSource.value === 'artifact'
+      ? Boolean(selectedReceptorArtifactId.value)
+      : Boolean(receptorFile.value || preuploadedReceptorFileId.value)
+)
+
+/** 承接上游结果（如性质预测）时展示的来源摘要：文件名、所属项目、分子数与尚缺输入。 */
+const upstreamHandoff = computed(() => {
+  if (!preuploadedLigandFileId.value) return null
+  const projectName =
+    projects.value.find(item => item.id === projectId.value)?.name || projectId.value || '-'
+  const count = handoffMoleculeCount.value
+  return {
+    filename: preuploadedLigandFilename.value || preuploadedLigandFileId.value,
+    projectName,
+    moleculeCountText:
+      count !== null
+        ? t('screening.config.moleculeCountValue', { count })
+        : t('screening.config.moleculeCountUnknown')
+  }
+})
+
+const upstreamMissingInputs = computed<Array<{ key: string; label: string; targetTestId: string }>>(() => {
+  if (!preuploadedLigandFileId.value) return []
+  const items: Array<{ key: string; label: string; targetTestId: string }> = []
+  if (
+    !receptorInputReady.value &&
+    !receptorHandoffChecking.value &&
+    !receptorHandoffUnavailable.value
+  ) {
+    items.push({
+      key: 'receptor',
+      label: t('screening.config.receptor'),
+      targetTestId: 'screen-receptor-source-selector'
+    })
+  }
+  if (isLddmDock.value) {
+    if (!dockCenterReady.value) {
+      items.push({
+        key: 'pocket',
+        label: t('design.molecule.pocketDefineMode'),
+        targetTestId: 'screen-dock-pocket-section'
+      })
+    }
+  } else if (!vinaPocketReady.value) {
+    if (isSingleVina.value) {
+      items.push({
+        key: 'pocket',
+        label: pocketLabel.value,
+        targetTestId: 'screen-pocket-section'
+      })
+    } else if (dockingEngine.value === 'gnina' && !gninaCenterReady.value) {
+      items.push({
+        key: 'pocket',
+        label: pocketLabel.value,
+        targetTestId: 'screen-pocket-section'
+      })
+    } else if (pocketSource.value === 'upload' && !pocketFile.value && dockingEngine.value !== 'gnina') {
+      items.push({
+        key: 'pocket',
+        label: pocketLabel.value,
+        targetTestId: 'screen-pocket-section'
+      })
+    }
+  }
+  return items
+})
+
+function locateMissingInput(): void {
+  const targetTestId = upstreamMissingInputs.value[0]?.targetTestId
+  if (!targetTestId || typeof document === 'undefined') return
+  const target = document.querySelector(`[data-testid="${targetTestId}"]`)
+  if (!target) return
+  target.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  const focusable = target.querySelector<HTMLElement>(
+    'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])'
+  )
+  focusable?.focus?.()
+}
+
 function fileStem(name: string): string {
   return name.replace(/\.[^.]+$/, '')
 }
@@ -1808,6 +1921,7 @@ function clearLigands(): void {
   ligandError.value = ''
   preuploadedLigandFileId.value = ''
   preuploadedLigandFilename.value = ''
+  handoffMoleculeCount.value = null
 }
 
 function setWorkflowMode(mode: WorkflowMode): void {
@@ -2516,6 +2630,52 @@ const visibleParamFields = computed(() =>
       <p class="screen-config__hint">{{ t('screening.config.projectHint') }}</p>
     </a-card>
 
+    <a-card
+      v-if="upstreamHandoff"
+      class="screen-config__handoff"
+      data-testid="screen-handoff-summary"
+    >
+      <div class="screen-config__handoff-head">
+        <strong>{{ t('screening.config.upstreamSummaryTitle') }}</strong>
+        <a-button
+          v-if="upstreamMissingInputs.length > 0"
+          size="small"
+          data-testid="screen-handoff-locate-missing"
+          @click="locateMissingInput"
+        >
+          {{ t('screening.config.locateMissingInput') }}
+        </a-button>
+      </div>
+      <div class="screen-config__handoff-grid">
+        <div data-testid="screen-handoff-filename">
+          <span class="screen-config__handoff-label">{{ t('screening.config.upstreamFilename') }}</span>
+          <code>{{ upstreamHandoff.filename }}</code>
+        </div>
+        <div data-testid="screen-handoff-project">
+          <span class="screen-config__handoff-label">{{ t('screening.config.upstreamProject') }}</span>
+          <span>{{ upstreamHandoff.projectName }}</span>
+        </div>
+        <div data-testid="screen-handoff-molecule-count">
+          <span class="screen-config__handoff-label">{{ t('screening.config.upstreamMoleculeCount') }}</span>
+          <span>{{ upstreamHandoff.moleculeCountText }}</span>
+        </div>
+      </div>
+      <div class="screen-config__handoff-missing" data-testid="screen-handoff-missing">
+        <span class="screen-config__handoff-label">{{ t('screening.config.missingInputsLabel') }}</span>
+        <template v-if="upstreamMissingInputs.length">
+          <a-tag
+            v-for="item in upstreamMissingInputs"
+            :key="item.key"
+            color="orange"
+            :data-testid="`screen-handoff-missing-${item.key}`"
+          >
+            {{ item.label }}
+          </a-tag>
+        </template>
+        <span v-else class="screen-config__hint">{{ t('screening.config.missingInputsNone') }}</span>
+      </div>
+    </a-card>
+
     <a-card :title="t('screening.config.workflow')" data-testid="screening-workflow-card">
       <a-radio-group
         :value="workflowMode"
@@ -2628,7 +2788,7 @@ const visibleParamFields = computed(() =>
       </template>
     </a-card>
 
-    <a-card v-if="!isToolchainVinaDock" :title="t('screening.config.inputs')">
+    <a-card v-if="!isToolchainVinaDock" :title="t('screening.config.inputs')" data-testid="screen-config-inputs">
       <ToolAccessNotice
         v-if="projectFileWriteBlockedReasonKey"
         :reason-key="projectFileWriteBlockedReasonKey"
@@ -3204,7 +3364,7 @@ const visibleParamFields = computed(() =>
           </a-form-item>
         </template>
 
-        <a-form-item v-if="!isLddmDock" :label="pocketLabel">
+        <a-form-item v-if="!isLddmDock" :label="pocketLabel" data-testid="screen-pocket-section">
           <ToolInputSourceSelector
             v-if="supportsProjectPocket"
             v-model="pocketSource"
@@ -3600,6 +3760,46 @@ const visibleParamFields = computed(() =>
   flex-direction: column;
   gap: 16px;
   padding: 24px;
+}
+
+.screen-config__handoff {
+  border-color: var(--ant-color-primary-border, var(--accent-color-border, #91caff));
+  background: var(--ant-color-primary-bg, var(--accent-color-light, #e6f4ff));
+}
+
+.screen-config__handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.screen-config__handoff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 16px;
+}
+
+.screen-config__handoff-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.screen-config__handoff-label {
+  color: var(--ant-color-text-secondary, var(--theme-text-secondary));
+  font-size: 12px;
+}
+
+.screen-config__handoff-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .screen-config__file {
