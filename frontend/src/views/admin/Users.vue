@@ -26,32 +26,34 @@
       </a-col>
     </a-row>
 
-    <AppFilterBar>
-      <a-form layout="inline">
-        <a-form-item :label="t('admin.keyword')">
-          <a-input
+    <!-- 搜索、角色与状态合并为单行紧凑筛选，避免筛选区占用过多首屏高度。 -->
+    <AppFilterBar class="users-filter-bar">
+      <a-form layout="inline" class="users-filter-row" @submit.prevent>
+        <a-form-item class="users-filter-search">
+          <a-input-search
             v-model:value="filters.keyword"
             :placeholder="t('admin.searchUserPlaceholder')"
-            style="width: 220px"
-            @pressEnter="handleSearch"
+            allow-clear
+            data-testid="users-search"
+            @search="handleSearch"
           />
         </a-form-item>
-        <a-form-item :label="t('admin.role')">
+        <a-form-item>
           <a-select
             v-model:value="filters.role"
-            :placeholder="t('common.all')"
-            style="width: 140px"
+            :placeholder="t('admin.role')"
+            style="width: 132px"
             allowClear
           >
             <a-select-option value="admin">{{ t('user.role.admin') }}</a-select-option>
             <a-select-option value="user">{{ t('user.role.user') }}</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item :label="t('admin.status')">
+        <a-form-item>
           <a-select
             v-model:value="filters.status"
-            :placeholder="t('common.all')"
-            style="width: 140px"
+            :placeholder="t('admin.status')"
+            style="width: 132px"
             allowClear
           >
             <a-select-option value="active">{{ t('admin.active') }}</a-select-option>
@@ -64,8 +66,8 @@
             <a-button type="primary" @click="handleSearch">
               <SearchOutlined /> {{ t('common.search') }}
             </a-button>
-            <a-button @click="handleReset">
-              <ReloadOutlined /> {{ t('common.reset') }}
+            <a-button @click="handleReset" :aria-label="t('common.reset')">
+              <ReloadOutlined />
             </a-button>
           </a-space>
         </a-form-item>
@@ -99,7 +101,7 @@
 
       <a-table
         v-else
-        :scroll="{ x: 'max-content' }"
+        :scroll="tableScroll"
         :columns="columns"
         :data-source="users"
         :loading="loading"
@@ -139,26 +141,44 @@
             {{ formatDateTimeOrDash(record.created_at) }}
           </template>
           <template v-else-if="column.key === 'actions'">
-            <a-space size="small" wrap>
+            <div class="user-actions">
               <a-button type="link" size="small" @click="handleEdit(record)">
                 {{ t('common.edit') }}
               </a-button>
-              <a-button
-                type="link"
-                size="small"
-                :disabled="record.auth_source !== 'local'"
-                :title="record.auth_source !== 'local' ? t('admin.resetPasswordSsoDisabled') : undefined"
-                @click="openResetPasswordModal(record)"
-              >
-                {{ t('admin.resetPassword') }}
-              </a-button>
-              <a-button type="link" size="small" danger @click="handleSoftDelete(record)">
-                {{ t('admin.softDeleteUser') }}
-              </a-button>
-              <a-button type="link" size="small" danger @click="handleHardDelete(record)">
-                {{ t('admin.hardDeleteUser') }}
-              </a-button>
-            </a-space>
+              <a-dropdown>
+                <a-button
+                  type="link"
+                  size="small"
+                  class="user-actions__more"
+                  danger
+                  data-testid="user-actions-more"
+                  @click.stop
+                >
+                  {{ t('admin.accountActions') }}
+                  <DownOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu
+                    class="user-actions__menu"
+                    @click="handleUserActionMenu($event, record)"
+                  >
+                    <a-menu-item
+                      key="reset-password"
+                      :disabled="record.auth_source !== 'local'"
+                    >
+                      {{ t('admin.resetPassword') }}
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="soft-delete" danger>
+                      {{ t('admin.softDeleteUser') }}
+                    </a-menu-item>
+                    <a-menu-item key="hard-delete" danger>
+                      {{ t('admin.hardDeleteUser') }}
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+            </div>
           </template>
         </template>
       </a-table>
@@ -279,7 +299,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { DownOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import ProtectedAvatar from '@/components/common/ProtectedAvatar.vue'
 import { message, Modal } from 'ant-design-vue'
 import type { FormInstance } from 'ant-design-vue'
@@ -333,6 +353,9 @@ const pagination = reactive({
   total: 0,
   showSizeChanger: true
 })
+
+// 宽表在表格内部滚动，右侧操作列固定；页面本身不出现横向滚动条。
+const tableScroll = { x: 1220 }
 
 const createForm = reactive<AdminUserCreateParams>({
   username: '',
@@ -407,7 +430,7 @@ const columns = computed(() => [
   { title: t('admin.role'), key: 'role', width: 120 },
   { title: t('admin.status'), key: 'status', width: 120 },
   { title: t('admin.registerTime'), key: 'created_at', width: 180 },
-  { title: t('common.actions'), key: 'actions', width: 260 }
+  { title: t('common.actions'), key: 'actions', width: 260, fixed: 'right' as const }
 ])
 
 const getUserInitial = (user: UserInfo) => {
@@ -632,6 +655,26 @@ const handleSoftDelete = (record: UserInfo) => {
   })
 }
 
+type UserActionKey = 'reset-password' | 'soft-delete' | 'hard-delete'
+
+const handleUserAction = (key: string, record: UserInfo) => {
+  if (key === 'reset-password') {
+    openResetPasswordModal(record)
+    return
+  }
+  if (key === 'soft-delete') {
+    handleSoftDelete(record)
+    return
+  }
+  if (key === 'hard-delete') {
+    handleHardDelete(record)
+  }
+}
+
+const handleUserActionMenu = (info: { key: string | number }, record: UserInfo) => {
+  handleUserAction(String(info.key) as UserActionKey, record)
+}
+
 const handleHardDelete = (record: UserInfo) => {
   Modal.confirm({
     title: t('admin.hardDeleteUserConfirm'),
@@ -654,6 +697,26 @@ onMounted(async () => {
 @import '@/assets/styles/variables.less';
 
 .admin-users {
+  .users-filter-row {
+    width: 100%;
+  }
+
+  .users-filter-search {
+    flex: 1 1 260px;
+    max-width: 360px;
+
+    :deep(.ant-input-search) {
+      width: 100%;
+    }
+  }
+
+  .user-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+
   .stats-row {
     margin-bottom: @spacing-lg;
   }

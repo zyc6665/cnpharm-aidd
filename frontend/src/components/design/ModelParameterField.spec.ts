@@ -19,8 +19,13 @@ const TextInputStub = {
   template: '<input class="text-input" type="text" />',
 }
 
+const AFormItemStub = {
+  props: ['label', 'required', 'extra', 'validateStatus', 'help'],
+  template: '<div class="form-item" :data-status="validateStatus" :data-help="help"><slot /></div>',
+}
+
 const stubs = {
-  AFormItem: { props: ['label', 'required', 'extra'], template: '<div><slot /></div>' },
+  AFormItem: AFormItemStub,
   AInputNumber: NumberInputStub,
   AInput: TextInputStub,
   ATextarea: { template: '<textarea class="textarea-input" />' },
@@ -28,9 +33,9 @@ const stubs = {
   ASwitch: { template: '<button class="switch-input" />' },
 }
 
-function mountField(property: SchemaProperty, value?: unknown, fieldKey = 'num_samples') {
+function mountField(property: SchemaProperty, value?: unknown, fieldKey = 'num_samples', extraProps: Record<string, unknown> = {}) {
   return mount(ModelParameterField, {
-    props: { fieldKey, property, value: value as never },
+    props: { fieldKey, property, value: value as never, ...extraProps },
     global: { stubs },
   })
 }
@@ -61,5 +66,30 @@ describe('ModelParameterField', () => {
 
     expect(wrapper.findComponent(NumberInputStub).exists()).toBe(false)
     expect(wrapper.find('.text-input').exists()).toBe(true)
+  })
+
+  it('U27 validateOnBlur 首次不报错，失焦空字段后才显示错误', async () => {
+    const wrapper = mountField(
+      { type: 'string' },
+      '',
+      'sequence',
+      { required: true, validateOnBlur: true }
+    )
+    const formItem = wrapper.findComponent(AFormItemStub)
+    expect(formItem.props('help')).toBeUndefined()
+
+    wrapper.findComponent(TextInputStub).vm.$emit('blur')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent(AFormItemStub).props('help')).toBeTruthy()
+  })
+
+  it('U27 forceValidate 在提交尝试后立即显示错误', () => {
+    const wrapper = mountField(
+      { type: 'string' },
+      '',
+      'sequence',
+      { required: true, validateOnBlur: true, forceValidate: true }
+    )
+    expect(wrapper.findComponent(AFormItemStub).props('help')).toBeTruthy()
   })
 })

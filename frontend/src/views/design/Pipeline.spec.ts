@@ -228,6 +228,23 @@ describe('Pipeline', () => {
     expect(routerMock.pushed).toContain('/projects/p1/workflow')
   })
 
+  it('U27 阶段卡标出可继续步骤与已有记录，且不要求按顺序进入', async () => {
+    mockStage(2)
+    const w = renderPipeline()
+    await flushPromises()
+
+    expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('已有记录')
+    expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('2')
+    expect(w.find('[data-testid="design-stage-records-pocket"]').text()).toContain('暂无记录')
+    expect(w.find('[data-testid="design-stage-continue-pocket"]').exists()).toBe(true)
+    expect(w.find('[data-testid="design-pipeline-continue-hint"]').text()).toContain('口袋预测')
+    for (const key of ['structure', 'pocket', 'molecule', 'evaluation', 'validation']) {
+      expect(stageUseButton(w, key).attributes('disabled')).toBeUndefined()
+      expect(w.find(`[data-testid="design-stage-records-${key}"]`).exists()).toBe(true)
+    }
+    expect(w.find('[data-testid="design-pipeline-direct-hint"]').text()).toContain('无需按顺序')
+  })
+
   it('U40 引导可从中间步骤开始并退出，引导模式才展示下一步提示', async () => {
     const w = renderPipeline()
     await flushPromises()

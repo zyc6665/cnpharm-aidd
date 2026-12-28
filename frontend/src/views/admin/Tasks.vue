@@ -6,65 +6,55 @@
       </template>
     </AppPageHeader>
 
-    <a-row :gutter="16" class="stats-row">
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic :title="t('admin.totalTasks')" :value="systemStats?.total_tasks ?? 0" />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic :title="t('admin.runningTasks')" :value="systemStats?.running_tasks ?? 0" />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic :title="t('admin.pendingTasks')" :value="systemStats?.pending_tasks ?? 0" />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic :title="t('admin.failedTasks')" :value="systemStats?.failed_tasks ?? 0" />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic :title="t('admin.resourceWaitTasks')" :value="resourceWaitStats?.total ?? 0" />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic
-            :title="t('admin.quotaWaitTasks')"
-            :value="resourceWaitStats?.by_category.quota ?? 0"
-          />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic
-            :title="t('admin.workerWaitTasks')"
-            :value="resourceWaitStats?.by_category.worker_capacity ?? 0"
-          />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic
-            :title="t('admin.gpuWaitTasks')"
-            :value="resourceWaitStats?.by_category.gpu ?? 0"
-          />
-        </a-card>
-      </a-col>
-      <a-col :xs="12" :sm="6">
-        <a-card class="stat-card" :loading="loading">
-          <a-statistic
-            :title="t('admin.externalCapacityWaitTasks')"
-            :value="resourceWaitStats?.by_category.external_capacity ?? 0"
-          />
-        </a-card>
-      </a-col>
-    </a-row>
+    <!-- 状态统计压成单行：点击数字即按对应状态筛选下方列表。 -->
+    <div
+      class="task-status-strip"
+      data-testid="task-status-strip"
+      role="group"
+      :aria-label="t('admin.taskStatusFilter')"
+    >
+      <button
+        v-for="card in statusCards"
+        :key="card.key"
+        type="button"
+        class="task-status-chip"
+        :class="{ 'is-active': isStatusActive(card.status) }"
+        :aria-pressed="isStatusActive(card.status)"
+        :data-status="card.key"
+        @click="applyStatusFilter(card.status)"
+      >
+        <span class="task-status-chip__label">{{ card.label }}</span>
+        <strong class="task-status-chip__value">{{ card.value }}</strong>
+      </button>
+
+      <a-dropdown trigger="click">
+        <button
+          type="button"
+          class="task-status-chip task-status-chip--resource"
+          :class="{ 'is-active': Boolean(filters.resource_wait_category) }"
+          data-testid="task-resource-wait-chip"
+          @click.stop
+        >
+          <span class="task-status-chip__label">{{ t('admin.resourceWaitTasks') }}</span>
+          <strong class="task-status-chip__value">{{ resourceWaitStats?.total ?? 0 }}</strong>
+          <DownOutlined />
+        </button>
+        <template #overlay>
+          <a-menu class="resource-wait-menu" @click="applyResourceWaitFilter">
+            <a-menu-item
+              v-for="item in resourceWaitCards"
+              :key="item.category"
+              :class="{ 'is-selected': filters.resource_wait_category === item.category }"
+            >
+              <span>{{ item.label }}</span>
+              <span class="resource-wait-count">{{ item.value }}</span>
+            </a-menu-item>
+          </a-menu>
+        </template>
+      </a-dropdown>
+
+      <span class="task-status-strip__hint">{{ t('admin.taskStatusFilterHint') }}</span>
+    </div>
 
     <AppFilterBar>
       <a-form layout="inline">
@@ -92,38 +82,13 @@
             </a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item :label="t('common.status')">
-          <a-select
-            v-model:value="filters.status"
-            :placeholder="t('common.all')"
-            style="width: 140px"
-            allowClear
-          >
-            <a-select-option value="pending">{{ t('tasks.status.pending') }}</a-select-option>
-            <a-select-option value="running">{{ t('tasks.status.running') }}</a-select-option>
-            <a-select-option value="success">{{ t('tasks.status.success') }}</a-select-option>
-            <a-select-option value="failure">{{ t('tasks.status.failure') }}</a-select-option>
-            <a-select-option value="canceled">{{ t('tasks.status.canceled') }}</a-select-option>
-          </a-select>
-        </a-form-item>
-        <a-form-item :label="t('admin.resourceWaitCategory')">
-          <a-select
-            v-model:value="filters.resource_wait_category"
-            :placeholder="t('admin.resourceWaitAll')"
-            style="width: 190px"
-            allowClear
-          >
-            <a-select-option value="quota">{{ t('admin.resourceWaitQuota') }}</a-select-option>
-            <a-select-option value="worker_capacity">
-              {{ t('admin.resourceWaitWorkerCapacity') }}
-            </a-select-option>
-            <a-select-option value="gpu">{{ t('admin.resourceWaitGpu') }}</a-select-option>
-            <a-select-option value="scheduler">{{ t('admin.resourceWaitScheduler') }}</a-select-option>
-            <a-select-option value="external_capacity">
-              {{ t('admin.resourceWaitExternalCapacity') }}
-            </a-select-option>
-            <a-select-option value="resource">{{ t('admin.resourceWaitResource') }}</a-select-option>
-          </a-select>
+        <a-form-item>
+          <span v-if="filters.status" class="filter-state">
+            {{ t('common.status') }}: {{ t(`tasks.status.${filters.status}`) }}
+            <a-button type="link" size="small" @click="applyStatusFilter(undefined)">
+              {{ t('common.clear') }}
+            </a-button>
+          </span>
         </a-form-item>
         <a-form-item>
           <a-space>
@@ -159,7 +124,7 @@
 
       <a-table
         v-else
-        :scroll="{ x: 'max-content' }"
+        :scroll="tableScroll"
         :columns="columns"
         :data-source="tasks"
         :loading="loading"
@@ -305,6 +270,7 @@
   import { useI18n } from 'vue-i18n'
   import {
     DeleteOutlined,
+    DownOutlined,
     EyeOutlined,
     RedoOutlined,
     ReloadOutlined,
@@ -366,6 +332,9 @@
     showSizeChanger: true
   })
 
+  // 宽表在表格内部滚动，右侧操作列固定；页面本身不出现横向滚动条。
+  const tableScroll = { x: 1180 }
+
   const columns = computed(() => [
     { title: t('admin.taskInfo'), key: 'task', width: 220 },
     { title: t('admin.tool'), dataIndex: 'tool_name', key: 'tool_name', width: 160 },
@@ -373,7 +342,7 @@
     { title: t('common.status'), key: 'status', width: 120 },
     { title: t('tasks.progress'), key: 'progress', width: 160 },
     { title: t('tasks.createdAt'), key: 'created_at', width: 180 },
-    { title: t('common.actions'), key: 'actions', width: 160 }
+    { title: t('common.actions'), key: 'actions', width: 160, fixed: 'right' as const }
   ])
 
   const getStatusColor = (status: string) => {
@@ -409,6 +378,70 @@
     if (wait.category === 'external_capacity') return t('admin.resourceWaitExternalCapacity')
     if (wait.category === 'resource') return t('admin.resourceWaitResource')
     return wait.reason
+  }
+
+  const statusCards = computed(() => [
+    {
+      key: 'all',
+      label: t('admin.allTasks'),
+      status: undefined as TaskStatus | undefined,
+      value: systemStats.value?.total_tasks ?? 0
+    },
+    {
+      key: 'running',
+      label: t('tasks.status.running'),
+      status: 'running' as TaskStatus,
+      value: systemStats.value?.running_tasks ?? 0
+    },
+    {
+      key: 'pending',
+      label: t('tasks.status.pending'),
+      status: 'pending' as TaskStatus,
+      value: systemStats.value?.pending_tasks ?? 0
+    },
+    {
+      key: 'failure',
+      label: t('tasks.status.failure'),
+      status: 'failure' as TaskStatus,
+      value: systemStats.value?.failed_tasks ?? 0
+    }
+  ])
+
+  const resourceWaitCards = computed(() => {
+    const byCategory = resourceWaitStats.value?.by_category ?? {}
+    return [
+      { category: 'quota', label: t('admin.resourceWaitQuota'), value: byCategory.quota ?? 0 },
+      {
+        category: 'worker_capacity',
+        label: t('admin.resourceWaitWorkerCapacity'),
+        value: byCategory.worker_capacity ?? 0
+      },
+      { category: 'gpu', label: t('admin.resourceWaitGpu'), value: byCategory.gpu ?? 0 },
+      { category: 'scheduler', label: t('admin.resourceWaitScheduler'), value: byCategory.scheduler ?? 0 },
+      {
+        category: 'external_capacity',
+        label: t('admin.resourceWaitExternalCapacity'),
+        value: byCategory.external_capacity ?? 0
+      },
+      { category: 'resource', label: t('admin.resourceWaitResource'), value: byCategory.resource ?? 0 }
+    ]
+  })
+
+  const isStatusActive = (status?: TaskStatus) => filters.status === status
+
+  /** 点击数字卡片：状态与列表使用同一筛选参数，卡片计数与列表口径一致。 */
+  const applyStatusFilter = async (status?: TaskStatus) => {
+    filters.status = status && filters.status === status ? undefined : status
+    pagination.current = 1
+    await fetchTasks()
+  }
+
+  const applyResourceWaitFilter = async (info: { key: string | number }) => {
+    const category = String(info.key)
+    filters.resource_wait_category =
+      filters.resource_wait_category === category ? undefined : category
+    pagination.current = 1
+    await fetchTasks()
   }
 
   const fetchTaskStats = async () => {
@@ -537,12 +570,84 @@
   @import '@/assets/styles/variables.less';
 
   .admin-tasks {
-    .stats-row {
+    .task-status-strip {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: @spacing-sm;
       margin-bottom: @spacing-lg;
+      overflow-x: auto;
+      padding-bottom: 2px;
     }
 
-    .stat-card {
-      text-align: center;
+    .task-status-chip {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: baseline;
+      gap: @spacing-sm;
+      padding: 8px 14px;
+      border: 1px solid @border-color;
+      border-radius: @border-radius-md;
+      background: @bg-surface;
+      color: @text-color-light-secondary;
+      font-family: @font-family;
+      cursor: pointer;
+      transition: all @transition-fast;
+
+      &:hover {
+        border-color: @border-color-hover;
+        background: @bg-hover;
+      }
+
+      &.is-active {
+        border-color: @accent-color;
+        background: @accent-color-light;
+        color: @text-color-light-primary;
+      }
+
+      &__label {
+        font-size: @font-size-sm;
+        white-space: nowrap;
+      }
+
+      &__value {
+        color: @text-color-light-primary;
+        font-size: @font-size-xl;
+        font-weight: @font-weight-semibold;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.2;
+      }
+    }
+
+    .task-status-chip--resource {
+      gap: 6px;
+    }
+
+    .task-status-strip__hint {
+      display: inline-flex;
+      align-items: center;
+      margin-left: auto;
+      color: @text-color-light-tertiary;
+      font-size: @font-size-xs;
+      white-space: nowrap;
+    }
+
+    .resource-wait-count {
+      margin-left: @spacing-md;
+      color: @text-color-light-secondary;
+      font-variant-numeric: tabular-nums;
+    }
+
+    :deep(.resource-wait-menu .ant-menu-item.is-selected) {
+      color: @accent-color;
+    }
+
+    .filter-state {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      color: @text-color-light-secondary;
+      font-size: @font-size-sm;
     }
 
     .task-cell,

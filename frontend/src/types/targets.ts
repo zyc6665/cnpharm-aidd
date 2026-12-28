@@ -201,3 +201,24 @@ export interface TargetListParams {
   page_size?: number
   keyword?: string
 }
+
+/** 项目靶点库聚合项：结构 + 所属靶点/蛋白名称。 */
+export interface ProjectLibraryStructure {
+  target_id: string
+  target_name: string
+  protein_id: string
+  protein_name: string
+  structure: ProteinStructureDetail
+}
+
+/** 项目靶点库聚合项：口袋 + 所属结构 ID。 */
+export interface ProjectLibraryPocket {
+  structure_id: string
+  pocket: PocketSummary
+}
+
+/** GET /projects/{projectId}/targets/library 返回载荷。 */
+export interface ProjectTargetLibrary {
+  structures: ProjectLibraryStructure[]
+  pockets: ProjectLibraryPocket[]
+}

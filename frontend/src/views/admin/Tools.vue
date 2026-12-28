@@ -105,6 +105,7 @@
 
       <a-table
         v-else
+        :scroll="tableScroll"
         :columns="columns"
         :data-source="tools"
         :loading="loading"
@@ -253,6 +254,10 @@ const pagination = reactive({
   total: 0,
   showSizeChanger: true,
 })
+
+// 1280 宽下内容区约 950px，表格实际需要 1080px：让表格内部横向滚动，
+// 并固定右侧操作列，避免外层 overflow 把操作按钮裁掉。
+const tableScroll = { x: 1080 }
 
 const columns = computed(() => [
   { title: t('admin.modelColumn'), key: 'model', width: 280 },
