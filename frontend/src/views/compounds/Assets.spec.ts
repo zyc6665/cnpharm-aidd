@@ -19,6 +19,8 @@ const feedback = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
+const downloadSpy = vi.hoisted(() => vi.fn())
+
 vi.mock('@/api/artifacts', () => ({
   getAllProjectArtifacts: api.getAllProjectArtifacts,
   uploadProjectArtifact: api.uploadProjectArtifact,
@@ -38,6 +40,10 @@ vi.mock('@/api/targets', () => ({
 
 vi.mock('@/api/projects', () => ({
   getProjectOverview: api.getProjectOverview,
+}))
+
+vi.mock('@/utils/protected-file-access', () => ({
+  triggerProtectedFileDownload: downloadSpy,
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -100,12 +106,18 @@ const CollapsePanelStub = {
   template: '<section><slot name="header" /><slot name="extra" /><slot /></section>',
 }
 
+const CollapseStub = {
+  props: ['activeKey'],
+  emits: ['update:activeKey'],
+  template: `<div class="a-collapse" :data-active-keys="Array.isArray(activeKey) ? activeKey.join(',') : String(activeKey || '')"><slot /></div>`,
+}
+
 const stubs = {
   ATable: ATableStub,
   AModal: AModalStub,
   AInput: AInputStub,
   ASelect: ASelectStub,
-  ACollapse: PassThrough,
+  ACollapse: CollapseStub,
   ACollapsePanel: CollapsePanelStub,
   ATabs: {
     props: ['activeKey'],
@@ -396,7 +408,8 @@ describe('Assets 数据空间产物重命名', () => {
     const wrapper = await mountLoadedAssets()
     expect(wrapper.find('[data-testid="assets-upload-artifact-open"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="assets-empty-upload"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="assets-format-hint"]').exists()).toBe(true)
+    // 主工具栏不再挂载全局混合的小分子格式提示（提示仅在上传弹窗内按类型动态显示）
+    expect(wrapper.find('[data-testid="assets-format-hint"]').exists()).toBe(false)
     wrapper.unmount()
 
     api.getAllProjectArtifacts.mockResolvedValue({ data: { items: [], total: 0 } })
@@ -424,5 +437,133 @@ describe('Assets 数据空间产物重命名', () => {
 
     expect(wrapper.find('[data-testid="assets-role-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="assets-readonly-hint"]').exists()).toBe(false)
+  })
+
+  it('请求产物列表时传入 include_versions=true，并将同一产物跨运行版本拆为工具内两级折叠且默认仅展开最新一次', async () => {
+    const sharedArtifact = makeArtifact({
+      id: 'gen-ligands',
+      name: 'ligands',
+      artifact_type: 'ligand_structure',
+      latest_version: {
+        id: 'ver-2',
+        version: 2,
+        filename: 'run2.sdf',
+        size_bytes: 200,
+        sha256: '2'.repeat(64),
+        status: 'available',
+        source_task_id: 'task-new',
+        created_at: '2026-11-05T00:00:00Z',
+      },
+      versions: [
+        {
+          id: 'ver-1',
+          version: 1,
+          filename: 'run1.sdf',
+          size_bytes: 180,
+          sha256: '1'.repeat(64),
+          status: 'available',
+          source_task_id: 'task-old',
+          created_at: '2026-11-01T00:00:00Z',
+        },
+        {
+          id: 'ver-2',
+          version: 2,
+          filename: 'run2.sdf',
+          size_bytes: 200,
+          sha256: '2'.repeat(64),
+          status: 'available',
+          source_task_id: 'task-new',
+          created_at: '2026-11-05T00:00:00Z',
+        },
+      ],
+    })
+    api.getAllProjectArtifacts.mockResolvedValue({ data: { items: [sharedArtifact], total: 1 } })
+    api.getTaskList.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'task-old', name: '分子生成轮次 1', tool_name: 'LDDM', created_at: '2026-11-01T00:00:00Z' },
+          { id: 'task-new', name: '分子生成轮次 2', tool_name: 'LDDM', created_at: '2026-11-05T00:00:00Z' },
+        ],
+      },
+    })
+
+    const wrapper = await mountLoadedAssets()
+    expect(api.getAllProjectArtifacts).toHaveBeenCalledWith('project-1', { include_versions: true })
+    // 唯一产物计数保持 1，不会因 2 个版本虚高为 2
+    expect(wrapper.find('.a-tab-pane').text()).toContain('(1)')
+    // 内层折叠存在 2 次运行，默认仅展开最新 1 次（task-new）
+    const runCollapse = wrapper.find('[data-testid="assets-tool-runs-tool:LDDM"]')
+    expect(runCollapse.exists()).toBe(true)
+    expect(runCollapse.attributes('data-active-keys')).toBe('task-new')
+    expect(wrapper.find('[data-testid="assets-subsection-task-old"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-subsection-task-new"]').exists()).toBe(true)
+
+    // 下载旧轮次时必须指向旧版本 ver-1
+    const oldDownloadBtn = wrapper
+      .find('[data-testid="assets-subsection-task-old"]')
+      .findAll('button')
+      .find(btn => btn.text().includes('common.download'))
+    expect(oldDownloadBtn).toBeDefined()
+    await oldDownloadBtn!.trigger('click')
+    expect(downloadSpy).toHaveBeenCalledWith({
+      url: '/api/v1/artifacts/gen-ligands/versions/ver-1/download',
+      filename: 'run1.sdf',
+    })
+  })
+
+  it('无 source_task_id 的多版本历史产物主表保持 1 行，可展开内联历史版本并下载旧版本', async () => {
+    const legacyArtifact = makeArtifact({
+      id: 'legacy-ligands',
+      name: 'ligands',
+      artifact_type: 'ligand_structure',
+      latest_version: {
+        id: 'legacy-v2',
+        version: 2,
+        filename: 'ligands_v2.sdf',
+        size_bytes: 200,
+        sha256: '2'.repeat(64),
+        status: 'available',
+        source_task_id: null,
+        created_at: '2026-11-05T00:00:00Z',
+      },
+      versions: [
+        {
+          id: 'legacy-v1',
+          version: 1,
+          filename: 'ligands_v1.sdf',
+          size_bytes: 150,
+          sha256: '1'.repeat(64),
+          status: 'available',
+          source_task_id: null,
+          created_at: '2026-11-01T00:00:00Z',
+        },
+        {
+          id: 'legacy-v2',
+          version: 2,
+          filename: 'ligands_v2.sdf',
+          size_bytes: 200,
+          sha256: '2'.repeat(64),
+          status: 'available',
+          source_task_id: null,
+          created_at: '2026-11-05T00:00:00Z',
+        },
+      ],
+    })
+    api.getAllProjectArtifacts.mockResolvedValue({ data: { items: [legacyArtifact], total: 1 } })
+
+    const wrapper = await mountLoadedAssets()
+    const rows = wrapper.findAll('[data-testid="assets-subsection-manual-small_molecule"] .a-table-row')
+    expect(rows.length).toBe(1)
+    expect(wrapper.find('[data-testid="assets-history-list-legacy-ligands"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="assets-history-toggle-legacy-ligands"]').trigger('click')
+    expect(wrapper.find('[data-testid="assets-history-list-legacy-ligands"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('ligands_v1.sdf')
+
+    await wrapper.find('[data-testid="assets-history-download-legacy-ligands-legacy-v1"]').trigger('click')
+    expect(downloadSpy).toHaveBeenCalledWith({
+      url: '/api/v1/artifacts/legacy-ligands/versions/legacy-v1/download',
+      filename: 'ligands_v1.sdf',
+    })
   })
 })

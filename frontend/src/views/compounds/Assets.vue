@@ -270,13 +270,6 @@
           <span class="assets-space-hint">
             {{ t('compounds.dataSpaceHint') }}
           </span>
-          <span
-            v-if="canWrite"
-            class="assets-space-hint"
-            data-testid="assets-format-hint"
-          >
-            {{ t('compounds.dataSpaceUploadFormatHint') }}
-          </span>
         </a-space>
       </div>
       <h3
@@ -321,83 +314,207 @@
               </router-link>
             </template>
 
-            <div
-              v-for="section in group.sections"
-              :key="section.key"
-              class="artifact-subsection"
-              :data-testid="`assets-subsection-${section.key}`"
+            <!-- 多轮同工具执行：内层按单次运行折叠，默认仅展开最新 1 次 -->
+            <a-collapse
+              v-if="group.kind === 'tool' && group.sections.length > 1"
+              :active-key="expandedRunKeys[group.key] ?? []"
+              class="artifact-run-collapse"
+              :data-testid="`assets-tool-runs-${group.key}`"
+              @update:active-key="(val: unknown) => setExpandedRuns(group.key, val)"
             >
-              <div
-                v-if="group.kind === 'manual' || group.sections.length > 1"
-                class="artifact-subsection-head"
+              <a-collapse-panel
+                v-for="section in group.sections"
+                :key="section.key"
+                :data-testid="`assets-subsection-${section.key}`"
               >
-                <div class="artifact-subsection-meta">
-                  <span class="artifact-subsection-title">{{ section.title }}</span>
-                  <a-tag>{{ section.items.length }}</a-tag>
-                  <span v-if="section.createdAt && group.kind === 'tool'" class="artifact-folder-time">
-                    {{ formatDateTimeOrDash(section.createdAt) }}
-                  </span>
-                </div>
-                <router-link
-                  v-if="section.taskId"
-                  :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(section.taskId)}/result`"
-                >
-                  {{ t('compounds.dataSpaceViewResult') }}
-                </router-link>
-              </div>
+                <template #header>
+                  <div class="artifact-subsection-meta">
+                    <span class="artifact-subsection-title">{{ section.title }}</span>
+                    <a-tag>{{ section.items.length }}</a-tag>
+                    <span v-if="section.createdAt" class="artifact-folder-time">
+                      {{ formatDateTimeOrDash(section.createdAt) }}
+                    </span>
+                  </div>
+                </template>
+                <template #extra>
+                  <router-link
+                    v-if="section.taskId"
+                    :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(section.taskId)}/result`"
+                    @click.stop
+                  >
+                    {{ t('compounds.dataSpaceViewResult') }}
+                  </router-link>
+                </template>
 
-              <a-table
-                :scroll="{ x: 'max-content' }"
-                :columns="artifactColumns"
-                :data-source="section.items"
-                :pagination="false"
-                row-key="id"
-                size="small"
-                data-testid="assets-artifact-table"
+                <a-table
+                  :scroll="{ x: 'max-content' }"
+                  :columns="artifactColumns"
+                  :data-source="section.items"
+                  :pagination="false"
+                  row-key="rowKey"
+                  size="small"
+                  data-testid="assets-artifact-table"
+                >
+                  <template #bodyCell="{ column, record }">
+                    <template v-if="column.key === 'artifact_type'">
+                      <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+                    </template>
+                    <template v-else-if="column.key === 'filename'">
+                      <span class="mono">{{ record.version?.filename || '-' }}</span>
+                    </template>
+                    <template v-else-if="column.key === 'version'">
+                      <span>v{{ record.version?.version ?? 1 }}</span>
+                    </template>
+                    <template v-else-if="column.key === 'molecule_count'">
+                      <a-tag v-if="rowMoleculeCount(record)" color="blue">
+                        {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                      </a-tag>
+                      <span v-else>-</span>
+                    </template>
+                    <template v-else-if="column.key === 'created_at'">
+                      {{ formatDateTimeOrDash(record.created_at) }}
+                    </template>
+                    <template v-else-if="column.key === 'actions'">
+                      <a-space>
+                        <a-button
+                          v-if="record.version?.id"
+                          type="link"
+                          size="small"
+                          @click="downloadArtifactVersion(record.artifact, record.version)"
+                        >
+                          {{ t('common.download') }}
+                        </a-button>
+                        <a-button
+                          v-if="canWrite"
+                          type="link"
+                          size="small"
+                          data-testid="assets-rename-artifact-btn"
+                          @click="openArtifactRename(record.artifact)"
+                        >
+                          {{ t('compounds.dataSpaceRename') }}
+                        </a-button>
+                      </a-space>
+                    </template>
+                  </template>
+                </a-table>
+              </a-collapse-panel>
+            </a-collapse>
+
+            <!-- 单次工具执行 / 手动上传分类分区 -->
+            <template v-else>
+              <div
+                v-for="section in group.sections"
+                :key="section.key"
+                class="artifact-subsection"
+                :data-testid="`assets-subsection-${section.key}`"
               >
-                <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'artifact_type'">
-                    <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+                <div
+                  v-if="group.kind === 'manual'"
+                  class="artifact-subsection-head"
+                >
+                  <div class="artifact-subsection-meta">
+                    <span class="artifact-subsection-title">{{ section.title }}</span>
+                    <a-tag>{{ section.items.length }}</a-tag>
+                  </div>
+                </div>
+
+                <a-table
+                  :scroll="{ x: 'max-content' }"
+                  :columns="artifactColumns"
+                  :data-source="section.items"
+                  :pagination="false"
+                  row-key="rowKey"
+                  size="small"
+                  data-testid="assets-artifact-table"
+                >
+                  <template #bodyCell="{ column, record }">
+                    <template v-if="column.key === 'artifact_type'">
+                      <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+                    </template>
+                    <template v-else-if="column.key === 'filename'">
+                      <span class="mono">{{ record.version?.filename || '-' }}</span>
+                    </template>
+                    <template v-else-if="column.key === 'version'">
+                      <a-space size="small">
+                        <span>v{{ record.version?.version ?? 1 }}</span>
+                        <a-button
+                          v-if="record.historyVersions.length > 0"
+                          type="link"
+                          size="small"
+                          :data-testid="`assets-history-toggle-${record.artifact.id}`"
+                          @click="toggleHistory(record.artifact.id)"
+                        >
+                          {{
+                            expandedHistoryArtifactIds[record.artifact.id]
+                              ? t('compounds.dataSpaceHideHistoryVersions')
+                              : t('compounds.dataSpaceHistoryVersions', { count: record.historyVersions.length })
+                          }}
+                        </a-button>
+                      </a-space>
+                    </template>
+                    <template v-else-if="column.key === 'molecule_count'">
+                      <a-tag v-if="rowMoleculeCount(record)" color="blue">
+                        {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                      </a-tag>
+                      <span v-else>-</span>
+                    </template>
+                    <template v-else-if="column.key === 'created_at'">
+                      {{ formatDateTimeOrDash(record.created_at) }}
+                    </template>
+                    <template v-else-if="column.key === 'actions'">
+                      <a-space>
+                        <a-button
+                          v-if="record.version?.id"
+                          type="link"
+                          size="small"
+                          @click="downloadArtifactVersion(record.artifact, record.version)"
+                        >
+                          {{ t('common.download') }}
+                        </a-button>
+                        <a-button
+                          v-if="canWrite"
+                          type="link"
+                          size="small"
+                          data-testid="assets-rename-artifact-btn"
+                          @click="openArtifactRename(record.artifact)"
+                        >
+                          {{ t('compounds.dataSpaceRename') }}
+                        </a-button>
+                      </a-space>
+                    </template>
                   </template>
-                  <template v-else-if="column.key === 'filename'">
-                    <span class="mono">{{ record.latest_version?.filename || '-' }}</span>
-                  </template>
-                  <template v-else-if="column.key === 'version'">
-                    v{{ record.latest_version?.version ?? 1 }}
-                  </template>
-                  <template v-else-if="column.key === 'molecule_count'">
-                    <a-tag v-if="moleculeCount(record)" color="blue">
-                      {{ t('compounds.dataSpaceMoleculeCount', { count: moleculeCount(record) }) }}
-                    </a-tag>
-                    <span v-else>-</span>
-                  </template>
-                  <template v-else-if="column.key === 'created_at'">
-                    {{ formatDateTimeOrDash(record.created_at) }}
-                  </template>
-                  <template v-else-if="column.key === 'actions'">
-                    <a-space>
+                </a-table>
+
+                <template v-for="row in section.items" :key="`hist-${row.artifact.id}`">
+                  <div
+                    v-if="row.historyVersions.length > 0 && expandedHistoryArtifactIds[row.artifact.id]"
+                    class="artifact-history-list"
+                    :data-testid="`assets-history-list-${row.artifact.id}`"
+                  >
+                    <div class="artifact-history-title">
+                      {{ row.name }} · {{ t('compounds.dataSpaceHistoryVersions', { count: row.historyVersions.length }) }}
+                    </div>
+                    <div
+                      v-for="ver in row.historyVersions"
+                      :key="ver.id"
+                      class="artifact-history-item"
+                    >
+                      <span class="mono">v{{ ver.version }}</span>
+                      <span class="mono">{{ ver.filename || '-' }}</span>
+                      <span class="artifact-folder-time">{{ formatDateTimeOrDash(ver.created_at) }}</span>
                       <a-button
-                        v-if="record.latest_version?.id"
                         type="link"
                         size="small"
-                        @click="downloadArtifactItem(record)"
+                        :data-testid="`assets-history-download-${row.artifact.id}-${ver.id}`"
+                        @click="downloadArtifactVersion(row.artifact, ver)"
                       >
                         {{ t('common.download') }}
                       </a-button>
-                      <a-button
-                        v-if="canWrite"
-                        type="link"
-                        size="small"
-                        data-testid="assets-rename-artifact-btn"
-                        @click="openArtifactRename(record)"
-                      >
-                        {{ t('compounds.dataSpaceRename') }}
-                      </a-button>
-                    </a-space>
-                  </template>
+                    </div>
+                  </div>
                 </template>
-              </a-table>
-            </div>
+              </div>
+            </template>
           </a-collapse-panel>
         </a-collapse>
       </a-spin>
@@ -508,6 +625,7 @@
   import { structureOptionLabel, structureSourceLabel } from '@/domain/targets/structure-option'
   import type {
     ArtifactStandardizationSummary,
+    ArtifactVersion,
     AssetArtifactType,
     TypedArtifact
   } from '@/types/artifacts'
@@ -551,6 +669,8 @@
   const targetLibraryError = ref(false)
   const taskMap = ref<Record<string, Task>>({})
   const expandedGroupKeys = ref<string[]>([])
+  const expandedRunKeys = ref<Record<string, string[]>>({})
+  const expandedHistoryArtifactIds = ref<Record<string, boolean>>({})
 
   const artifactColumns = computed(() => [
     { title: t('common.name'), dataIndex: 'name', key: 'name', width: 220 },
@@ -642,12 +762,22 @@
     return `${center.x.toFixed(1)}, ${center.y.toFixed(1)}, ${center.z.toFixed(1)}`
   }
 
+  interface ArtifactDisplayRow {
+    rowKey: string
+    artifact: TypedArtifact
+    version: ArtifactVersion
+    name: string
+    artifact_type: string
+    created_at: string
+    historyVersions: ArtifactVersion[]
+  }
+
   interface ArtifactSection {
     key: string
     taskId: string | null
     title: string
     createdAt: string
-    items: TypedArtifact[]
+    items: ArtifactDisplayRow[]
   }
 
   interface ArtifactFolderGroup {
@@ -667,65 +797,128 @@
     simulation: 'compounds.dataSpaceTabSimulation',
   }
 
+  function resolveUsableVersions(artifact: TypedArtifact): ArtifactVersion[] {
+    const now = Date.now()
+    const rawList = Array.isArray(artifact.versions) && artifact.versions.length > 0
+      ? artifact.versions
+      : (artifact.latest_version ? [artifact.latest_version] : [])
+    const usable = rawList.filter(ver => {
+      if (!ver || ver.status !== 'available') return false
+      if (ver.expires_at && new Date(ver.expires_at).getTime() <= now) return false
+      return true
+    })
+    const candidates = usable.length > 0
+      ? usable
+      : (artifact.latest_version ? [artifact.latest_version] : [])
+    const seen = new Set<string>()
+    return candidates.filter(ver => {
+      if (!ver?.id || seen.has(ver.id)) return false
+      seen.add(ver.id)
+      return true
+    })
+  }
+
+  function buildDisplayRow(
+    artifact: TypedArtifact,
+    version: ArtifactVersion,
+    historyVersions: ArtifactVersion[] = []
+  ): ArtifactDisplayRow {
+    return {
+      rowKey: `${artifact.id}:${version.id}`,
+      artifact,
+      version,
+      name: artifact.name,
+      artifact_type: artifact.artifact_type,
+      created_at: version.created_at || artifact.created_at,
+      historyVersions,
+    }
+  }
+
   const artifactGroups = computed<ArtifactFolderGroup[]>(() => {
-    const manualItems: TypedArtifact[] = []
+    const manualByCategory = new Map<Exclude<DataSpaceCategory, 'all'>, ArtifactDisplayRow[]>()
     const toolMap = new Map<string, { title: string; createdAt: string; runs: Map<string, ArtifactSection> }>()
+    let manualTotal = 0
+    let latestManual = ''
 
     for (const item of filteredArtifacts.value) {
-      const taskId = item.latest_version?.source_task_id ?? null
-      if (!taskId) {
-        manualItems.push(item)
-        continue
-      }
-      const task = taskMap.value[taskId]
-      const toolLabel = task?.tool?.name || task?.tool_name || task?.name || `#${taskId.slice(0, 8)}`
-      const toolKey = `tool:${task?.tool?.id || task?.tool_name || task?.tool?.name || taskId}`
-      let toolGroup = toolMap.get(toolKey)
-      if (!toolGroup) {
-        toolGroup = {
-          title: toolLabel,
-          createdAt: task?.created_at ?? item.created_at,
-          runs: new Map<string, ArtifactSection>(),
+      const hasExplicitVersions = Array.isArray(item.versions) && item.versions.length > 0
+      const versions = resolveUsableVersions(item)
+      const manualVersions: ArtifactVersion[] = []
+
+      for (const ver of versions) {
+        const taskId = ver.source_task_id ?? (hasExplicitVersions ? null : item.latest_version?.source_task_id ?? null)
+        if (!taskId) {
+          manualVersions.push(ver)
+          continue
         }
-        toolMap.set(toolKey, toolGroup)
-      }
-      const runCreatedAt = task?.created_at ?? item.created_at
-      if ((runCreatedAt || '').localeCompare(toolGroup.createdAt || '') > 0) {
-        toolGroup.createdAt = runCreatedAt
-      }
-      let runSection = toolGroup.runs.get(taskId)
-      if (!runSection) {
-        runSection = {
-          key: taskId,
-          taskId,
-          title: task?.name || toolLabel,
-          createdAt: runCreatedAt,
-          items: [],
+        const task = taskMap.value[taskId]
+        const toolLabel = task?.tool?.name || task?.tool_name || task?.name || `#${taskId.slice(0, 8)}`
+        const toolKey = `tool:${task?.tool?.id || task?.tool_name || task?.tool?.name || taskId}`
+        let toolGroup = toolMap.get(toolKey)
+        if (!toolGroup) {
+          toolGroup = {
+            title: toolLabel,
+            createdAt: task?.created_at ?? ver.created_at ?? item.created_at,
+            runs: new Map<string, ArtifactSection>(),
+          }
+          toolMap.set(toolKey, toolGroup)
         }
-        toolGroup.runs.set(taskId, runSection)
+        const runCreatedAt = task?.created_at ?? ver.created_at ?? item.created_at
+        if ((runCreatedAt || '').localeCompare(toolGroup.createdAt || '') > 0) {
+          toolGroup.createdAt = runCreatedAt
+        }
+        let runSection = toolGroup.runs.get(taskId)
+        if (!runSection) {
+          runSection = {
+            key: taskId,
+            taskId,
+            title: task?.name || toolLabel,
+            createdAt: runCreatedAt,
+            items: [],
+          }
+          toolGroup.runs.set(taskId, runSection)
+        }
+        runSection.items.push(buildDisplayRow(item, ver))
       }
-      runSection.items.push(item)
+
+      if (manualVersions.length > 0) {
+        manualVersions.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))
+        const head = manualVersions[0]!
+        const history = manualVersions.slice(1)
+        const subCat = groupManualArtifactsByCategory([item])[0]?.category ?? 'simulation'
+        const list = manualByCategory.get(subCat) ?? []
+        list.push(buildDisplayRow(item, head, history))
+        manualByCategory.set(subCat, list)
+        manualTotal += 1
+        const ts = head.created_at || item.created_at || ''
+        if (ts > latestManual) latestManual = ts
+      }
     }
 
     const result: ArtifactFolderGroup[] = []
-    if (manualItems.length > 0) {
-      const sections: ArtifactSection[] = groupManualArtifactsByCategory(manualItems).map(sub => ({
-        key: `manual-${sub.category}`,
-        taskId: null,
-        title: t(categoryLabelKey[sub.category]),
-        createdAt: '',
-        items: sub.items,
-      }))
-      const latestManual = manualItems.reduce(
-        (acc, item) => ((item.created_at || '') > acc ? item.created_at || '' : acc),
-        ''
-      )
+    if (manualTotal > 0) {
+      const categoryOrder: Array<Exclude<DataSpaceCategory, 'all'>> = [
+        'protein',
+        'pocket',
+        'small_molecule',
+        'peptide',
+        'simulation',
+      ]
+      const sections: ArtifactSection[] = categoryOrder
+        .filter(cat => (manualByCategory.get(cat)?.length ?? 0) > 0)
+        .map(cat => ({
+          key: `manual-${cat}`,
+          taskId: null,
+          title: t(categoryLabelKey[cat]),
+          createdAt: '',
+          items: manualByCategory.get(cat)!,
+        }))
       result.push({
         key: '__manual__',
         kind: 'manual',
         title: t('compounds.dataSpaceManualGroup'),
         createdAt: latestManual,
-        totalCount: manualItems.length,
+        totalCount: manualTotal,
         sections,
       })
     }
@@ -748,12 +941,29 @@
     return [...result, ...toolGroups]
   })
 
+  function setExpandedRuns(groupKey: string, keys: unknown): void {
+    const normalized = Array.isArray(keys)
+      ? keys.map(String)
+      : (keys != null && String(keys) !== '' ? [String(keys)] : [])
+    expandedRunKeys.value = {
+      ...expandedRunKeys.value,
+      [groupKey]: normalized,
+    }
+  }
+
+  function toggleHistory(artifactId: string): void {
+    expandedHistoryArtifactIds.value = {
+      ...expandedHistoryArtifactIds.value,
+      [artifactId]: !expandedHistoryArtifactIds.value[artifactId],
+    }
+  }
+
   function artifactTypeLabel(type: string): string {
     return artifactFilterOptions.find(item => item.value === type)?.label ?? type
   }
 
-  function moleculeCount(artifact: TypedArtifact): number {
-    return artifactMoleculeCount(artifact)
+  function rowMoleculeCount(row: ArtifactDisplayRow): number {
+    return artifactMoleculeCount({ ...row.artifact, latest_version: row.version })
   }
 
   const artifactUploadVisible = ref(false)
@@ -886,7 +1096,7 @@
     loadError.value = false
     try {
       const [artifactRes, tasksRes, , projectRes] = await Promise.allSettled([
-        getAllProjectArtifacts(projectId.value),
+        getAllProjectArtifacts(projectId.value, { include_versions: true }),
         getTaskList({ project_id: projectId.value, page: 1, page_size: 100 }),
         loadTargetLibrary(projectId.value),
         getProjectOverview(projectId.value),
@@ -914,6 +1124,14 @@
       if (expandedGroupKeys.value.length === 0) {
         expandedGroupKeys.value = artifactGroups.value.slice(0, 3).map(group => group.key)
       }
+      const nextExpandedRuns: Record<string, string[]> = { ...expandedRunKeys.value }
+      for (const group of artifactGroups.value) {
+        if (group.kind === 'tool' && group.sections.length > 1 && !(group.key in nextExpandedRuns)) {
+          const latestRun = group.sections[0]
+          nextExpandedRuns[group.key] = latestRun ? [latestRun.key] : []
+        }
+      }
+      expandedRunKeys.value = nextExpandedRuns
     } catch {
       loadError.value = true
     } finally {
@@ -1052,7 +1270,7 @@
           })
         }
         // Reload artifacts so synced protein_structure artifact names reflect immediately
-        const refreshed = await getAllProjectArtifacts(projectId.value).catch(() => null)
+        const refreshed = await getAllProjectArtifacts(projectId.value, { include_versions: true }).catch(() => null)
         if (refreshed?.data?.items) artifacts.value = refreshed.data.items
         message.success(t('compounds.dataSpaceRenameStructureSuccess'))
         renameArtifactVisible.value = false
@@ -1089,13 +1307,15 @@
     }
   }
 
-  async function downloadArtifactItem(record: TypedArtifact): Promise<void> {
-    const version = record.latest_version
+  async function downloadArtifactVersion(
+    artifact: TypedArtifact,
+    version: ArtifactVersion
+  ): Promise<void> {
     if (!version?.id) return
     try {
       await triggerProtectedFileDownload({
-        url: buildArtifactVersionDownloadUrl(record.id, version.id),
-        filename: version.filename || record.name,
+        url: buildArtifactVersionDownloadUrl(artifact.id, version.id),
+        filename: version.filename || artifact.name,
       })
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : String(cause))
@@ -1197,6 +1417,34 @@
   .artifact-folder-time {
     color: @text-tertiary;
     font-size: @font-size-xs;
+  }
+
+  .artifact-run-collapse {
+    background: transparent;
+  }
+
+  .artifact-history-list {
+    margin-top: @spacing-xs;
+    padding: @spacing-sm @spacing-md;
+    border: 1px dashed @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-elevated;
+  }
+
+  .artifact-history-title {
+    margin-bottom: @spacing-xs;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-semibold;
+    color: @text-secondary;
+  }
+
+  .artifact-history-item {
+    display: flex;
+    align-items: center;
+    gap: @spacing-md;
+    flex-wrap: wrap;
+    font-size: @font-size-xs;
+    line-height: 1.8;
   }
 
   .import-file-input {
