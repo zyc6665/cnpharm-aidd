@@ -347,4 +347,39 @@ describe('Assets 数据空间产物重命名', () => {
     expect(wrapper.find('[data-testid="assets-subsection-task-2"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="assets-artifact-folders"] > section').length).toBe(2)
   })
+
+  it('上传弹窗按当前 Tab 预设类型、动态切换格式提示并支持可选显示名称', async () => {
+    api.uploadProjectArtifact.mockResolvedValue({
+      data: makeArtifact({ id: 'uploaded-1', artifact_type: 'ligand_structure', name: 'raw.sdf' }),
+    })
+    const wrapper = await mountLoadedAssets()
+    ;(wrapper.vm as unknown as AssetsVm).activeCategory = 'small_molecule'
+    await flushPromises()
+
+    await wrapper.find('[data-testid="assets-upload-artifact-open"]').trigger('click')
+    await flushPromises()
+
+    const typeSelect = wrapper.find('[data-testid="assets-upload-type-select"]')
+    expect((typeSelect.element as HTMLSelectElement).value).toBe('ligand_structure')
+    expect(wrapper.find('[data-testid="assets-upload-format-hint"]').text()).toBe(
+      'compounds.dataSpaceUploadFormatHint'
+    )
+
+    // 切换到蛋白结构后，格式提示切换为蛋白说明，不再误导小分子拆分
+    ;(wrapper.vm as unknown as { artifactUploadType: string }).artifactUploadType = 'protein_structure'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="assets-upload-format-hint"]').text()).toBe(
+      'compounds.dataSpaceUploadFormatHintProtein'
+    )
+
+    // 填写可选显示名称并在上传成功后调用 updateArtifact
+    const file = new File(['ATOM'], 'egfr.pdb')
+    ;(wrapper.vm as unknown as { artifactUploadFile: File | null }).artifactUploadFile = file
+    await wrapper.find('[data-testid="assets-upload-name-input"]').setValue('  EGFR 3HTB 野生型  ')
+    await wrapper.find('[data-testid="assets-upload-artifact-modal"] .modal-ok').trigger('click')
+    await flushPromises()
+
+    expect(api.uploadProjectArtifact).toHaveBeenCalledTimes(1)
+    expect(api.updateArtifact).toHaveBeenCalledWith('uploaded-1', { name: 'EGFR 3HTB 野生型' })
+  })
 })

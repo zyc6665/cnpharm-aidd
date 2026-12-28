@@ -370,17 +370,28 @@
           <div v-if="artifactUploadFile" class="import-file-name">
             {{ artifactUploadFile.name }}
           </div>
-          <div class="import-file-hint">
-            {{ t('compounds.dataSpaceUploadFormatHint') }}
+          <div class="import-file-hint" data-testid="assets-upload-format-hint">
+            {{ uploadFormatHint }}
+          </div>
+          <div v-if="isUploadFilePdb" class="import-file-hint import-file-hint--warn" data-testid="assets-upload-pdb-hint">
+            {{ t('compounds.dataSpaceUploadPdbHint') }}
           </div>
         </a-form-item>
         <a-form-item :label="t('compounds.dataSpaceUploadTypeLabel')" required>
-          <a-select v-model:value="artifactUploadType" :options="artifactTypeOptions" />
+          <a-select v-model:value="artifactUploadType" :options="artifactTypeOptions" data-testid="assets-upload-type-select" />
+        </a-form-item>
+        <a-form-item :label="t('compounds.dataSpaceUploadNameLabel')">
+          <a-input
+            v-model:value="artifactUploadName"
+            :maxlength="255"
+            :placeholder="t('compounds.dataSpaceUploadNamePlaceholder')"
+            data-testid="assets-upload-name-input"
+          />
         </a-form-item>
         <a-form-item :label="t('compounds.dataSpaceUploadDescLabel')">
           <a-input
             v-model:value="artifactUploadDescription"
-            :placeholder="t('compounds.dataSpaceUploadDescPlaceholder')"
+            :placeholder="uploadDescPlaceholder"
           />
         </a-form-item>
       </a-form>
@@ -688,8 +699,55 @@
   const artifactUploading = ref(false)
   const artifactUploadFile = ref<File | null>(null)
   const artifactUploadType = ref<AssetArtifactType>('protein_structure')
+  const artifactUploadName = ref('')
   const artifactUploadDescription = ref('')
   const lastStandardization = ref<ArtifactStandardizationSummary | null>(null)
+
+  const isUploadFilePdb = computed(() =>
+    Boolean(artifactUploadFile.value?.name.toLowerCase().endsWith('.pdb'))
+  )
+
+  const uploadFormatHint = computed(() => {
+    switch (artifactUploadType.value) {
+      case 'protein_structure':
+        return t('compounds.dataSpaceUploadFormatHintProtein')
+      case 'binding_pocket':
+        return t('compounds.dataSpaceUploadFormatHintPocket')
+      case 'dataset':
+        return t('compounds.dataSpaceUploadFormatHintDataset')
+      default:
+        return t('compounds.dataSpaceUploadFormatHint')
+    }
+  })
+
+  const uploadDescPlaceholder = computed(() => {
+    switch (artifactUploadType.value) {
+      case 'ligand_structure':
+        return t('compounds.dataSpaceUploadDescPlaceholderLigand')
+      case 'binding_pocket':
+        return t('compounds.dataSpaceUploadDescPlaceholderPocket')
+      case 'molecule_table':
+        return t('compounds.dataSpaceUploadDescPlaceholderTable')
+      case 'dataset':
+        return t('compounds.dataSpaceUploadDescPlaceholderDataset')
+      default:
+        return t('compounds.dataSpaceUploadDescPlaceholder')
+    }
+  })
+
+  function defaultUploadTypeForCategory(category: DataSpaceCategory): AssetArtifactType {
+    switch (category) {
+      case 'pocket':
+        return 'binding_pocket'
+      case 'small_molecule':
+        return 'ligand_structure'
+      case 'peptide':
+      case 'simulation':
+        return 'dataset'
+      default:
+        return 'protein_structure'
+    }
+  }
 
   const renameArtifactVisible = ref(false)
   const renameArtifactSaving = ref(false)
@@ -831,7 +889,9 @@
   function openArtifactUpload(): void {
     artifactUploadVisible.value = true
     artifactUploadFile.value = null
+    artifactUploadName.value = ''
     artifactUploadDescription.value = ''
+    artifactUploadType.value = defaultUploadTypeForCategory(activeCategory.value)
   }
 
   function handleArtifactFileChange(event: Event): void {
@@ -879,6 +939,14 @@
           : {}),
         description: artifactUploadDescription.value.trim() || undefined,
       })
+      const desiredName = artifactUploadName.value.trim()
+      if (desiredName && response.data?.id) {
+        try {
+          await updateArtifact(response.data.id, { name: desiredName })
+        } catch {
+          message.warning(t('compounds.dataSpaceUploadNameFailed'))
+        }
+      }
       const summary = response.data?.standardization ?? null
       lastStandardization.value = summary
       message.success(t('compounds.dataSpaceUploadSuccess'))
@@ -1112,6 +1180,10 @@
     color: @text-tertiary;
     font-size: @font-size-xs;
     line-height: 1.5;
+  }
+
+  .import-file-hint--warn {
+    color: @warning-color;
   }
 
   .standardization-warnings {
