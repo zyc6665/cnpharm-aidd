@@ -30,7 +30,7 @@ from app.common.exceptions import ConflictException, NotFoundException
 from app.common.task_status import task_status_to_api
 from app.common.time import isoformat_utc
 from app.files.file_records import is_file_usable, user_can_access_file
-from app.models.artifacts import ArtifactVersionFile
+from app.models.artifacts import Artifact, ArtifactVersionFile
 from app.models.activities import ActivityRecord
 from app.models.files import File as FileModel
 from app.models.prediction_results import PredictionResult
@@ -251,10 +251,17 @@ def serialize_pocket(pocket: Pocket, *, include_residues: bool = False) -> dict:
     return data
 
 
-def serialize_structure(structure: ProteinStructure, *, include_pockets: bool = False) -> dict:
+def serialize_structure(
+    structure: ProteinStructure,
+    *,
+    include_pockets: bool = False,
+    filename: str | None = None,
+) -> dict:
     data = {
         "id": structure.id,
         "protein_id": structure.protein_id,
+        "display_name": structure.display_name,
+        "filename": filename,
         "source_type": structure.source_type,
         "structure_urn": structure.structure_urn,
         "structure_file_id": urn_file_id(structure.structure_urn),
@@ -277,7 +284,113 @@ def serialize_structure(structure: ProteinStructure, *, include_pockets: bool = 
     return data
 
 
-def serialize_protein(protein: Protein, *, include_structures: bool = True) -> dict:
+async def load_structure_filenames(
+    db: AsyncSession, structures: Iterable[ProteinStructure]
+) -> dict[str, str]:
+    """Batch-resolve backing ``files.filename`` values for structures without N+1 queries."""
+    struct_list = list(structures)
+    struct_file_map: dict[str, str] = {}
+    for item in struct_list:
+        file_id = urn_file_id(item.structure_urn) or urn_file_id(item.prepared_urn)
+        if file_id:
+            struct_file_map[str(item.id)] = file_id
+    if not struct_file_map:
+        return {}
+    rows = await db.execute(
+        select(FileModel.id, FileModel.filename).where(
+            FileModel.id.in_(set(struct_file_map.values()))
+        )
+    )
+    filenames_by_id = {str(fid): fname for fid, fname in rows.all() if fname}
+    return {
+        sid: filenames_by_id[fid]
+        for sid, fid in struct_file_map.items()
+        if fid in filenames_by_id
+    }
+
+
+async def sync_artifacts_from_structure_rename(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    structure: ProteinStructure,
+    name: str,
+) -> int:
+    """Sync linked ``protein_structure`` Artifact names in the same project."""
+    file_ids = {
+        fid
+        for fid in (
+            urn_file_id(structure.structure_urn),
+            urn_file_id(structure.prepared_urn),
+        )
+        if fid
+    }
+    if not file_ids:
+        return 0
+    result = await db.execute(
+        select(Artifact)
+        .join(
+            ArtifactVersionFile,
+            ArtifactVersionFile.artifact_version_id == Artifact.latest_version_id,
+        )
+        .where(
+            Artifact.project_id == project_id,
+            Artifact.artifact_type == "protein_structure",
+            ArtifactVersionFile.file_id.in_(file_ids),
+        )
+    )
+    artifacts = list(result.scalars().unique().all())
+    for artifact in artifacts:
+        artifact.name = name
+    if artifacts:
+        await db.flush()
+    return len(artifacts)
+
+
+async def sync_structures_from_artifact_rename(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    artifact_version_id: str | None,
+    name: str,
+) -> int:
+    """Sync linked ``ProteinStructure.display_name`` values in the same project."""
+    if not artifact_version_id:
+        return 0
+    file_rows = await db.execute(
+        select(ArtifactVersionFile.file_id).where(
+            ArtifactVersionFile.artifact_version_id == artifact_version_id
+        )
+    )
+    urns = {file_urn(str(fid)) for (fid,) in file_rows.all() if fid}
+    if not urns:
+        return 0
+    result = await db.execute(
+        select(ProteinStructure)
+        .join(Protein, Protein.id == ProteinStructure.protein_id)
+        .join(Target, Target.id == Protein.target_id)
+        .where(
+            Target.project_id == project_id,
+            or_(
+                ProteinStructure.structure_urn.in_(urns),
+                ProteinStructure.prepared_urn.in_(urns),
+            ),
+        )
+    )
+    structures = list(result.scalars().unique().all())
+    for structure in structures:
+        structure.display_name = name
+    if structures:
+        await db.flush()
+    return len(structures)
+
+
+def serialize_protein(
+    protein: Protein,
+    *,
+    include_structures: bool = True,
+    structure_filenames: dict[str, str] | None = None,
+) -> dict:
     data = {
         "id": protein.id,
         "target_id": protein.target_id,
@@ -290,8 +403,10 @@ def serialize_protein(protein: Protein, *, include_structures: bool = True) -> d
         "updated_at": _iso(protein.updated_at),
     }
     if include_structures:
+        filenames = structure_filenames or {}
         data["structures"] = [
-            serialize_structure(item) for item in (loaded_relationship(protein, "structures") or [])
+            serialize_structure(item, filename=filenames.get(str(item.id)))
+            for item in (loaded_relationship(protein, "structures") or [])
         ]
     return data
 

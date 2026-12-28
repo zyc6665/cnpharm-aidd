@@ -1884,7 +1884,7 @@ describe('ScreenConfig input sources', () => {
       .find(group => group.attributes('data-testid') === 'screen-single-ligand-source')!
     // 单分子 Vina 的项目配体入口必须保留（Vina 只是不接受项目口袋/模板产物）。
     expect(singleSourceGroup.findAll('.radio-button').map(button => button.text())).toContain(
-      'tools.inputSource.history'
+      'tools.inputSource.projectArtifact'
     )
     singleSourceGroup.vm.$emit('update:value', 'project')
     await flushPromises()

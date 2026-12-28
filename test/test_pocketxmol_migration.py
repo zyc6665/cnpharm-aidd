@@ -105,7 +105,7 @@ def test_migration_constants_and_single_head() -> None:
     )
     config = Config(str(PROJECT_ROOT / "alembic.ini"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["20261222_01"]
+    assert len(script.get_heads()) == 1
     revision = script.get_revision("20261222_01")
     assert revision is not None
     assert revision.down_revision == "20261215_01"

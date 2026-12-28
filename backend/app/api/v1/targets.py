@@ -45,6 +45,7 @@ from app.schemas.targets import (
     StructureImport,
     StructurePredict,
     StructurePrepareRequest,
+    StructureUpdate,
     TargetCreate,
     TargetUpdate,
 )
@@ -372,7 +373,12 @@ async def get_protein(
     protein = await domain_targets.load_protein(db, protein_id)
     target = await domain_targets.protein_target(db, protein)
     await domain_targets.require_target_read_access(db, target=target, user=current_user)
-    return success_response(data=domain_targets.serialize_protein(protein))
+    filenames = await domain_targets.load_structure_filenames(
+        db, domain_targets.loaded_relationship(protein, "structures") or []
+    )
+    return success_response(
+        data=domain_targets.serialize_protein(protein, structure_filenames=filenames)
+    )
 
 
 @router.put("/proteins/{protein_id}", response_model=dict)
@@ -418,8 +424,12 @@ async def update_protein(
         protein.name = payload["name"]
     await db.commit()
     protein = await domain_targets.load_protein(db, protein.id)
+    filenames = await domain_targets.load_structure_filenames(
+        db, domain_targets.loaded_relationship(protein, "structures") or []
+    )
     return success_response(
-        data=domain_targets.serialize_protein(protein), message="蛋白已更新"
+        data=domain_targets.serialize_protein(protein, structure_filenames=filenames),
+        message="蛋白已更新",
     )
 
 
@@ -503,8 +513,12 @@ async def import_structure(
     db.add(structure)
     await db.commit()
     structure = await domain_targets.load_structure(db, structure.id)
+    filenames = await domain_targets.load_structure_filenames(db, [structure])
     return success_response(
-        data=domain_targets.serialize_structure(structure), message="结构已导入"
+        data=domain_targets.serialize_structure(
+            structure, filename=filenames.get(str(structure.id))
+        ),
+        message="结构已导入",
     )
 
 
@@ -522,10 +536,14 @@ async def list_protein_structures(
         key=lambda item: item.created_at,
         reverse=True,
     )
+    filenames = await domain_targets.load_structure_filenames(db, structures)
     return success_response(
         data={
             "items": [
-                domain_targets.serialize_structure(item) for item in structures
+                domain_targets.serialize_structure(
+                    item, filename=filenames.get(str(item.id))
+                )
+                for item in structures
             ]
         }
     )
@@ -545,8 +563,47 @@ async def get_structure(
     structure = await domain_targets.load_structure(db, structure_id)
     target = await domain_targets.structure_target(db, structure)
     await domain_targets.require_target_read_access(db, target=target, user=current_user)
+    filenames = await domain_targets.load_structure_filenames(db, [structure])
     return success_response(
-        data=domain_targets.serialize_structure(structure, include_pockets=True)
+        data=domain_targets.serialize_structure(
+            structure,
+            include_pockets=True,
+            filename=filenames.get(str(structure.id)),
+        )
+    )
+
+
+@router.patch("/structures/{structure_id}", response_model=dict)
+async def update_structure(
+    structure_id: str,
+    data: StructureUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """更新蛋白结构可读展示名，并同步同项目下关联的 protein_structure 产物名称。"""
+    structure = await domain_targets.load_structure(db, structure_id)
+    target = await domain_targets.structure_target(db, structure)
+    await domain_targets.require_target_write_access(db, target=target, user=current_user)
+    raw = data.display_name
+    normalized = raw.strip() if isinstance(raw, str) else None
+    structure.display_name = normalized or None
+    if normalized:
+        await domain_targets.sync_artifacts_from_structure_rename(
+            db,
+            project_id=target.project_id,
+            structure=structure,
+            name=normalized,
+        )
+    await db.commit()
+    structure = await domain_targets.load_structure(db, structure.id)
+    filenames = await domain_targets.load_structure_filenames(db, [structure])
+    return success_response(
+        data=domain_targets.serialize_structure(
+            structure,
+            include_pockets=True,
+            filename=filenames.get(str(structure.id)),
+        ),
+        message="结构展示名已更新",
     )
 
 

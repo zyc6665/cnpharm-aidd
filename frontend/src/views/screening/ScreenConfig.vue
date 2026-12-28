@@ -265,8 +265,8 @@ const projectOptions = computed(() => projects.value.map(item => ({ label: item.
 const receptorSourceOptions = computed(() =>
   buildToolInputSourceOptions([
     toolSourceOption('upload', 'upload'),
-    toolSourceOption('history', 'artifact'),
-    toolSourceOption('project', 'project')
+    toolSourceOption('history', 'artifact', { labelKey: 'tools.inputSource.projectArtifact' }),
+    toolSourceOption('project', 'project', { labelKey: 'tools.inputSource.targetStructure' })
   ])
 )
 const ligandSourceOptions = computed(() =>
@@ -279,13 +279,15 @@ const ligandSourceOptions = computed(() =>
 const projectArtifactSourceOptions = computed(() =>
   buildToolInputSourceOptions([
     toolSourceOption('upload', 'upload'),
-    toolSourceOption('history', 'project')
+    toolSourceOption('history', 'project', { labelKey: 'tools.inputSource.projectArtifact' })
   ])
 )
 const templateDockLigandSourceOptions = computed(() =>
   buildToolInputSourceOptions([
     toolSourceOption('upload', 'upload'),
-    ...(dockingEngine.value === 'gnina' ? [toolSourceOption('history', 'project')] : [])
+    ...(dockingEngine.value === 'gnina'
+      ? [toolSourceOption('history', 'project', { labelKey: 'tools.inputSource.projectArtifact' })]
+      : [])
   ])
 )
 const receptorSource = ref<'upload' | 'artifact' | 'project'>('upload')

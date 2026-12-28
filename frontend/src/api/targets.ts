@@ -7,7 +7,7 @@
  * - 路径不带 `/api/v1` 前缀，axios 实例的 `baseURL` 已是 `/api/v1`；
  *   只有 `structurePdbUrl` 返回浏览器可直接访问的完整路径。
  */
-import { del, get, post, put } from '@/api/request'
+import { del, get, patch, post, put } from '@/api/request'
 import { getTaskDetail, getTaskList } from '@/api/tasks'
 import type { Task } from '@/types/models'
 import {
@@ -88,6 +88,10 @@ export const listStructures = (proteinId: string) =>
 /** GET /structures/{structureId}（含 pockets） */
 export const getStructure = (structureId: string) =>
   get<ProteinStructureDetail>(`/structures/${structureId}`, undefined, READ_OPTIONS)
+
+/** PATCH /structures/{structureId} 更新可读展示名（不影响物理文件与 sha256） */
+export const updateStructure = (structureId: string, data: { display_name: string | null }) =>
+  patch<ProteinStructureDetail>(`/structures/${structureId}`, data, READ_OPTIONS)
 
 /** POST /structures/{structureId}:prepare → 任务提交回执（含 task_id） */
 export const prepareStructure = (structureId: string, data: StructurePrepareInput = {}) =>

@@ -92,7 +92,7 @@
               </a-tag>
               <span class="md-submit__structure-id">ID: {{ selectedStructure.id }}</span>
               <span v-if="selectedStructure.source_type" class="md-submit__structure-src">
-                {{ selectedStructure.source_type }}
+                {{ structureSourceLabel(selectedStructure.source_type) }}
               </span>
             </div>
             <p class="md-submit__hint">{{ t('md.submit.selectHint') }}</p>
@@ -392,6 +392,7 @@
   import { uploadFile } from '@/api/files'
   import { getAllProjectArtifacts } from '@/api/artifacts'
   import { getProtein, getStructure, getTarget, listStructures, listTargets } from '@/api/targets'
+  import { structureOptionLabel, structureSourceLabel } from '@/domain/targets/structure-option'
   import { findToolBySlug, MD_TOOL_SLUG, resolveToolVersionId, submitMdTask } from '@/api/md'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
@@ -822,9 +823,9 @@
   const targetOptions = computed(() => targets.value.map((target) => ({ value: target.id, label: target.name })))
   const proteinOptions = computed(() => proteins.value.map((protein) => ({ value: protein.id, label: protein.name })))
   const structureOptions = computed(() =>
-    structures.value.map((structure, index) => ({
+    structures.value.map((structure) => ({
       value: structure.id,
-      label: `#${index + 1}${structure.prepared_file_id ? ` ${t('md.submit.prepared')}` : ''}`
+      label: structureOptionLabel(structure)
     }))
   )
   const selectedStructure = computed(
