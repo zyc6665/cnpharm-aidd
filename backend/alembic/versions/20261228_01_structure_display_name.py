@@ -19,6 +19,10 @@ branch_labels = None
 depends_on = None
 
 
+def _has_table(bind, table_name: str) -> bool:
+    return table_name in sa.inspect(bind).get_table_names()
+
+
 def _has_column(bind, table_name: str, column_name: str) -> bool:
     inspector = sa.inspect(bind)
     if table_name not in inspector.get_table_names():
@@ -28,6 +32,8 @@ def _has_column(bind, table_name: str, column_name: str) -> bool:
 
 def upgrade() -> None:
     bind = op.get_bind()
+    if not _has_table(bind, "protein_structures"):
+        return
     if _has_column(bind, "protein_structures", "display_name"):
         return
     with op.batch_alter_table("protein_structures") as batch_op:
@@ -36,6 +42,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    if not _has_table(bind, "protein_structures"):
+        return
     if not _has_column(bind, "protein_structures", "display_name"):
         return
     with op.batch_alter_table("protein_structures") as batch_op:
