@@ -1346,6 +1346,8 @@ export default {
       project: '项目数据',
       history: '历史结果',
       manual: '手动输入',
+      targetStructure: '靶点结构',
+      projectArtifact: '项目产物',
       emptyHistory: '暂无可用的历史结果，可直接上传文件或手动输入'
     },
     access: {

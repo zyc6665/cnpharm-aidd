@@ -59,6 +59,8 @@ export interface PocketSummary {
 export interface ProteinStructureDetail {
   id: string
   protein_id: string
+  display_name?: string | null
+  filename?: string | null
   source_type: string | null
   structure_urn: string | null
   structure_file_id: string | null

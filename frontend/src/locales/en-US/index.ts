@@ -1350,6 +1350,8 @@ export default {
       project: 'Project data',
       history: 'History results',
       manual: 'Manual input',
+      targetStructure: 'Target structure',
+      projectArtifact: 'Project artifact',
       emptyHistory: 'No history results available — upload a file or enter input directly'
     },
     access: {

@@ -77,11 +77,11 @@
               @change="handleStructureChange"
             >
               <a-select-option
-                v-for="(structure, index) in structures"
+                v-for="structure in structures"
                 :key="structure.id"
                 :value="structure.id"
               >
-                {{ structureLabel(structure, index) }}
+                {{ structureOptionLabel(structure) }}
               </a-select-option>
             </a-select>
           </a-form-item>
@@ -165,6 +165,7 @@ import StructurePredictForm from '@/components/design/StructurePredictForm.vue'
 import PocketPredictPanel from '@/components/design/PocketPredictPanel.vue'
 import { selectNewlyAdded } from '@/domain/design/pipeline'
 import { buildPocketBoxVoxelGrid } from '@/domain/pockets/pocket-preview'
+import { structureOptionLabel } from '@/domain/targets/structure-option'
 import type { VisualizationScene } from '@/domain/tasks'
 import type {
   PocketSummary,
@@ -384,10 +385,6 @@ const currentStep = computed(() => {
             : 5
   return props.hideProjectSelect ? Math.max(0, stepIndex - 1) : stepIndex
 })
-
-function structureLabel(structure: ProteinStructureDetail, index: number): string {
-  return structure.source_type ? `${structure.source_type} · ${index + 1}` : `#${index + 1}`
-}
 
 function pocketLabel(pocket: PocketSummary): string {
   const rank = pocket.rank === null ? '-' : `#${pocket.rank}`

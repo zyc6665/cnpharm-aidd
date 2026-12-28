@@ -10,6 +10,7 @@ import { exportCandidateSet, listCandidateSets } from '@/api/compounds'
 import { submitToolTask } from '@/api/predict'
 import { listProjects } from '@/api/projects'
 import { getTarget, listStructures, listTargets } from '@/api/targets'
+import { structureOptionLabel } from '@/domain/targets/structure-option'
 import ModelSelect from '@/components/design/ModelSelect.vue'
 import ModelParameterForm from '@/components/design/ModelParameterForm.vue'
 import Smiles2DCell from '@/components/tasks/Smiles2DCell.vue'
@@ -693,14 +694,7 @@ const submitMissingHint = computed(() => {
 })
 
 function buildStructureLabel(structure: ProteinStructureDetail): string {
-  const parts: string[] = []
-  if (structure.source_type) parts.push(structure.source_type)
-  if (structure.prepared_file_id) parts.push(t('predict.submit.structurePrepared'))
-  if (typeof structure.plddt_mean === 'number') {
-    parts.push(`pLDDT ${structure.plddt_mean.toFixed(2)}`)
-  }
-  parts.push(structure.id.slice(0, 8))
-  return parts.join(' · ')
+  return structureOptionLabel(structure)
 }
 
 /** 选择项目后写回 URL，刷新/分享都能回到同一上下文。 */
