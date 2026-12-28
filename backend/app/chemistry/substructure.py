@@ -3,6 +3,11 @@
 输入分子文件保留原始原子顺序（``removeHs=False``），确保前端画板传来的 0 基
 ``selected_indices`` 与原始 SDF/MOL/MOL2/PDB 文件严格对齐；随后过滤显式氢原子，
 仅基于所选重原子子图生成规范 SMARTS（及可选的可读 SMILES）。
+
+约定与边界：
+- ``isomericSmarts=False`` 为刻意选择：模板母核约束不希望因手性标记（``@``/``@@``）
+  过度收紧匹配范围；
+- PDB / MOL2 建议提供单分子、无 AltLoc 的结构，避免解析器丢弃重复原子导致行序与原子下标偏差。
 """
 
 from __future__ import annotations
@@ -34,6 +39,19 @@ def _require_rdkit() -> Any:
     except Exception as exc:  # pragma: no cover - 依赖缺失路径
         raise ValidationException("服务器未安装 RDKit，无法生成子结构 SMARTS") from exc
     return Chem
+
+
+def _finalize_unsanitized(Chem: Any, mol: Any) -> Any:
+    """尝试对 sanitize=False 解析得到的分子补齐价态与芳香性，失败时统一转 4xx 校验错误。"""
+    try:
+        Chem.SanitizeMol(mol)
+    except Exception:
+        try:
+            mol.UpdatePropertyCache(strict=False)
+            Chem.SetAromaticity(mol)
+        except Exception as exc:
+            raise ValidationException("无法解析上传的分子文件，请检查文件格式与结构完整性") from exc
+    return mol
 
 
 def _load_molecule(content: bytes, filename: str) -> Any:
@@ -70,33 +88,21 @@ def _load_molecule(content: bytes, filename: str) -> Any:
                     mol = candidate
                     break
             if mol is not None:
-                try:
-                    Chem.SanitizeMol(mol)
-                except Exception:
-                    mol.UpdatePropertyCache(strict=False)
-                    Chem.SetAromaticity(mol)
+                mol = _finalize_unsanitized(Chem, mol)
     elif ext == "mol2":
         text = content.decode("utf-8", errors="replace")
         mol = Chem.MolFromMol2Block(text, sanitize=True, removeHs=False)
         if mol is None:
             mol = Chem.MolFromMol2Block(text, sanitize=False, removeHs=False)
             if mol is not None:
-                try:
-                    Chem.SanitizeMol(mol)
-                except Exception:
-                    mol.UpdatePropertyCache(strict=False)
-                    Chem.SetAromaticity(mol)
+                mol = _finalize_unsanitized(Chem, mol)
     elif ext == "pdb":
         text = content.decode("utf-8", errors="replace")
         mol = Chem.MolFromPDBBlock(text, sanitize=True, removeHs=False)
         if mol is None:
             mol = Chem.MolFromPDBBlock(text, sanitize=False, removeHs=False)
             if mol is not None:
-                try:
-                    Chem.SanitizeMol(mol)
-                except Exception:
-                    mol.UpdatePropertyCache(strict=False)
-                    Chem.SetAromaticity(mol)
+                mol = _finalize_unsanitized(Chem, mol)
 
     if mol is None or mol.GetNumAtoms() == 0:
         raise ValidationException("无法解析上传的分子文件，请检查文件格式与结构完整性")

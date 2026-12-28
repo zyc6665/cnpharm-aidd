@@ -93,6 +93,34 @@ def test_extract_smarts_rejects_hydrogen_only_and_out_of_range():
         extract_substructure_smarts(b"CCO", "bad.smi", [0])
 
 
+def test_extract_smarts_from_mol2():
+    mol2 = (
+        "@<TRIPOS>MOLECULE\n"
+        "benzene\n"
+        "6 6 0 0 0\n"
+        "SMALL\n"
+        "NO_CHARGES\n"
+        "@<TRIPOS>ATOM\n"
+        "  1 C1  1.4000  0.0000  0.0000 C.ar 1 UNL 0.0\n"
+        "  2 C2  0.7000  1.2124  0.0000 C.ar 1 UNL 0.0\n"
+        "  3 C3 -0.7000  1.2124  0.0000 C.ar 1 UNL 0.0\n"
+        "  4 C4 -1.4000  0.0000  0.0000 C.ar 1 UNL 0.0\n"
+        "  5 C5 -0.7000 -1.2124  0.0000 C.ar 1 UNL 0.0\n"
+        "  6 C6  0.7000 -1.2124  0.0000 C.ar 1 UNL 0.0\n"
+        "@<TRIPOS>BOND\n"
+        "  1 1 2 ar\n"
+        "  2 2 3 ar\n"
+        "  3 3 4 ar\n"
+        "  4 4 5 ar\n"
+        "  5 5 6 ar\n"
+        "  6 6 1 ar\n"
+    ).encode("utf-8")
+    result = extract_substructure_smarts(mol2, "benzene.mol2", [0, 1, 2, 3, 4, 5])
+    assert Chem.MolFromSmarts(result.smarts) is not None
+    assert result.heavy_atom_count == 6
+    assert result.selected_heavy_indices == [0, 1, 2, 3, 4, 5]
+
+
 def test_extract_smarts_from_pdb():
     base = Chem.MolFromSmiles("c1ccccc1")
     from rdkit.Chem import AllChem
@@ -109,20 +137,20 @@ async def test_api_substructure_smarts_endpoint_and_auth():
     sdf, ring, _ = _make_benzamide_sdf(with_hs=True)
 
     # Unauthenticated request must fail closed
-    app.dependency_overrides.clear()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://testserver",
-    ) as client:
-        unauth = await client.post(
-            "/api/v1/chemistry/substructure-smarts",
-            files={"file": ("template.sdf", sdf, "chemical/x-mdl-sdfile")},
-            data={"selected_indices": json.dumps(ring)},
-        )
-    assert unauth.status_code == 401
-
-    app.dependency_overrides[get_current_user] = _make_dummy_user
+    previous = app.dependency_overrides.pop(get_current_user, None)
     try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            unauth = await client.post(
+                "/api/v1/chemistry/substructure-smarts",
+                files={"file": ("template.sdf", sdf, "chemical/x-mdl-sdfile")},
+                data={"selected_indices": json.dumps(ring)},
+            )
+        assert unauth.status_code == 401
+
+        app.dependency_overrides[get_current_user] = _make_dummy_user
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
@@ -138,7 +166,10 @@ async def test_api_substructure_smarts_endpoint_and_auth():
                 data={"selected_indices": "not-json-or-ints"},
             )
     finally:
-        app.dependency_overrides.clear()
+        if previous is not None:
+            app.dependency_overrides[get_current_user] = previous
+        else:
+            app.dependency_overrides.pop(get_current_user, None)
 
     assert resp.status_code == 200
     payload = resp.json()["data"]
