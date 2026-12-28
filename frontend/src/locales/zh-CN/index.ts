@@ -1623,6 +1623,7 @@ export default {
     dataSpaceEmptyHint: '可直接上传蛋白 PDB、配体 SDF、分子表，或发起任务自动沉淀产物。',
     dataSpaceFilterPlaceholder: '按类型筛选',
     dataSpaceHint: '按每次工具调用分组成目录，点击「查看结果」即可钻进该次生成的分子明细。',
+    dataSpaceReadOnlyHint: '当前项目角色为只读或未确认写权限，仅可查看与下载项目资产，不能上传或重命名。',
     dataSpaceArtifactUnit: '个产物',
     dataSpaceRunUnit: '次执行',
     dataSpaceViewResult: '查看结果 →',
