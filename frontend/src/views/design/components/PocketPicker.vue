@@ -234,9 +234,18 @@ function urnExtension(urn: string): string {
   return index > 0 ? base.slice(index).toLowerCase() : ''
 }
 
+export interface PocketPickerPocketState {
+  structureId?: string
+  projectId: string
+  pockets: PocketSummary[]
+  loading: boolean
+  selectedPocketId?: string
+}
+
 const emit = defineEmits<{
   (event: 'update:modelValue', value: DesignPocketSelection | null): void
   (event: 'structure-change', value: DesignStructureSelection | null): void
+  (event: 'pockets-change', value: PocketPickerPocketState): void
 }>()
 
 const { t } = useI18n()
@@ -551,6 +560,27 @@ function handlePocketChange(value: unknown): void {
   if (!pocket) { emit('update:modelValue', null); return }
   emitPocketSelection(pocket)
 }
+
+function selectPocket(value: string | undefined): void {
+  selectedPocket.value = value
+  handlePocketChange(value)
+}
+
+watch(
+  [selectedStructure, effectiveProjectId, pockets, loadingPockets, selectedPocket],
+  ([structureId, projectId, list, loading, pocketId]) => {
+    emit('pockets-change', {
+      structureId,
+      projectId,
+      pockets: list,
+      loading,
+      selectedPocketId: pocketId,
+    })
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+defineExpose({ selectPocket, handleRelayPocketSelected })
 
 function hasInitialHierarchy(): boolean {
   return Boolean(props.initialTargetId || props.initialProteinId || props.initialStructureId || props.initialPocketId)

@@ -56,6 +56,8 @@ const ModelSelect = defineComponent({
     <option v-for="option in options" :key="option.slug" :value="option.slug">{{ option.name }}</option>
   </select>`
 })
+const selectPocketSpy = vi.fn()
+const handleRelayPocketSelectedSpy = vi.fn()
 const PocketPicker = defineComponent({
   props: [
     'modelValue',
@@ -68,8 +70,14 @@ const PocketPicker = defineComponent({
     'hideProjectSelect',
     'hidePocketSelect'
   ],
-  emits: ['update:modelValue', 'structure-change'],
-  setup() { return { pocket } },
+  emits: ['update:modelValue', 'structure-change', 'pockets-change'],
+  setup(_, { expose }) {
+    expose({
+      selectPocket: selectPocketSpy,
+      handleRelayPocketSelected: handleRelayPocketSelectedSpy
+    })
+    return { pocket }
+  },
   template: '<button data-testid="pick-pocket" @click="$emit(\'update:modelValue\', pocket)">Pick</button>'
 })
 const ParameterForm = defineComponent({
@@ -139,7 +147,7 @@ function mountPage() {
   return mount(MoleculeGeneration, {
     global: {
       stubs: {
-        PocketPicker, ModelSelect, AppPageHeader: true, ModelParameterForm: ParameterForm,
+        PocketPicker, PocketPredictPanel: true, ModelSelect, AppPageHeader: true, ModelParameterForm: ParameterForm,
         ParameterPresets: true, TaskProgressCard: true, 'a-alert': Alert, 'a-radio-button': RadioButton,
         'a-radio-group': RadioGroup, 'a-select': Select, 'a-button': Button, 'a-upload': Upload,
         'a-input': Input, 'a-input-number': InputNumber, 'a-descriptions-item': true, 'a-descriptions': true,
@@ -534,6 +542,7 @@ describe('MoleculeGeneration', () => {
       ].join('\n')
     )
     await chooseUpload('molecule-upload-structure', protein)
+    await get('molecule-pocket-mode-ligand').trigger('click')
     await chooseUpload('molecule-upload-ref-ligand', refLigand)
 
     expect(get('molecule-ref-ligand-summary').text()).toContain('design.molecule.refLigandParsed')
@@ -626,6 +635,46 @@ describe('MoleculeGeneration', () => {
         standardInputUploads: { protein_pdb: 'protein', pocket: 'ligand' }
       })
     )
+  })
+
+  it('keeps PocketPicker permanently free of the pocket step and renders project pockets inside PocketCoordinatePanel', async () => {
+    wrapper.unmount()
+    wrapper = mountPage()
+    await flushPromises()
+
+    const picker = wrapper.findComponent(PocketPicker)
+    const pocketModeValue = () => get('molecule-pocket-mode').get('fieldset').attributes('data-value')
+    // Default mode is center coordinates; PocketPicker always hides the pocket step
+    expect(picker.props('hidePocketSelect')).toBe(true)
+    expect(pocketModeValue()).toBe('coords')
+
+    // Switching project -> upload -> project stays symmetrically on coords without jumping
+    await get('molecule-source-mode').get('button[value="upload"]').trigger('click')
+    await flushPromises()
+    expect(pocketModeValue()).toBe('coords')
+    await get('molecule-source-mode').get('button[value="project"]').trigger('click')
+    await flushPromises()
+    expect(picker.props('hidePocketSelect')).toBe(true)
+    expect(pocketModeValue()).toBe('coords')
+
+    // Selecting "Project pocket" renders the pocket dropdown inside PocketCoordinatePanel
+    selectPocketSpy.mockClear()
+    await get('molecule-pocket-mode-project').trigger('click')
+    await flushPromises()
+    expect(wrapper.find(byId('molecule-project-pocket-panel')).exists()).toBe(true)
+    const activePicker = wrapper.findComponent(PocketPicker)
+    expect(activePicker.props('hidePocketSelect')).toBe(true)
+
+    activePicker.vm.$emit('pockets-change', {
+      structureId: 's1',
+      projectId: 'project',
+      loading: false,
+      selectedPocketId: undefined,
+      pockets: [{ id: 'pk-1', rank: 1, score: 0.912, selected: true }]
+    })
+    await flushPromises()
+    await get('pocket-pocket').setValue('pk-1')
+    expect(selectPocketSpy).toHaveBeenCalledWith('pk-1')
   })
 
   it('announces restored parameters and resets them to schema defaults', async () => {
