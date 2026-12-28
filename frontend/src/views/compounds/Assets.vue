@@ -58,10 +58,10 @@
       <a-button size="small" @click="loadAll">{{ t('common.listStates.retry') }}</a-button>
     </AppInlineError>
 
-    <SkeletonList v-if="loading && artifacts.length === 0" :count="5" />
+    <SkeletonList v-if="loading && artifacts.length === 0 && targetStructures.length === 0" :count="5" />
 
     <AppEmptyState
-      v-else-if="!loadError && artifacts.length === 0"
+      v-else-if="!loadError && artifacts.length === 0 && targetStructures.length === 0 && targetPockets.length === 0"
       :title="t('compounds.dataSpaceEmpty')"
       :description="t('compounds.dataSpaceEmptyHint')"
     >
@@ -69,8 +69,150 @@
     </AppEmptyState>
 
     <section v-else class="assets-space-section" data-testid="assets-space-section">
-      <!-- 项目数据空间（按每次工具调用分组成目录，避免成千上万个单分子平铺） -->
-      <div class="assets-toolbar">
+      <!-- 五大业务分类 Tab（视图聚合靶点库与版本化产物，不制造重复库表行） -->
+      <a-tabs
+        v-model:activeKey="activeCategory"
+        class="assets-category-tabs"
+        data-testid="assets-category-tabs"
+      >
+        <a-tab-pane key="all" :tab="`${t('compounds.dataSpaceTabAll')} (${artifacts.length})`" />
+        <a-tab-pane
+          key="protein"
+          :tab="`${t('compounds.dataSpaceTabProtein')} (${categoryCounts.protein})`"
+        />
+        <a-tab-pane
+          key="pocket"
+          :tab="`${t('compounds.dataSpaceTabPocket')} (${categoryCounts.pocket})`"
+        />
+        <a-tab-pane
+          key="small_molecule"
+          :tab="`${t('compounds.dataSpaceTabSmallMolecule')} (${categoryCounts.small_molecule})`"
+        />
+        <a-tab-pane
+          key="peptide"
+          :tab="`${t('compounds.dataSpaceTabPeptide')} (${categoryCounts.peptide})`"
+        />
+        <a-tab-pane
+          key="simulation"
+          :tab="`${t('compounds.dataSpaceTabSimulation')} (${categoryCounts.simulation})`"
+        />
+      </a-tabs>
+
+      <!-- 靶点库聚合区：蛋白与结构 -->
+      <section
+        v-if="activeCategory === 'protein' && targetStructures.length > 0"
+        class="assets-domain-block"
+        data-testid="assets-target-structures"
+      >
+        <h3 class="assets-domain-title">
+          {{ t('compounds.dataSpaceTargetStructuresTitle') }}
+          <a-tag>{{ targetStructures.length }}</a-tag>
+        </h3>
+        <a-table
+          :scroll="{ x: 'max-content' }"
+          :columns="structureColumns"
+          :data-source="targetStructures"
+          :pagination="false"
+          row-key="id"
+          size="small"
+          data-testid="assets-structure-table"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'name'">
+              {{ record.displayName }}
+            </template>
+            <template v-else-if="column.key === 'source'">
+              <a-space size="small">
+                <a-tag color="blue">{{ structureSourceLabel(record.structure.source_type) }}</a-tag>
+                <a-tag v-if="record.structure.prepared_file_id" color="green">
+                  {{ t('compounds.dataSpacePreparedTag') }}
+                </a-tag>
+              </a-space>
+            </template>
+            <template v-else-if="column.key === 'target'">
+              {{ record.targetName }} / {{ record.proteinName }}
+            </template>
+            <template v-else-if="column.key === 'summary'">
+              <span v-if="typeof record.structure.plddt_mean === 'number'">
+                pLDDT {{ record.structure.plddt_mean.toFixed(1) }}
+              </span>
+              <span v-else>-</span>
+            </template>
+            <template v-else-if="column.key === 'filename'">
+              <span class="mono">{{ record.structure.filename || '-' }}</span>
+            </template>
+            <template v-else-if="column.key === 'created_at'">
+              {{ formatDateTimeOrDash(record.structure.created_at) }}
+            </template>
+            <template v-else-if="column.key === 'actions'">
+              <a-space>
+                <router-link :to="`/structures/${encodeURIComponent(record.id)}`">
+                  {{ t('compounds.dataSpaceViewStructure') }}
+                </router-link>
+                <a-button
+                  type="link"
+                  size="small"
+                  data-testid="assets-rename-structure-btn"
+                  @click="openStructureRename(record)"
+                >
+                  {{ t('compounds.dataSpaceRename') }}
+                </a-button>
+              </a-space>
+            </template>
+          </template>
+        </a-table>
+      </section>
+
+      <!-- 靶点库聚合区：结合口袋 -->
+      <section
+        v-if="activeCategory === 'pocket' && targetPockets.length > 0"
+        class="assets-domain-block"
+        data-testid="assets-target-pockets"
+      >
+        <h3 class="assets-domain-title">
+          {{ t('compounds.dataSpaceTargetPocketsTitle') }}
+          <a-tag>{{ targetPockets.length }}</a-tag>
+        </h3>
+        <a-table
+          :scroll="{ x: 'max-content' }"
+          :columns="pocketColumns"
+          :data-source="targetPockets"
+          :pagination="false"
+          row-key="id"
+          size="small"
+          data-testid="assets-pocket-table"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'name'">
+              {{ t('compounds.dataSpacePocketRank', { rank: record.pocket.rank ?? '-' }) }}
+            </template>
+            <template v-else-if="column.key === 'structure'">
+              {{ record.structureLabel }}
+            </template>
+            <template v-else-if="column.key === 'summary'">
+              <a-space size="small">
+                <span v-if="typeof record.pocket.score === 'number'">
+                  {{ record.pocket.score.toFixed(3) }}
+                </span>
+                <span v-if="typeof record.pocket.residue_count === 'number'">
+                  {{ t('compounds.dataSpaceResidueCount', { count: record.pocket.residue_count }) }}
+                </span>
+              </a-space>
+            </template>
+            <template v-else-if="column.key === 'coords'">
+              <span class="mono">{{ formatPocketCoords(record.pocket) }}</span>
+            </template>
+            <template v-else-if="column.key === 'actions'">
+              <router-link :to="`/structures/${encodeURIComponent(record.structureId)}`">
+                {{ t('compounds.dataSpaceViewStructure') }}
+              </router-link>
+            </template>
+          </template>
+        </a-table>
+      </section>
+
+      <!-- 项目产物区（按每次工具调用分组成目录，避免成千上万个单分子平铺） -->
+      <div v-if="activeCategory === 'all'" class="assets-toolbar">
         <a-space wrap>
           <a-select
             v-model:value="artifactTypeFilter"
@@ -84,14 +226,21 @@
           </span>
         </a-space>
       </div>
+      <h3
+        v-else-if="artifactGroups.length > 0 && (activeCategory === 'protein' || activeCategory === 'pocket')"
+        class="assets-domain-title"
+      >
+        {{ t('compounds.dataSpaceArtifactSectionTitle') }}
+        <a-tag>{{ filteredArtifacts.length }}</a-tag>
+      </h3>
 
       <a-spin :spinning="loading">
         <a-empty
-          v-if="artifactGroups.length === 0"
+          v-if="artifactGroups.length === 0 && !(activeCategory === 'protein' && targetStructures.length > 0) && !(activeCategory === 'pocket' && targetPockets.length > 0)"
           :description="t('compounds.dataSpaceEmptyHint')"
         />
         <a-collapse
-          v-else
+          v-else-if="artifactGroups.length > 0"
           v-model:activeKey="expandedGroupKeys"
           class="artifact-folder-list"
           data-testid="assets-artifact-folders"
@@ -100,7 +249,10 @@
             <template #header>
               <div class="artifact-folder-head">
                 <span class="artifact-folder-title">{{ group.title }}</span>
-                <a-tag>{{ group.items.length }} {{ t('compounds.dataSpaceArtifactUnit') }}</a-tag>
+                <a-tag v-if="group.kind === 'tool' && group.sections.length > 1">
+                  {{ group.sections.length }} {{ t('compounds.dataSpaceRunUnit') }}
+                </a-tag>
+                <a-tag>{{ group.totalCount }} {{ t('compounds.dataSpaceArtifactUnit') }}</a-tag>
                 <span v-if="group.createdAt" class="artifact-folder-time">
                   {{ formatDateTimeOrDash(group.createdAt) }}
                 </span>
@@ -108,64 +260,90 @@
             </template>
             <template #extra>
               <router-link
-                v-if="group.taskId"
-                :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(group.taskId)}/result`"
+                v-if="group.sections.length === 1 && group.sections[0]?.taskId"
+                :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(group.sections[0].taskId)}/result`"
                 @click.stop
               >
                 {{ t('compounds.dataSpaceViewResult') }}
               </router-link>
             </template>
 
-            <a-table
-              :scroll="{ x: 'max-content' }"
-              :columns="artifactColumns"
-              :data-source="group.items"
-              :pagination="false"
-              row-key="id"
-              size="small"
-              data-testid="assets-artifact-table"
+            <div
+              v-for="section in group.sections"
+              :key="section.key"
+              class="artifact-subsection"
+              :data-testid="`assets-subsection-${section.key}`"
             >
-              <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'artifact_type'">
-                  <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+              <div
+                v-if="group.kind === 'manual' || group.sections.length > 1"
+                class="artifact-subsection-head"
+              >
+                <div class="artifact-subsection-meta">
+                  <span class="artifact-subsection-title">{{ section.title }}</span>
+                  <a-tag>{{ section.items.length }}</a-tag>
+                  <span v-if="section.createdAt && group.kind === 'tool'" class="artifact-folder-time">
+                    {{ formatDateTimeOrDash(section.createdAt) }}
+                  </span>
+                </div>
+                <router-link
+                  v-if="section.taskId"
+                  :to="`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(section.taskId)}/result`"
+                >
+                  {{ t('compounds.dataSpaceViewResult') }}
+                </router-link>
+              </div>
+
+              <a-table
+                :scroll="{ x: 'max-content' }"
+                :columns="artifactColumns"
+                :data-source="section.items"
+                :pagination="false"
+                row-key="id"
+                size="small"
+                data-testid="assets-artifact-table"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.key === 'artifact_type'">
+                    <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+                  </template>
+                  <template v-else-if="column.key === 'filename'">
+                    <span class="mono">{{ record.latest_version?.filename || '-' }}</span>
+                  </template>
+                  <template v-else-if="column.key === 'version'">
+                    v{{ record.latest_version?.version ?? 1 }}
+                  </template>
+                  <template v-else-if="column.key === 'molecule_count'">
+                    <a-tag v-if="moleculeCount(record)" color="blue">
+                      {{ t('compounds.dataSpaceMoleculeCount', { count: moleculeCount(record) }) }}
+                    </a-tag>
+                    <span v-else>-</span>
+                  </template>
+                  <template v-else-if="column.key === 'created_at'">
+                    {{ formatDateTimeOrDash(record.created_at) }}
+                  </template>
+                  <template v-else-if="column.key === 'actions'">
+                    <a-space>
+                      <a-button
+                        v-if="record.latest_version?.id"
+                        type="link"
+                        size="small"
+                        @click="downloadArtifactItem(record)"
+                      >
+                        {{ t('common.download') }}
+                      </a-button>
+                      <a-button
+                        type="link"
+                        size="small"
+                        data-testid="assets-rename-artifact-btn"
+                        @click="openArtifactRename(record)"
+                      >
+                        {{ t('compounds.dataSpaceRename') }}
+                      </a-button>
+                    </a-space>
+                  </template>
                 </template>
-                <template v-else-if="column.key === 'filename'">
-                  <span class="mono">{{ record.latest_version?.filename || '-' }}</span>
-                </template>
-                <template v-else-if="column.key === 'version'">
-                  v{{ record.latest_version?.version ?? 1 }}
-                </template>
-                <template v-else-if="column.key === 'molecule_count'">
-                  <a-tag v-if="moleculeCount(record)" color="blue">
-                    {{ t('compounds.dataSpaceMoleculeCount', { count: moleculeCount(record) }) }}
-                  </a-tag>
-                  <span v-else>-</span>
-                </template>
-                <template v-else-if="column.key === 'created_at'">
-                  {{ formatDateTimeOrDash(record.created_at) }}
-                </template>
-                <template v-else-if="column.key === 'actions'">
-                  <a-space>
-                    <a-button
-                      v-if="record.latest_version?.id"
-                      type="link"
-                      size="small"
-                      @click="downloadArtifactItem(record)"
-                    >
-                      {{ t('common.download') }}
-                    </a-button>
-                    <a-button
-                      type="link"
-                      size="small"
-                      data-testid="assets-rename-artifact-btn"
-                      @click="openArtifactRename(record)"
-                    >
-                      {{ t('compounds.dataSpaceRename') }}
-                    </a-button>
-                  </a-space>
-                </template>
-              </template>
-            </a-table>
+              </a-table>
+            </div>
           </a-collapse-panel>
         </a-collapse>
       </a-spin>
@@ -208,10 +386,10 @@
       </a-form>
     </a-modal>
 
-    <!-- 重命名产物 -->
+    <!-- 重命名产物 / 蛋白结构 -->
     <a-modal
       v-model:open="renameArtifactVisible"
-      :title="t('compounds.dataSpaceRenameTitle')"
+      :title="renameStructureTarget ? t('compounds.dataSpaceRenameStructureTitle') : t('compounds.dataSpaceRenameTitle')"
       :confirm-loading="renameArtifactSaving"
       :ok-text="t('compounds.dataSpaceRenameSubmit')"
       data-testid="assets-rename-artifact-modal"
@@ -253,13 +431,37 @@
     uploadProjectArtifact
   } from '@/api/artifacts'
   import { getTaskList } from '@/api/tasks'
+  import { getTarget, listPockets, listStructures, listTargets, updateStructure } from '@/api/targets'
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
+  import {
+    classifyArtifactCategory,
+    groupManualArtifactsByCategory,
+    matchesDataSpaceCategory,
+    type DataSpaceCategory,
+  } from '@/domain/compounds/data-space-categories'
+  import { structureOptionLabel, structureSourceLabel } from '@/domain/targets/structure-option'
   import type {
     ArtifactStandardizationSummary,
     AssetArtifactType,
     TypedArtifact
   } from '@/types/artifacts'
+  import type { PocketSummary, ProteinStructureDetail } from '@/types/targets'
   import type { Task } from '@/types/models'
+
+  interface TargetStructureRow {
+    id: string
+    targetName: string
+    proteinName: string
+    displayName: string
+    structure: ProteinStructureDetail
+  }
+
+  interface TargetPocketRow {
+    id: string
+    structureId: string
+    structureLabel: string
+    pocket: PocketSummary
+  }
 
   const route = useRoute()
   const { t } = useI18n()
@@ -267,22 +469,43 @@
   const projectId = computed(() => String(route.params.projectId || ''))
   const dataViewTabs = computed(() => buildProjectDataViewTabs(projectId.value))
 
+  const activeCategory = ref<DataSpaceCategory>('all')
   const artifactTypeFilter = ref<string | undefined>(undefined)
   const loading = ref(false)
   const loadError = ref(false)
 
   const artifacts = ref<TypedArtifact[]>([])
+  const targetStructures = ref<TargetStructureRow[]>([])
+  const targetPockets = ref<TargetPocketRow[]>([])
   const taskMap = ref<Record<string, Task>>({})
   const expandedGroupKeys = ref<string[]>([])
 
   const artifactColumns = computed(() => [
     { title: t('common.name'), dataIndex: 'name', key: 'name', width: 220 },
     { title: t('compounds.dataSpaceColType'), key: 'artifact_type', width: 140 },
+    { title: t('compounds.dataSpaceColSummary'), key: 'molecule_count', width: 120 },
     { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 220 },
     { title: t('compounds.dataSpaceColVersion'), key: 'version', width: 80 },
-    { title: t('compounds.dataSpaceColMolecules'), key: 'molecule_count', width: 110 },
     { title: t('common.createdAt'), key: 'created_at', width: 160 },
     { title: t('common.actions'), key: 'actions', width: 140 }
+  ])
+
+  const structureColumns = computed(() => [
+    { title: t('common.name'), key: 'name', width: 240 },
+    { title: t('compounds.dataSpaceColSource'), key: 'source', width: 160 },
+    { title: t('compounds.dataSpaceColTarget'), key: 'target', width: 200 },
+    { title: t('compounds.dataSpaceColSummary'), key: 'summary', width: 120 },
+    { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 180 },
+    { title: t('common.createdAt'), key: 'created_at', width: 160 },
+    { title: t('common.actions'), key: 'actions', width: 140 }
+  ])
+
+  const pocketColumns = computed(() => [
+    { title: t('common.name'), key: 'name', width: 120 },
+    { title: t('compounds.dataSpaceColStructure'), key: 'structure', width: 240 },
+    { title: t('compounds.dataSpaceColSummary'), key: 'summary', width: 160 },
+    { title: t('compounds.dataSpaceColCoords'), key: 'coords', width: 200 },
+    { title: t('common.actions'), key: 'actions', width: 100 }
   ])
 
   const artifactTypeOptions: Array<{
@@ -305,12 +528,49 @@
     { value: 'run_report', label: '运行报告' },
   ]
 
-  const filteredArtifacts = computed(() => {
-    if (!artifactTypeFilter.value) return artifacts.value
-    return artifacts.value.filter(item => item.artifact_type === artifactTypeFilter.value)
+  const categoryCounts = computed(() => {
+    const counts = {
+      protein: targetStructures.value.length,
+      pocket: targetPockets.value.length,
+      small_molecule: 0,
+      peptide: 0,
+      simulation: 0,
+    }
+    for (const item of artifacts.value) {
+      const cat = classifyArtifactCategory(item)
+      if (cat === 'protein') counts.protein += 1
+      else if (cat === 'pocket') counts.pocket += 1
+      else if (cat === 'small_molecule') counts.small_molecule += 1
+      else if (cat === 'peptide') counts.peptide += 1
+      else if (cat === 'simulation') counts.simulation += 1
+    }
+    return counts
   })
 
-  interface ArtifactFolderGroup {
+  const filteredArtifacts = computed(() => {
+    return artifacts.value.filter(item => {
+      if (!matchesDataSpaceCategory(item, activeCategory.value)) return false
+      if (activeCategory.value === 'all' && artifactTypeFilter.value && item.artifact_type !== artifactTypeFilter.value) {
+        return false
+      }
+      return true
+    })
+  })
+
+  function formatPocketCoords(pocket: PocketSummary): string {
+    const center = pocket.center
+    if (
+      !center ||
+      typeof center.x !== 'number' ||
+      typeof center.y !== 'number' ||
+      typeof center.z !== 'number'
+    ) {
+      return '-'
+    }
+    return `${center.x.toFixed(1)}, ${center.y.toFixed(1)}, ${center.z.toFixed(1)}`
+  }
+
+  interface ArtifactSection {
     key: string
     taskId: string | null
     title: string
@@ -318,33 +578,102 @@
     items: TypedArtifact[]
   }
 
+  interface ArtifactFolderGroup {
+    key: string
+    kind: 'manual' | 'tool'
+    title: string
+    createdAt: string
+    totalCount: number
+    sections: ArtifactSection[]
+  }
+
+  const categoryLabelKey: Record<Exclude<DataSpaceCategory, 'all'>, string> = {
+    protein: 'compounds.dataSpaceTabProtein',
+    pocket: 'compounds.dataSpaceTabPocket',
+    small_molecule: 'compounds.dataSpaceTabSmallMolecule',
+    peptide: 'compounds.dataSpaceTabPeptide',
+    simulation: 'compounds.dataSpaceTabSimulation',
+  }
+
   const artifactGroups = computed<ArtifactFolderGroup[]>(() => {
-    const groups = new Map<string, ArtifactFolderGroup>()
+    const manualItems: TypedArtifact[] = []
+    const toolMap = new Map<string, { title: string; createdAt: string; runs: Map<string, ArtifactSection> }>()
+
     for (const item of filteredArtifacts.value) {
       const taskId = item.latest_version?.source_task_id ?? null
-      const key = taskId ?? '__manual__'
-      let group = groups.get(key)
-      if (!group) {
-        const task = taskId ? taskMap.value[taskId] : undefined
-        const title = taskId
-          ? task?.name || task?.tool_name || task?.tool?.name || `#${taskId.slice(0, 8)}`
-          : t('compounds.dataSpaceManualGroup')
-        group = {
-          key,
-          taskId,
-          title,
+      if (!taskId) {
+        manualItems.push(item)
+        continue
+      }
+      const task = taskMap.value[taskId]
+      const toolLabel = task?.tool?.name || task?.tool_name || task?.name || `#${taskId.slice(0, 8)}`
+      const toolKey = `tool:${task?.tool?.id || task?.tool_name || task?.tool?.name || taskId}`
+      let toolGroup = toolMap.get(toolKey)
+      if (!toolGroup) {
+        toolGroup = {
+          title: toolLabel,
           createdAt: task?.created_at ?? item.created_at,
+          runs: new Map<string, ArtifactSection>(),
+        }
+        toolMap.set(toolKey, toolGroup)
+      }
+      const runCreatedAt = task?.created_at ?? item.created_at
+      if ((runCreatedAt || '').localeCompare(toolGroup.createdAt || '') > 0) {
+        toolGroup.createdAt = runCreatedAt
+      }
+      let runSection = toolGroup.runs.get(taskId)
+      if (!runSection) {
+        runSection = {
+          key: taskId,
+          taskId,
+          title: task?.name || toolLabel,
+          createdAt: runCreatedAt,
           items: [],
         }
-        groups.set(key, group)
+        toolGroup.runs.set(taskId, runSection)
       }
-      group.items.push(item)
+      runSection.items.push(item)
     }
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.key === '__manual__') return -1
-      if (b.key === '__manual__') return 1
-      return (b.createdAt || '').localeCompare(a.createdAt || '')
+
+    const result: ArtifactFolderGroup[] = []
+    if (manualItems.length > 0) {
+      const sections: ArtifactSection[] = groupManualArtifactsByCategory(manualItems).map(sub => ({
+        key: `manual-${sub.category}`,
+        taskId: null,
+        title: t(categoryLabelKey[sub.category]),
+        createdAt: '',
+        items: sub.items,
+      }))
+      const latestManual = manualItems.reduce(
+        (acc, item) => ((item.created_at || '') > acc ? item.created_at || '' : acc),
+        ''
+      )
+      result.push({
+        key: '__manual__',
+        kind: 'manual',
+        title: t('compounds.dataSpaceManualGroup'),
+        createdAt: latestManual,
+        totalCount: manualItems.length,
+        sections,
+      })
+    }
+
+    const toolGroups: ArtifactFolderGroup[] = Array.from(toolMap.entries()).map(([key, group]) => {
+      const sections = Array.from(group.runs.values()).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      )
+      const totalCount = sections.reduce((sum, sec) => sum + sec.items.length, 0)
+      return {
+        key,
+        kind: 'tool',
+        title: group.title,
+        createdAt: group.createdAt,
+        totalCount,
+        sections,
+      }
     })
+    toolGroups.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+    return [...result, ...toolGroups]
   })
 
   function artifactTypeLabel(type: string): string {
@@ -365,6 +694,7 @@
   const renameArtifactVisible = ref(false)
   const renameArtifactSaving = ref(false)
   const renameArtifactTarget = ref<TypedArtifact | null>(null)
+  const renameStructureTarget = ref<TargetStructureRow | null>(null)
   const renameArtifactName = ref('')
 
   const standardizationAlertType = computed(() => {
@@ -402,6 +732,70 @@
 
   const standardizationWarnings = computed(() => lastStandardization.value?.warnings ?? [])
 
+  async function loadTargetLibrary(project: string): Promise<void> {
+    try {
+      const targetsRes = await listTargets(project, { page: 1, page_size: 50 })
+      const targets = targetsRes.data.items ?? []
+      const details = await Promise.allSettled(targets.map(target => getTarget(target.id)))
+      const proteinItems: Array<{ targetName: string; proteinId: string; proteinName: string }> = []
+      for (let i = 0; i < details.length; i += 1) {
+        const res = details[i]
+        if (!res || res.status !== 'fulfilled') continue
+        const target = targets[i]
+        for (const protein of res.value.data.proteins ?? []) {
+          proteinItems.push({
+            targetName: target?.name || res.value.data.name || '-',
+            proteinId: protein.id,
+            proteinName: protein.name,
+          })
+        }
+      }
+      const structResults = await Promise.allSettled(
+        proteinItems.map(item => listStructures(item.proteinId))
+      )
+      const nextStructures: TargetStructureRow[] = []
+      const pocketJobs: Array<{ structureId: string; label: string }> = []
+      for (let i = 0; i < structResults.length; i += 1) {
+        const res = structResults[i]
+        const owner = proteinItems[i]
+        if (!res || res.status !== 'fulfilled' || !owner) continue
+        for (const structure of res.value.data.items ?? []) {
+          const displayName = structureOptionLabel(structure)
+          nextStructures.push({
+            id: structure.id,
+            targetName: owner.targetName,
+            proteinName: owner.proteinName,
+            displayName,
+            structure,
+          })
+          pocketJobs.push({ structureId: structure.id, label: displayName })
+        }
+      }
+      targetStructures.value = nextStructures
+      const pocketResults = await Promise.allSettled(
+        pocketJobs.map(job => listPockets(job.structureId))
+      )
+      const nextPockets: TargetPocketRow[] = []
+      for (let i = 0; i < pocketResults.length; i += 1) {
+        const res = pocketResults[i]
+        const job = pocketJobs[i]
+        if (!res || res.status !== 'fulfilled' || !job) continue
+        for (const pocket of res.value.data.items ?? []) {
+          nextPockets.push({
+            id: pocket.id,
+            structureId: job.structureId,
+            structureLabel: job.label,
+            pocket,
+          })
+        }
+      }
+      targetPockets.value = nextPockets
+    } catch {
+      targetStructures.value = []
+      targetPockets.value = []
+    }
+  }
+
   async function loadAll(): Promise<void> {
     if (!projectId.value) return
     loading.value = true
@@ -410,6 +804,7 @@
       const [artifactRes, tasksRes] = await Promise.allSettled([
         getAllProjectArtifacts(projectId.value),
         getTaskList({ project_id: projectId.value, page: 1, page_size: 100 }),
+        loadTargetLibrary(projectId.value),
       ])
       if (artifactRes.status === 'fulfilled') {
         artifacts.value = artifactRes.value.data.items ?? []
@@ -510,8 +905,16 @@
   }
 
   function openArtifactRename(record: TypedArtifact): void {
+    renameStructureTarget.value = null
     renameArtifactTarget.value = record
     renameArtifactName.value = record.name ?? ''
+    renameArtifactVisible.value = true
+  }
+
+  function openStructureRename(record: TargetStructureRow): void {
+    renameArtifactTarget.value = null
+    renameStructureTarget.value = record
+    renameArtifactName.value = record.structure.display_name || record.structure.filename || ''
     renameArtifactVisible.value = true
   }
 
@@ -525,8 +928,36 @@
       message.warning(t('compounds.dataSpaceRenameTooLong'))
       return
     }
+    if (renameArtifactSaving.value) return
+    if (renameStructureTarget.value) {
+      const structRow = renameStructureTarget.value
+      renameArtifactSaving.value = true
+      try {
+        const response = await updateStructure(structRow.id, { display_name: name })
+        const updatedStructure = response.data ?? { ...structRow.structure, display_name: name }
+        const index = targetStructures.value.findIndex(item => item.id === structRow.id)
+        if (index >= 0) {
+          targetStructures.value.splice(index, 1, {
+            ...structRow,
+            structure: updatedStructure,
+            displayName: structureOptionLabel(updatedStructure),
+          })
+        }
+        // Reload artifacts so synced protein_structure artifact names reflect immediately
+        const refreshed = await getAllProjectArtifacts(projectId.value).catch(() => null)
+        if (refreshed?.data?.items) artifacts.value = refreshed.data.items
+        message.success(t('compounds.dataSpaceRenameStructureSuccess'))
+        renameArtifactVisible.value = false
+        renameStructureTarget.value = null
+      } catch {
+        message.error(t('compounds.dataSpaceRenameFailed'))
+      } finally {
+        renameArtifactSaving.value = false
+      }
+      return
+    }
     const target = renameArtifactTarget.value
-    if (!target || renameArtifactSaving.value) return
+    if (!target) return
     renameArtifactSaving.value = true
     try {
       const response = await updateArtifact(target.id, { name })
@@ -536,6 +967,9 @@
         artifacts.value.splice(index, 1, { ...target, name: updatedName })
       } else {
         target.name = updatedName
+      }
+      if (target.artifact_type === 'protein_structure') {
+        await loadTargetLibrary(projectId.value)
       }
       message.success(t('compounds.dataSpaceRenameSuccess'))
       renameArtifactVisible.value = false
@@ -584,6 +1018,23 @@
     margin-bottom: @spacing-lg;
   }
 
+  .assets-category-tabs {
+    margin-bottom: @spacing-md;
+  }
+
+  .assets-domain-block {
+    margin-bottom: @spacing-lg;
+  }
+
+  .assets-domain-title {
+    display: flex;
+    align-items: center;
+    gap: @spacing-sm;
+    margin: 0 0 @spacing-sm;
+    font-size: @font-size-md;
+    font-weight: @font-weight-semibold;
+  }
+
   .assets-toolbar {
     display: flex;
     align-items: center;
@@ -595,6 +1046,33 @@
   .assets-space-hint {
     color: @text-tertiary;
     font-size: @font-size-xs;
+  }
+
+  .artifact-subsection + .artifact-subsection {
+    margin-top: @spacing-md;
+    padding-top: @spacing-sm;
+    border-top: 1px dashed @border-color;
+  }
+
+  .artifact-subsection-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-xs;
+  }
+
+  .artifact-subsection-meta {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+    flex-wrap: wrap;
+  }
+
+  .artifact-subsection-title {
+    font-size: @font-size-sm;
+    font-weight: @font-weight-semibold;
+    color: @text-secondary;
   }
 
   .artifact-folder-head {
