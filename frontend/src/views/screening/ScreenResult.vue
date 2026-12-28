@@ -80,6 +80,13 @@ function openSaveModal(): void {
   saveSetName.value = t('screening.result.defaultSetName', { id: taskId.value.slice(0, 8) })
   saveModalOpen.value = true
 }
+function goScreenConfig(): void {
+  const projectId = taskProjectId.value || (typeof route.query.project_id === 'string' ? route.query.project_id : '')
+  void router.push({ path: '/screen', query: projectId ? { project_id: projectId } : {} })
+}
+function goTaskDetail(): void {
+  if (taskId.value) void router.push(`/tasks/${encodeURIComponent(taskId.value)}`)
+}
 async function projectIdForTask(): Promise<string> {
   if (taskProjectId.value) return taskProjectId.value
   const query = typeof route.query.project_id === 'string' ? route.query.project_id : ''
@@ -254,13 +261,42 @@ watch(taskId, () => { void load() }, { immediate: true })
       :description="taskFailureMessage"
     />
     <div v-if="loading" data-testid="screen-result-loading"><a-spin /> {{ t('screening.result.loading') }}</div>
-    <a-empty v-else-if="!errorMessage && !rows.length && !taskFailed" data-testid="screen-result-empty" :description="t('screening.result.empty')" />
+    <div
+      v-else-if="!errorMessage && !rows.length && !taskFailed"
+      class="screen-result__empty"
+      data-testid="screen-result-empty"
+    >
+      <a-empty :description="t('screening.result.empty')" />
+      <p class="screen-result__empty-hint" data-testid="screen-result-empty-hint">
+        {{ t('screening.result.emptyHint') }}
+      </p>
+      <a-space wrap>
+        <a-button type="primary" data-testid="screen-empty-back-config" @click="goScreenConfig">
+          {{ t('screening.result.backToConfig') }}
+        </a-button>
+        <a-button data-testid="screen-empty-view-task" @click="goTaskDetail">
+          {{ t('screening.result.backToTask') }}
+        </a-button>
+      </a-space>
+    </div>
     <template v-else-if="!errorMessage && (rows.length || !taskFailed)">
       <a-row v-if="!isToolchainRanking" :gutter="16">
         <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.funnel')" data-testid="screen-result-funnel"><FunnelChart :stages="funnelStages" :labels="stageLabels" /></a-card></a-col>
         <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.stats')"><a-statistic :title="t('screening.result.count')" :value="rows.length" /><a-statistic :title="t('screening.result.kept')" :value="keptCount" /><a-table :columns="[{ title: '', dataIndex: 'label', key: 'label' }, { title: t('screening.result.passed'), dataIndex: 'remaining', key: 'remaining', align: 'right' }, { title: t('screening.result.eliminated'), dataIndex: 'eliminated', key: 'eliminated', align: 'right' }]" :data-source="stageRows" :pagination="false" row-key="key" size="small" /></a-card></a-col>
       </a-row>
       <a-alert v-if="!isToolchainRanking && rows.length && !passedRows.length" type="info" show-icon data-testid="screen-zero-pass-alert" :message="t('screening.result.zeroPassNotice')" />
+      <div
+        v-if="selectedRowKeys.length"
+        class="screen-result__selection"
+        data-testid="screen-selection-summary"
+      >
+        <span data-testid="screen-selection-count">
+          {{ t('screening.result.selectedSummary', { selected: selectedRowKeys.length, eligible: handoffRows.length }) }}
+        </span>
+        <span data-testid="screen-selection-targets">
+          {{ t('screening.result.selectedTargets') }}
+        </span>
+      </div>
       <a-card :title="t('screening.result.table')">
         <a-table :columns="tableColumns" :data-source="rows" :row-selection="isToolchainRanking ? undefined : rowSelection" :pagination="{ pageSize: 20, showSizeChanger: true }" :scroll="{ x: 'max-content' }" :row-key="rowStableKey" size="small" data-testid="screen-result-table">
           <template #bodyCell="{ column, record }">
@@ -283,4 +319,7 @@ watch(taskId, () => { void load() }, { immediate: true })
 
 <style scoped lang="less">
 .screen-result { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.screen-result__empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; border: 1px dashed var(--ant-color-border, #e5e7eb); border-radius: 8px; }
+.screen-result__empty-hint { margin: 0; max-width: 560px; color: var(--ant-color-text-secondary, var(--theme-text-secondary)); text-align: center; }
+.screen-result__selection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 14px; border: 1px solid var(--ant-color-primary-border, #91caff); border-radius: 8px; background: var(--ant-color-primary-bg, #e6f4ff); }
 </style>

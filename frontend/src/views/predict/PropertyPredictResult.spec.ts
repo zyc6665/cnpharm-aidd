@@ -48,7 +48,7 @@ describe('PropertyPredictResult', () => {
     expect(wrapper.get('[data-testid="predict-result-matrix"]').text()).toContain('2')
     await wrapper.get('[data-testid="predict-result-send-screening"]').trigger('click')
     await flushPromises()
-    expect(push).toHaveBeenCalledWith({ name: 'ScreenConfig', query: { project_id: 'p1', tool: 'autodock-vina-docking', file_id: 'f-handoff-1', filename: 'prediction-task-1-screening.csv' } })
+    expect(push).toHaveBeenCalledWith({ name: 'ScreenConfig', query: { project_id: 'p1', tool: 'autodock-vina-docking', file_id: 'f-handoff-1', filename: 'prediction-task-1-screening.csv', molecule_count: '2' } })
   })
 
   it('U28 无结果表时隐藏无效操作并提供返回提交与任务详情入口', async () => {
