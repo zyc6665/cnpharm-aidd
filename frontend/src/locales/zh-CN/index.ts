@@ -4445,13 +4445,18 @@ export default {
     notFound: '页面不存在',
     serverError: '服务器错误',
     backHome: '返回首页',
+    backToPrevious: '返回上一页',
+    backToWorkspace: '返回工作台',
+    goToLogin: '前往登录',
     '403': {
       title: '403',
-      description: '抱歉，您没有权限访问此页面'
+      description: '当前账号无权访问该页面或资源。',
+      source: '原访问路径：{path}',
+      contactAdmin: '如需访问，请联系项目管理员，在「项目设置 → 成员与权限」中为你的账号授予对应项目角色（运行者及以上可提交任务，编辑者及以上可修改项目内容）。'
     },
     '404': {
       title: '404',
-      description: '抱歉，您访问的页面不存在'
+      description: '该链接可能已失效，或对应资源已被移除。已登录用户可返回工作台重新查找；未登录用户请先登录。'
     }
   },
 
