@@ -787,6 +787,13 @@ export default {
     runDetail: {
       title: 'Workflow Run Detail',
       subtitle: 'Review run nodes, tasks, and error states',
+      subtitleForRun: 'Review node results and artifacts for this run',
+      runIdLabel: 'Run ID',
+      copyRunId: 'Copy run ID',
+      runIdCopied: 'Run ID copied',
+      runIdCopyFailed: 'Copy failed. Select the run ID manually.',
+      backToProject: 'Back to project workflow',
+      backToList: 'Back to workflow list',
       canceled: 'Workflow run canceled',
       nodeRetried: 'Workflow node retried'
     },
@@ -3831,6 +3838,22 @@ export default {
     historyTasks: 'History',
     recentResultsTasks: 'Recently Completed',
     recentResultsFilterTag: 'Recently Completed',
+    moreActions: 'More',
+    executionStatus: 'Execution status',
+    artifactStatus: {
+      label: 'Artifact status',
+      available: 'Artifacts available',
+      missing: 'No artifacts produced',
+      pending: 'Available after execution',
+      missingHint: 'This run did not write back a result or artifact file.',
+      pendingHint: 'Artifact availability is shown here once the task finishes.'
+    },
+    noArtifact: {
+      title: 'Task completed without usable artifacts',
+      hint: 'The task finished successfully, but no standard result or artifact file was written. Check the execution logs, review the input parameters, or run the tool again.',
+      viewInputs: 'View input parameters',
+      runAgain: 'Run again'
+    },
     // Status
     status: {
       pending: 'Pending',
