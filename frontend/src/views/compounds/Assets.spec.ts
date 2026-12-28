@@ -8,10 +8,7 @@ const api = vi.hoisted(() => ({
   uploadProjectArtifact: vi.fn(),
   updateArtifact: vi.fn(),
   getTaskList: vi.fn(),
-  listTargets: vi.fn(),
-  getTarget: vi.fn(),
-  listStructures: vi.fn(),
-  listPockets: vi.fn(),
+  getProjectTargetLibrary: vi.fn(),
   updateStructure: vi.fn(),
 }))
 
@@ -34,10 +31,7 @@ vi.mock('@/api/tasks', () => ({
 }))
 
 vi.mock('@/api/targets', () => ({
-  listTargets: api.listTargets,
-  getTarget: api.getTarget,
-  listStructures: api.listStructures,
-  listPockets: api.listPockets,
+  getProjectTargetLibrary: api.getProjectTargetLibrary,
   updateStructure: api.updateStructure,
 }))
 
@@ -188,10 +182,7 @@ describe('Assets 数据空间产物重命名', () => {
       data: { items: [makeArtifact()], total: 1 },
     })
     api.getTaskList.mockResolvedValue({ data: { items: [] } })
-    api.listTargets.mockResolvedValue({ data: { items: [] } })
-    api.getTarget.mockResolvedValue({ data: { id: 't1', name: 'EGFR', proteins: [] } })
-    api.listStructures.mockResolvedValue({ data: { items: [] } })
-    api.listPockets.mockResolvedValue({ data: { items: [] } })
+    api.getProjectTargetLibrary.mockResolvedValue({ data: { structures: [], pockets: [] } })
     api.updateStructure.mockResolvedValue({
       data: { id: 'struct-1', protein_id: 'prot-1', source_type: 'IMPORTED', display_name: 'EGFR-3HTB', filename: '3htb.pdb' },
     })
@@ -238,32 +229,35 @@ describe('Assets 数据空间产物重命名', () => {
   })
 
   it('在蛋白与结构 Tab 中聚合展示靶点库结构并支持重命名同步', async () => {
-    api.listTargets.mockResolvedValue({ data: { items: [{ id: 't1', name: 'EGFR' }] } })
-    api.getTarget.mockResolvedValue({
-      data: { id: 't1', name: 'EGFR', proteins: [{ id: 'prot-1', name: 'EGFR kinase' }] },
-    })
-    api.listStructures.mockResolvedValue({
+    api.getProjectTargetLibrary.mockResolvedValue({
       data: {
-        items: [
+        structures: [
           {
-            id: 'struct-1',
+            target_id: 't1',
+            target_name: 'EGFR',
             protein_id: 'prot-1',
-            source_type: 'IMPORTED',
-            filename: '3htb.pdb',
-            display_name: null,
-            prepared_file_id: 'prep-1',
-            plddt_mean: null,
-            model: { name: null, version: null },
-            tool: { name: null, version: null },
-            created_at: '2026-11-11T10:50:00Z',
-            updated_at: '2026-11-11T10:50:00Z',
+            protein_name: 'EGFR kinase',
+            structure: {
+              id: 'struct-1',
+              protein_id: 'prot-1',
+              source_type: 'IMPORTED',
+              filename: '3htb.pdb',
+              display_name: null,
+              prepared_file_id: 'prep-1',
+              plddt_mean: null,
+              model: { name: null, version: null },
+              tool: { name: null, version: null },
+              created_at: '2026-11-11T10:50:00Z',
+              updated_at: '2026-11-11T10:50:00Z',
+            },
           },
         ],
+        pockets: [],
       },
     })
-    api.listPockets.mockResolvedValue({ data: { items: [] } })
 
     const wrapper = await mountLoadedAssets()
+    expect(api.getProjectTargetLibrary).toHaveBeenCalledTimes(1)
     ;(wrapper.vm as unknown as AssetsVm).activeCategory = 'protein'
     await flushPromises()
 
@@ -381,5 +375,12 @@ describe('Assets 数据空间产物重命名', () => {
 
     expect(api.uploadProjectArtifact).toHaveBeenCalledTimes(1)
     expect(api.updateArtifact).toHaveBeenCalledWith('uploaded-1', { name: 'EGFR 3HTB 野生型' })
+  })
+
+  it('靶点库聚合接口失败时显式展示告警提示，不静默吞错', async () => {
+    api.getProjectTargetLibrary.mockRejectedValue(new Error('network error'))
+    const wrapper = await mountLoadedAssets()
+
+    expect(wrapper.find('[data-testid="assets-target-library-error"]').exists()).toBe(true)
   })
 })

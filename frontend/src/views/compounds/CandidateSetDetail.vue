@@ -163,11 +163,12 @@
             <template v-else-if="column.key === 'actions'">
               <a-popconfirm
                 :title="t('candidates.set.removeConfirm')"
+                :ok-text="t('common.confirm')"
+                :cancel-text="t('common.cancel')"
+                placement="topRight"
                 @confirm="handleRemove(record.id)"
               >
                 <a-button
-                  type="link"
-                  danger
                   size="small"
                   data-testid="set-remove-item"
                 >
@@ -310,11 +311,17 @@
     return candidate.name || candidate.code || candidate.peptide_sequence || candidate.id
   }
 
-  /** 候选物详情页拿不到所属项目，跳转时带上集合的 `project_id`。 */
+  /** 候选物详情页需要所属项目与来源候选集上下文，便于展示来源与同组上下条切换。 */
   function candidateRoute(candidateId: string): string {
     const projectId = candidateSet.value?.project_id
+    const params = new URLSearchParams()
+    if (projectId) params.set('project_id', projectId)
+    if (setId.value) params.set('set_id', setId.value)
+    const setName = candidateSet.value?.name?.trim()
+    if (setName) params.set('set_name', setName)
     const base = `/candidates/${encodeURIComponent(candidateId)}`
-    return projectId ? `${base}?project_id=${encodeURIComponent(projectId)}` : base
+    const query = params.toString()
+    return query ? `${base}?${query}` : base
   }
 
   function readCurrentVersion(error: unknown): number | null {

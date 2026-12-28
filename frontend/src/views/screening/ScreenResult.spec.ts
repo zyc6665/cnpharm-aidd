@@ -287,6 +287,52 @@ describe('ScreenResult', () => {
     expect(tags).toContain('screening.result.no')
   })
 
+  it('U29 勾选分子后展示选中数与目标去向', async () => {
+    mockRows([passed, failed])
+    const wrapper = mountResult()
+    await flushPromises()
+
+    expect(wrapper.find(byTestId('screen-selection-summary')).exists()).toBe(false)
+    await wrapper.get(byTestId('select-mixed')).trigger('click')
+
+    const summary = wrapper.get(byTestId('screen-selection-summary'))
+    expect(summary.find(byTestId('screen-selection-count')).text()).toContain(
+      'screening.result.selectedSummary'
+    )
+    expect(summary.find(byTestId('screen-selection-count')).text()).toContain('"selected":3')
+    expect(summary.find(byTestId('screen-selection-count')).text()).toContain('"eligible":1')
+    expect(summary.find(byTestId('screen-selection-targets')).text()).toContain(
+      'screening.result.selectedTargets'
+    )
+  })
+
+  it('U29 空表时提供返回筛选配置与任务详情入口', async () => {
+    mockRows([])
+    getTaskDetail.mockResolvedValue({ data: { id: 'task-1', project_id: 'p1', status: 'success' } })
+    const wrapper = mount(ScreenResult, {
+      global: {
+        stubs: {
+          ...stubs,
+          'a-button': {
+            props: ['disabled'],
+            emits: ['click'],
+            template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const empty = wrapper.get(byTestId('screen-result-empty'))
+    expect(empty.find(byTestId('screen-result-empty-hint')).text()).toBe(
+      'screening.result.emptyHint'
+    )
+    await empty.get(byTestId('screen-empty-back-config')).trigger('click')
+    expect(push).toHaveBeenCalledWith({ path: '/screen', query: { project_id: 'p1' } })
+    await empty.get(byTestId('screen-empty-view-task')).trigger('click')
+    expect(push).toHaveBeenCalledWith('/tasks/task-1')
+  })
+
   it('renders 3D pharmacophore columns with numeric sorting and stage tags', async () => {
     mockRows([
       {

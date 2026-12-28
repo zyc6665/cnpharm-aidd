@@ -245,41 +245,54 @@
             <a-space>
               <a-button
                 v-if="record.status === 'success' && taskResultPath(record)"
-                type="link"
+                type="primary"
                 size="small"
                 data-testid="tasks-open-result"
                 @click="goToResult(record)"
               >
                 {{ t('tasks.taskWorkspace.viewResult') }}
               </a-button>
-              <a-button type="link" size="small" @click="goToDetail(record.id)">
-                {{ t('tasks.viewDetail') }}
-              </a-button>
-              <a-button
-                v-if="canCancel(record)"
-                type="link"
-                size="small"
-                @click="handleCancel(record.id)"
-              >
-                {{ t('tasks.cancel') }}
-              </a-button>
-              <a-button
-                v-if="canRetry(record)"
-                type="link"
-                size="small"
-                @click="handleRetry(record.id)"
-              >
-                {{ t('tasks.retry') }}
-              </a-button>
-              <a-button
-                v-if="canDelete(record)"
-                type="link"
-                size="small"
-                danger
-                @click="handleDelete(record.id)"
-              >
-                {{ t('tasks.delete') }}
-              </a-button>
+              <!-- 低频与破坏性操作收进「更多」：删除不再与主操作并排，降低误触。 -->
+              <a-dropdown :trigger="['click']">
+                <a-button size="small" data-testid="tasks-more-actions">
+                  {{ t('tasks.moreActions') }}
+                  <DownOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="detail" data-testid="tasks-open-detail" @click="goToDetail(record.id)">
+                      {{ t('tasks.viewDetail') }}
+                    </a-menu-item>
+                    <a-menu-item
+                      v-if="canCancel(record)"
+                      key="cancel"
+                      data-testid="tasks-cancel-action"
+                      @click="handleCancel(record.id)"
+                    >
+                      {{ t('tasks.cancel') }}
+                    </a-menu-item>
+                    <a-menu-item
+                      v-if="canRetry(record)"
+                      key="retry"
+                      data-testid="tasks-retry-action"
+                      @click="handleRetry(record.id)"
+                    >
+                      {{ t('tasks.retry') }}
+                    </a-menu-item>
+                    <template v-if="canDelete(record)">
+                      <a-menu-divider key="delete-divider" />
+                      <a-menu-item
+                        key="delete"
+                        danger
+                        data-testid="tasks-delete-action"
+                        @click="handleDelete(record.id)"
+                      >
+                        {{ t('tasks.delete') }}
+                      </a-menu-item>
+                    </template>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </a-space>
           </template>
         </template>
@@ -345,6 +358,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     DashboardOutlined,
     ClockCircleOutlined,
     CloseCircleOutlined,
+    DownOutlined,
   } from '@ant-design/icons-vue'
   import { message } from 'ant-design-vue'
   import { resolvePaginationChange } from '@/utils/pagination'

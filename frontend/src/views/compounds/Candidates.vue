@@ -12,6 +12,13 @@
     >
       <template #actions>
         <a-space>
+          <span
+            v-if="selectedIds.length"
+            class="candidates-selected-count"
+            data-testid="candidates-selected-count"
+          >
+            {{ t('candidates.compare.selected', { count: selectedIds.length, max: MAX_COMPARE_CANDIDATES }) }}
+          </span>
           <a-button
             :loading="loading"
             data-testid="candidates-refresh"
@@ -19,11 +26,14 @@
           >
             {{ t('compounds.actions.refresh') }}
           </a-button>
-          <router-link :to="`/projects/${projectId}/candidates/compare`">
-            <a-button data-testid="candidates-compare-link">
-              {{ t('compounds.actions.compare') }}
-            </a-button>
-          </router-link>
+          <a-button
+            type="primary"
+            :disabled="selectedIds.length < 2"
+            data-testid="candidates-compare-link"
+            @click="goCompare"
+          >
+            {{ t('candidates.compare.goCompare', { count: selectedIds.length }) }}
+          </a-button>
         </a-space>
       </template>
     </AppPageHeader>
@@ -61,6 +71,7 @@
           :columns="candidateColumns"
           :data-source="candidates"
           :pagination="false"
+          :row-selection="candidateRowSelection"
           :locale="{ emptyText: t('compounds.empty.candidates') }"
           row-key="id"
           size="middle"
@@ -176,8 +187,8 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
-  import { useRoute } from 'vue-router'
+  import { computed, onMounted, ref, watch } from 'vue'
+  import { useRoute, useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
@@ -188,11 +199,17 @@
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import { createCandidateSet, listCandidateSets, listCandidates } from '@/api/compounds'
-  import { candidateLocationLabel } from '@/domain/compounds'
+  import { candidateLocationLabel, MAX_COMPARE_CANDIDATES } from '@/domain/compounds'
   import { buildProjectCandidateViewTabs } from '@/domain/projects'
   import type { Candidate, CandidateSet } from '@/types/compounds'
+  import {
+    clearCompareSelection,
+    readCompareSelection,
+    writeCompareSelection
+  } from './candidate-selection'
 
   const route = useRoute()
+  const router = useRouter()
   const { t } = useI18n()
 
   const projectId = computed(() => String(route.params.projectId || ''))
@@ -217,6 +234,38 @@
   const candidates = ref<Candidate[]>([])
   const candidateTotal = ref(0)
   const candidatePage = ref(1)
+  const selectedIds = ref<string[]>(
+    readCompareSelection(projectId.value).slice(0, MAX_COMPARE_CANDIDATES)
+  )
+
+  const candidateRowSelection = computed(() => ({
+    selectedRowKeys: selectedIds.value,
+    preserveSelectedRowKeys: true,
+    getCheckboxProps: (record: Candidate) => ({
+      disabled:
+        !selectedIds.value.includes(record.id) &&
+        selectedIds.value.length >= MAX_COMPARE_CANDIDATES
+    }),
+    onChange: (keys: Array<string | number>) => {
+      const next = keys.map(String)
+      if (next.length > MAX_COMPARE_CANDIDATES) {
+        message.warning(t('candidates.compare.limitHint'))
+        selectedIds.value = next.slice(0, MAX_COMPARE_CANDIDATES)
+      } else {
+        selectedIds.value = next
+      }
+      writeCompareSelection(projectId.value, selectedIds.value)
+    }
+  }))
+
+  function goCompare(): void {
+    if (selectedIds.value.length < 2) return
+    writeCompareSelection(projectId.value, selectedIds.value)
+    void router.push({
+      path: `/projects/${encodeURIComponent(projectId.value)}/candidates/compare`,
+      query: { ids: selectedIds.value.join(',') }
+    })
+  }
 
   const candidateSets = ref<CandidateSet[]>([])
   const setTotal = ref(0)
@@ -312,6 +361,17 @@
     }
   }
 
+  watch(
+    projectId,
+    (next, previous) => {
+      if (previous && previous !== next) clearCompareSelection(previous)
+      selectedIds.value = readCompareSelection(next).slice(0, MAX_COMPARE_CANDIDATES)
+      candidatePage.value = 1
+      setPage.value = 1
+      void loadAll()
+    }
+  )
+
   onMounted(() => {
     void loadAll()
   })
@@ -334,6 +394,11 @@
 
   .candidates-alert {
     margin-bottom: @spacing-lg;
+  }
+
+  .candidates-selected-count {
+    color: @text-secondary;
+    font-size: @font-size-sm;
   }
 
   .candidates-section {

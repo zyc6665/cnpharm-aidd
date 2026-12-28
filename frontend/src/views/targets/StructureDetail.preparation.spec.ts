@@ -538,4 +538,75 @@ describe('StructureDetail 持久准备状态与任务入口 (U16)', () => {
     expect(wrapper.get('[data-testid="structure-context-error"]').text()).toContain('无项目访问权限')
     expect(replaceMock).toHaveBeenCalledWith({ path: '/structures/s-1', query: {} })
   })
+
+  it('缺少结构文件（未上传 / 404）时展示缺失态并提供重新关联与返回来源入口', async () => {
+    await setupBackend({ structure_urn: null, structure_file_id: null })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    const missing = wrapper.get('[data-testid="structure-preview-missing-file"]')
+    expect(missing.text()).toContain('targets.structure.previewMissingTitle')
+    expect(missing.text()).toContain('targets.structure.previewMissingHint')
+    expect(wrapper.find('[data-testid="structure-preview-load-failed"]').exists()).toBe(false)
+
+    expect(wrapper.get('[data-testid="structure-preview-reimport"]').attributes('data-to')).toBe(
+      '/targets/t-1?import=pr-1&project_id=project-1'
+    )
+    expect(wrapper.get('[data-testid="structure-preview-back-source"]').attributes('data-to')).toBe(
+      '/targets/t-1?project_id=project-1'
+    )
+  })
+
+  it('预览文件清单加载失败时与缺失态区分，并提供重试入口', async () => {
+    await setupBackend()
+    api.getStructurePdbManifest
+      .mockRejectedValueOnce({ response: { data: { message: '清单服务异常' } } })
+      .mockResolvedValueOnce({
+        data: {
+          files: [
+            {
+              role: 'structure',
+              file_id: 'raw-file',
+              urn: 'file:raw-file',
+              download_url: '/api/v1/files/raw-file/download'
+            }
+          ]
+        }
+      })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    const failed = wrapper.get('[data-testid="structure-preview-load-failed"]')
+    expect(failed.text()).toContain('targets.structure.previewLoadFailedTitle')
+    expect(failed.text()).toContain('清单服务异常')
+    expect(wrapper.find('[data-testid="structure-preview-missing-file"]').exists()).toBe(false)
+
+    // 加载失败提示与预览面板必须同属左列，Grid 直接子元素仍保持「左预览 + 右信息」两列。
+    const layoutChildren = Array.from(wrapper.get('.structure-layout').element.children)
+    expect(layoutChildren).toHaveLength(2)
+    expect(layoutChildren[0]!.classList.contains('preview-column')).toBe(true)
+    expect(layoutChildren[1]!.classList.contains('info-column')).toBe(true)
+    expect(
+      layoutChildren[0]!.querySelector('[data-testid="structure-preview-load-failed"]')
+    ).toBeTruthy()
+
+    await wrapper.get('[data-testid="structure-preview-retry"]').trigger('click')
+    await flushPromises()
+    expect(api.getStructurePdbManifest).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="structure-preview-load-failed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="preview-stub"]').exists()).toBe(true)
+  })
+
+  it('预览清单返回 404 时按文件缺失处理并提供重新关联入口', async () => {
+    await setupBackend()
+    api.getStructurePdbManifest.mockRejectedValue({
+      response: { status: 404, data: { message: '结构文件不存在' } }
+    })
+    const wrapper = renderDetail()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="structure-preview-missing-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="structure-preview-load-failed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="structure-preview-reimport"]').exists()).toBe(true)
+  })
 })

@@ -9,14 +9,19 @@ const selectPocketMock = vi.fn()
 const getStructureMock = vi.fn()
 const getProteinMock = vi.fn()
 const getTargetMock = vi.fn()
-const routeState = vi.hoisted(() => ({ params: { structureId: 's-1' } }))
+const routeState = vi.hoisted(() => ({
+  params: { structureId: 's-1' },
+  query: {} as Record<string, unknown>,
+}))
 
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   const params = reactive({ structureId: routeState.params.structureId })
+  const query = reactive({} as Record<string, unknown>)
   routeState.params = params
+  routeState.query = query
   return {
-    useRoute: () => ({ params }),
+    useRoute: () => ({ params, query }),
     useRouter: () => ({ push: pushMock }),
   }
 })
@@ -40,15 +45,16 @@ vi.mock('@/api/targets', () => ({
 import { message } from 'ant-design-vue'
 
 const TableStub = {
-  props: ['dataSource'],
+  props: ['dataSource', 'customRow'],
   template:
-    '<div><div v-for="record in dataSource" :key="record.id" class="pocket-row-stub"><slot name="bodyCell" :column="{ key: \'actions\' }" :record="record" /></div></div>',
+    '<div><div v-for="record in dataSource" :key="record.id" class="pocket-row-stub"><button type="button" class="pocket-row-click" @click="customRow && customRow(record).onClick()">row</button><slot name="bodyCell" :column="{ key: \'actions\' }" :record="record" /></div></div>',
 }
 
 describe('Pockets.vue handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     routeState.params.structureId = 's-1'
+    for (const key of Object.keys(routeState.query)) delete routeState.query[key]
     listPocketsMock.mockResolvedValue({
       data: {
         items: [
@@ -78,6 +84,10 @@ describe('Pockets.vue handoff', () => {
           AppEmptyState: true,
           SkeletonList: true,
           ResultDisclaimer: true,
+          'a-alert': {
+            props: ['message'],
+            template: '<div class="alert-stub">{{ message }}</div>',
+          },
           'a-table': TableStub,
           'a-tag': true,
           'a-button': {
@@ -254,5 +264,43 @@ describe('Pockets.vue handoff', () => {
     expect(message.success).not.toHaveBeenCalled()
     expect(message.error).not.toHaveBeenCalled()
     expect(message.warning).toHaveBeenCalledWith('targets.pockets.selectUnconfirmed')
+  })
+
+  it('把选中口袋上下文与整表操作分区展示，并明确作用范围', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const handoffZone = wrapper.get('[data-testid="pockets-handoff-zone"]')
+    expect(handoffZone.text()).toContain('targets.pockets.selectedScopeTitle')
+    expect(handoffZone.text()).toContain('targets.pockets.selectedScopeHint')
+    expect(handoffZone.find('[data-testid="pockets-handoff-generation"]').exists()).toBe(true)
+
+    const tableZone = wrapper.get('[data-testid="pockets-table-zone"]')
+    expect(tableZone.text()).toContain('targets.pockets.tableScopeTitle')
+    expect(tableZone.text()).toContain('targets.pockets.tableScopeHint')
+  })
+
+  it('从残基页返回时按 pocket_id 恢复上次查看的口袋上下文', async () => {
+    routeState.query.pocket_id = 'pk-1'
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="pockets-restored-context"]').text()).toContain(
+      'targets.pockets.restoredHint'
+    )
+    expect(wrapper.get('[data-testid="pockets-selected-summary"]').text()).toContain(
+      'targets.pockets.selectedBadge'
+    )
+  })
+
+  it('点击口袋行进入残基页时带上项目上下文', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('.pocket-row-click').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith({
+      name: 'PocketResidues',
+      params: { pocketId: 'pk-1' },
+      query: { project_id: 'p-1' },
+    })
   })
 })

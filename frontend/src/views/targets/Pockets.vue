@@ -40,13 +40,19 @@
         data-testid="pockets-multiple-selected"
       />
 
-      <PocketHandoffBar
-        :pocket="selectedPocket"
-        :loading="contextLoading"
-        :ready="contextReady"
-        @generation="selectedPocket && goToGeneration(selectedPocket)"
-        @screening="selectedPocket && goToScreening(selectedPocket)"
-      />
+      <section class="pocket-scope" data-testid="pockets-handoff-zone">
+        <div class="pocket-scope__heading">
+          <h2>{{ t('targets.pockets.selectedScopeTitle') }}</h2>
+          <p>{{ t('targets.pockets.selectedScopeHint') }}</p>
+        </div>
+        <PocketHandoffBar
+          :pocket="selectedPocket"
+          :loading="contextLoading"
+          :ready="contextReady"
+          @generation="selectedPocket && goToGeneration(selectedPocket)"
+          @screening="selectedPocket && goToScreening(selectedPocket)"
+        />
+      </section>
 
       <AppEmptyState
         v-if="pockets.length === 0"
@@ -56,18 +62,31 @@
         :description="t('targets.pockets.emptyHint')"
       />
 
-      <a-table
-        :scroll="{ x: 'max-content' }"
-        v-else
-        class="pocket-table"
-        data-testid="pockets-table"
-        :columns="columns"
-        :data-source="pockets"
-        :loading="loading"
-        :pagination="false"
-        :custom-row="customRow"
-        row-key="id"
-      >
+      <section v-else class="pocket-scope" data-testid="pockets-table-zone">
+        <div class="pocket-scope__heading">
+          <h2>{{ t('targets.pockets.tableScopeTitle') }}</h2>
+          <p>{{ t('targets.pockets.tableScopeHint') }}</p>
+        </div>
+        <a-alert
+          v-if="restoredPocket"
+          class="pocket-alert"
+          type="info"
+          show-icon
+          data-testid="pockets-restored-context"
+          :message="t('targets.pockets.restoredHint', { rank: restoredPocket.rank ?? '-' })"
+        />
+        <a-table
+          :scroll="{ x: 'max-content' }"
+          class="pocket-table"
+          data-testid="pockets-table"
+          :columns="columns"
+          :data-source="pockets"
+          :loading="loading"
+          :pagination="false"
+          :custom-row="customRow"
+          :row-class-name="rowClassName"
+          row-key="id"
+        >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'rank'">
             <span class="pocket-rank">{{ record.rank ?? '-' }}</span>
@@ -105,6 +124,7 @@
           </template>
         </template>
       </a-table>
+      </section>
     </template>
   </main>
   <ResultDisclaimer />
@@ -171,6 +191,14 @@
   const selectionBroken = computed(
     () => rawPockets.value.filter((pocket) => pocket.selected).length > 1
   )
+  const focusedPocketId = computed(() => {
+    const raw = route.query?.pocket_id
+    const value = Array.isArray(raw) ? raw[0] : raw
+    return typeof value === 'string' ? value.trim() : ''
+  })
+  const restoredPocket = computed(
+    () => rawPockets.value.find((pocket) => pocket.id === focusedPocketId.value) ?? null
+  )
   const columns = computed(() => [
     { title: t('targets.pockets.rank'), key: 'rank', width: 80 },
     { title: t('targets.pockets.score'), key: 'score', width: 120 },
@@ -207,6 +235,10 @@
       class: 'pocket-row',
       onClick: () => handleRowClick(record)
     }
+  }
+
+  function rowClassName(record: PocketSummary): string {
+    return record.id === focusedPocketId.value ? 'pocket-row--focused' : ''
   }
 
   const contextLoading = ref(false)
@@ -323,6 +355,32 @@
     margin-bottom: @spacing-md;
   }
 
+  .pocket-scope {
+    margin-bottom: @spacing-lg;
+
+    & + & {
+      margin-top: @spacing-lg;
+    }
+  }
+
+  .pocket-scope__heading {
+    margin-bottom: @spacing-sm;
+
+    h2 {
+      margin: 0;
+      color: @text-primary;
+      font-size: @font-size-md;
+      font-weight: @font-weight-semibold;
+    }
+
+    p {
+      margin: @spacing-xs 0 0;
+      color: @text-tertiary;
+      font-size: @font-size-sm;
+      line-height: @line-height-base;
+    }
+  }
+
   .pocket-summary-bar {
     display: flex;
     flex-wrap: wrap;
@@ -345,6 +403,10 @@
   .pocket-table {
     :deep(.pocket-row) {
       cursor: pointer;
+    }
+
+    :deep(.pocket-row--focused > td) {
+      background: @accent-color-light;
     }
   }
 

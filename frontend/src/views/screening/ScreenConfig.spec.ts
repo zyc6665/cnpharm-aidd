@@ -574,6 +574,67 @@ describe('ScreenConfig input sources', () => {
     expect(pushMock).toHaveBeenCalledWith('/tasks/task-1/screening')
   })
 
+  it('U29 承接上游结果时突出展示文件名、所属项目、分子数与尚缺输入', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-pred-1',
+      filename: 'prediction-task-1-screening.csv',
+      molecule_count: '21'
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="screen-handoff-summary"]')
+    expect(summary.find('[data-testid="screen-handoff-filename"]').text()).toContain(
+      'prediction-task-1-screening.csv'
+    )
+    expect(summary.find('[data-testid="screen-handoff-project"]').text()).toContain('演示项目')
+    const countText = summary.find('[data-testid="screen-handoff-molecule-count"]').text()
+    expect(countText).toContain('screening.config.moleculeCountValue')
+    expect(countText).not.toContain('screening.config.moleculeCountUnknown')
+    expect(summary.find('[data-testid="screen-handoff-missing-receptor"]').exists()).toBe(true)
+    expect(summary.find('[data-testid="screen-handoff-missing-pocket"]').exists()).toBe(true)
+    expect(summary.find('[data-testid="screen-handoff-locate-missing"]').exists()).toBe(true)
+  })
+
+  it('U29 上游缺失项补齐后隐藏定位缺失输入按钮', async () => {
+    route.query = {
+      project_id: 'p1',
+      file_id: 'file-pred-1',
+      filename: 'prediction-task-1-screening.csv',
+      molecule_count: '5',
+      center_x: '10',
+      center_y: '20',
+      center_z: '30'
+    }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-handoff-locate-missing"]').exists()).toBe(true)
+    const vm = wrapper.vm as unknown as {
+      receptorSource: string
+      selectedStructureId: string
+      structures: Array<{ id: string; prepared_file_id?: string; structure_file_id?: string }>
+      vinaPocketCoordinates: { x: number | null; y: number | null; z: number | null }
+    }
+    vm.receptorSource = 'project'
+    vm.structures = [{ id: 's1', prepared_file_id: 'file-receptor' }]
+    vm.selectedStructureId = 's1'
+    await flushPromises()
+    // 受体来源 watcher 会清空旧口袋坐标；稳定后再填入中心坐标。
+    vm.vinaPocketCoordinates.x = 10
+    vm.vinaPocketCoordinates.y = 20
+    vm.vinaPocketCoordinates.z = 30
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="screen-handoff-missing-receptor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-handoff-missing-pocket"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-handoff-locate-missing"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="screen-handoff-missing"]').text()).toContain(
+      'screening.config.missingInputsNone'
+    )
+  })
+
   it('uploads every screening file with the current project_id', async () => {
     route.query = { project_id: 'p1' }
     submitToolTaskMock.mockResolvedValue({ id: 'task-with-project' })

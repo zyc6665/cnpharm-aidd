@@ -19,6 +19,7 @@ import type {
   PaginatedTargets,
   PocketResidueList,
   PocketSummary,
+  ProjectTargetLibrary,
   ProteinCreateInput,
   ProteinDetail,
   ProteinStructureDetail,
@@ -84,6 +85,10 @@ export const listStructures = (proteinId: string) =>
     undefined,
     READ_OPTIONS
   )
+
+/** GET /projects/{projectId}/targets/library（聚合查询：单次返回全部结构与口袋，避免 N+1） */
+export const getProjectTargetLibrary = (projectId: string) =>
+  get<ProjectTargetLibrary>(`/projects/${projectId}/targets/library`, undefined, READ_OPTIONS)
 
 /** GET /structures/{structureId}（含 pockets） */
 export const getStructure = (structureId: string) =>

@@ -9,7 +9,10 @@
     </AppPageHeader>
 
     <a-tabs v-model:activeKey="activeTab" class="system-tabs">
-      <a-tab-pane key="overview" :tab="t('admin.systemOverview')">
+      <!-- 只读监控：服务健康、运行统计与运行环境都在这里，与可修改的配置分开。 -->
+      <a-tab-pane key="monitoring" :tab="t('admin.systemMonitoring')">
+        <div class="system-monitoring" data-testid="system-monitoring">
+        <div class="system-section-label">{{ t('admin.systemMonitoringReadonly') }}</div>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :xl="14">
             <a-card :title="t('admin.systemInfo')" :loading="loading">
@@ -60,7 +63,8 @@
           </a-col>
         </a-row>
 
-        <a-card class="health-card" title="运行健康" :loading="loading">
+        <div class="system-section-label">{{ t('admin.serviceHealth') }}</div>
+        <a-card class="health-card" :title="t('admin.serviceHealth')" :loading="loading">
           <div v-if="systemHealth" class="health-panel">
             <div class="health-overall">
               <a-tag :color="healthStatusColor(systemHealth.status)">
@@ -96,6 +100,7 @@
             :description="t('admin.emptyHealthHint')"
           />
         </a-card>
+        </div>
       </a-tab-pane>
 
       <a-tab-pane key="resources" :tab="t('admin.resourceWorkers')">
@@ -253,10 +258,19 @@
         </a-card>
       </a-tab-pane>
 
-      <a-tab-pane key="config" :tab="t('admin.configSnapshot')">
-        <a-card :loading="loading">
-          <AppRawJson :value="systemConfig ?? {}" :title="t('admin.systemConfig')" test-id="admin-system-config-raw" />
-        </a-card>
+      <a-tab-pane key="config" :tab="t('admin.systemConfig')">
+        <div class="system-config" data-testid="system-config">
+          <a-alert
+            class="config-hint"
+            type="info"
+            show-icon
+            :message="t('admin.systemConfigHintTitle')"
+            :description="t('admin.systemConfigHint')"
+          />
+          <a-card :loading="loading">
+            <AppRawJson :value="systemConfig ?? {}" :title="t('admin.configSnapshot')" test-id="admin-system-config-raw" />
+          </a-card>
+        </div>
       </a-tab-pane>
     </a-tabs>
 
@@ -304,7 +318,7 @@ import type {
 
 const { t } = useI18n()
 
-const activeTab = ref('overview')
+const activeTab = ref('monitoring')
 const loading = ref(false)
 const systemInfo = ref<SystemInfo | null>(null)
 const systemStats = ref<SystemStats | null>(null)
@@ -443,8 +457,25 @@ onMounted(() => {
     }
   }
 
+  .system-monitoring {
+    display: grid;
+    gap: @spacing-md;
+  }
+
+  .system-section-label {
+    margin-top: @spacing-xs;
+    color: @text-color-light-tertiary;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-semibold;
+    letter-spacing: 0.06em;
+  }
+
+  .config-hint {
+    margin-bottom: @spacing-md;
+  }
+
   .health-card {
-    margin-top: @spacing-md;
+    margin-top: 0;
   }
 
   .quota-card {

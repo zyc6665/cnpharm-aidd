@@ -2,7 +2,23 @@
   <main class="compound-detail-page">
     <AppPageHeader :title="compoundTitle" :subtitle="t('compounds.detail.subtitle')">
       <template #actions>
-        <a-space>
+        <a-space wrap>
+          <span
+            v-if="sourceLabel"
+            class="compound-provenance"
+            data-testid="compound-source"
+          >
+            {{ sourceLabel }}
+          </span>
+          <router-link v-if="projectId" :to="`/projects/${projectId}`">
+            <a-button data-testid="compound-project-link">{{ t('compounds.detail.projectLink') }}</a-button>
+          </router-link>
+          <router-link v-if="candidateSetId" :to="candidateSetRoute">
+            <a-button data-testid="compound-back-candidate-set">{{ t('compounds.detail.backToCandidateSet') }}</a-button>
+          </router-link>
+          <router-link v-if="candidateId" :to="candidateRoute">
+            <a-button data-testid="compound-back-candidate">{{ t('compounds.detail.backToCandidate') }}</a-button>
+          </router-link>
           <a-button :loading="loading" data-testid="compound-refresh" @click="loadCompound">
             {{ t('common.refresh') }}
           </a-button>
@@ -201,6 +217,30 @@
    * 取不到时「返回数据资产」按钮不渲染，避免生成 `/projects//assets` 死链。
    */
   const projectId = computed(() => String(route.query.project_id || ''))
+  const candidateSetId = computed(() => String(route.query.candidate_set_id || ''))
+  const candidateSetName = computed(() => String(route.query.candidate_set_name || ''))
+  const candidateId = computed(() => String(route.query.candidate_id || ''))
+  const candidateSetRoute = computed(() =>
+    candidateSetId.value ? `/candidate-sets/${encodeURIComponent(candidateSetId.value)}` : ''
+  )
+  const candidateRoute = computed(() => {
+    if (!candidateId.value) return ''
+    const params = new URLSearchParams()
+    if (projectId.value) params.set('project_id', projectId.value)
+    if (candidateSetId.value) params.set('set_id', candidateSetId.value)
+    if (candidateSetName.value) params.set('set_name', candidateSetName.value)
+    const query = params.toString()
+    return `/candidates/${encodeURIComponent(candidateId.value)}${query ? `?${query}` : ''}`
+  })
+  const sourceLabel = computed(() => {
+    if (candidateSetId.value) {
+      return t('compounds.detail.sourceCandidateSet', {
+        name: candidateSetName.value || candidateSetId.value
+      })
+    }
+    if (candidateId.value) return t('compounds.detail.sourceCandidate')
+    return ''
+  })
 
   const loading = ref(false)
   const loadError = ref(false)
@@ -319,6 +359,12 @@
 
   .compound-alert {
     margin-bottom: @spacing-lg;
+  }
+
+  .compound-provenance {
+    align-self: center;
+    color: @text-secondary;
+    font-size: @font-size-sm;
   }
 
   .compound-summary {
