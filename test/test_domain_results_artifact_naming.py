@@ -37,6 +37,8 @@ async def naming_db() -> AsyncSession:
         ("Prepared structure", "结构准备", "EGFR 激酶域 · 结构准备"),
         ("predicted structure", "预测结构", "EGFR 激酶域 · 预测结构"),
         ("prepared.pdb", "结构准备", "EGFR 激酶域 · 结构准备"),
+        ("predicted_structure", "预测结构", "EGFR 激酶域 · 预测结构"),
+        ("prepared_structure", "结构准备", "EGFR 激酶域 · 结构准备"),
         ("EGFR 3HTB 野生型", "结构准备", "EGFR 3HTB 野生型"),
     ],
 )

@@ -154,8 +154,11 @@ _GENERIC_STRUCTURE_ARTIFACT_NAMES = frozenset(
     {
         "",
         "prepared structure",
+        "prepared_structure",
         "predicted structure",
+        "predicted_structure",
         "protein structure",
+        "protein_structure",
         "prepared.pdb",
         "predicted.pdb",
         "structure.pdb",
