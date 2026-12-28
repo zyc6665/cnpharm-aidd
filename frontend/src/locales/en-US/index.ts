@@ -237,7 +237,7 @@ export default {
     goodAfternoon: 'Good afternoon',
     goodEvening: 'Good evening',
     recentTasks: 'Recent Tasks',
-    noRecentTasks: 'No tasks yet. Start your first computation.',
+    noRecentTasks: 'No task records',
     startFirst: 'Browse Tools',
     quickActions: 'Quick Actions',
     newWorkflow: 'New Workflow',
@@ -251,8 +251,8 @@ export default {
     title: 'Home',
     badge: 'AI-Powered Scientific Computing',
     hero: {
-      title: 'From target to lead compound,\nin one workspace',
-      description: 'Pocket identification, virtual screening, molecular docking, ADMET prediction — all computational steps orchestrated, executed, and traced on one platform',
+      title: 'Integrated Platform for\nEarly Drug Discovery',
+      description: 'Unified orchestration, scheduling, and traceability for pocket identification, virtual screening, molecular docking, molecule generation, and ADMET prediction.',
       cta: 'Sign In',
       secondary: 'Browse Tools',
       loginHint: 'Sign in to submit tasks and view results; browsing the tool catalog does not require signing in.',
@@ -261,7 +261,7 @@ export default {
     values: {
       reproducible: {
         title: 'Reproducible',
-        desc: 'Full input chain tracing, versioned workflows, immutable artifacts — every computation is auditable.',
+        desc: 'Input snapshots, versioned workflows, and immutable output artifacts ensure auditable reproducibility.',
       },
       composable: {
         title: 'Composable',
@@ -269,7 +269,7 @@ export default {
       },
       trusted: {
         title: 'Trusted',
-        desc: 'GPU scheduling, file deduplication, access control — production infrastructure for research computing.',
+        desc: 'Unified compute scheduling, deduplicated storage, and role-based access control for enterprise research.',
       },
     },
     capabilities: {
@@ -278,7 +278,7 @@ export default {
     },
     platform: {
       title: 'Open Platform',
-      desc: 'Tools, images and runtimes are managed in one place, with task scheduling and result traceability closed inside the same platform.',
+      desc: 'Unified management of compute tools, container images, runtimes, scheduling, and result traceability.',
       cta: 'Get Started',
     },
     workflow: {
@@ -292,11 +292,11 @@ export default {
       items: {
         gpu: {
           title: 'GPU Acceleration',
-          description: 'NVIDIA GPU accelerated computing for faster processing'
+          description: 'Heterogeneous accelerator scheduling including Hygon DCU for high-throughput compute'
         },
         cloud: {
-          title: 'Cloud Processing',
-          description: 'No local installation required, access anywhere anytime'
+          title: 'On-Premises Offline',
+          description: 'Deployed in the enterprise intranet with browser access; data stays on-premises'
         },
         api: {
           title: 'API Integration',
@@ -310,13 +310,13 @@ export default {
     },
     tools: {
 
-      title: 'Popular Tools',
-      subtitle: 'Most popular computational tools',
+      title: 'Common Tools',
+      subtitle: 'Built-in compute and analysis tools',
       viewAll: 'View All Tools'
     },
     cta: {
-      title: 'Start Your Research Today',
-      description: 'Sign in to use the platform core features and begin your computational biology journey',
+      title: 'Get Started',
+      description: 'Sign in to create projects, submit compute tasks, and manage research results.',
       button: 'Sign In'
     }
   },
@@ -1393,7 +1393,7 @@ export default {
       runReport: 'Run Report'
     },
     title: 'Tools',
-    subtitle: 'Discover and use powerful computational biology tools',
+    subtitle: 'Browse and run platform compute tools',
     detail: 'Tool Detail',
     list: 'Tool List',
     search: 'Search tools...',
@@ -1798,7 +1798,7 @@ export default {
     },
     candidatesPage: {
       title: 'Candidates',
-      subtitle: 'Candidates and candidate sets are managed here (M3 domain), moved out of the data assets tabs',
+      subtitle: 'Manage project candidates and candidate sets',
       backToAssets: 'Back to data assets'
     }
   },
@@ -2019,9 +2019,9 @@ export default {
   // Decisions (P-39)
   decisions: {
     title: 'Decision Records',
-    subtitle: 'Review the evidence behind every "who moves forward" call, by decision point',
+    subtitle: 'Review candidate selection records and rationale by decision point',
     backToProject: 'Back to project overview',
-    appendOnlyNotice: 'Decision records are append-only: they cannot be edited or deleted',
+    appendOnlyNotice: 'Decision records are immutable once created and cannot be edited or deleted',
     appendOnlyDescription:
       'If something needs correcting, append a new decision record with the reason; the history stays intact.',
     create: 'Record a decision',
@@ -2088,7 +2088,7 @@ export default {
     },
     empty: {
       title: 'No decision records in this project yet',
-      hint: 'Every "who moves forward" call deserves a record: capture the decision point, the selected/excluded lists and the reason, so later reviews have something to stand on.',
+      hint: 'Record the decision point, selected/excluded lists, and rationale for future review and archiving.',
       create: 'Record the first decision'
     },
     drawer: {
@@ -2139,7 +2139,7 @@ export default {
   design: {
     pipeline: {
       title: 'Design Pipeline',
-      subtitle: 'Advance from target structure to candidate molecules, with upstream readiness visible at every step',
+      subtitle: 'Standard design workflow covering target structures, pocket detection, molecule generation, and evaluation',
       projectPlaceholder: 'Select project',
       continueFlow: 'Continue design flow',
       hideFlow: 'Hide flow',
@@ -2221,7 +2221,7 @@ export default {
     },
     runs: {
       title: 'Design Runs',
-      subtitle: 'Molecule generation, peptide design, property prediction, virtual screening and MD runs you and your team launched here',
+      subtitle: 'Task records for molecule generation, peptide design, property prediction, virtual screening, and MD',
       newRun: 'New design run',
       continueFlow: 'Continue design flow',
       nextStep: 'Next step',
@@ -3178,19 +3178,19 @@ export default {
       cnnScoringNone: 'none (disable CNN)',
       device: 'Compute device',
       deviceAuto: 'auto',
-      deviceGpu: 'gpu (CUDA / DCU)',
+      deviceGpu: 'gpu (accelerator)',
       deviceCpu: 'cpu (CPU only)',
       outputPoses: 'Output poses',
       outputPosesBest: 'Best pose only (Top-1)',
       outputPosesAll: 'Keep all passing poses (up to n_poses)',
       outputPosesHint: 'Keep Top-1 for library screening; keep all poses for single-ligand or template inspection to compare binding modes in 3D.',
       outputPosesAllLibraryHint: 'With "all poses" in library screening, result rows can reach molecules × n_poses. Confirm downstream volume is acceptable.',
-      deviceHint: 'On Hygon DCU or CUDA-less nodes GNINA falls back to --no_gpu automatically or when cpu is selected, which is much slower.',
+      deviceHint: 'On Hygon DCU or nodes without compatible accelerators, GNINA falls back to --no_gpu automatically or when cpu is selected, which is significantly slower.',
       autoboxAdd: 'Autobox padding autobox_add (Å)',
       templateLigand: 'Template / reference ligand file',
       templateLigandHint: 'Required. .sdf or .mol; use a template ligand with 3D coordinates.',
       referenceLigand: '3D reference ligand file (optional)',
-      referenceLigandHint: 'Must be a 3D co-crystal or bound pose (.sdf/.mol) in the receptor coordinate frame; do not upload unaligned PubChem/RDKit conformers.',
+      referenceLigandHint: 'Must be a 3D co-crystal or bound pose (.sdf/.mol) in the receptor coordinate frame; unaligned generic 3D conformers fail coordinate validation.',
       templateMode: 'Template mode',
       templateModeMcs: 'MCS core constraint',
       templateModeShape: 'Shape overlay',
@@ -3413,7 +3413,7 @@ export default {
       proteinUploadLabel: 'Complex protein (PDB)',
       proteinUploadButton: 'Upload PDB file',
       proteinUploadedTag: 'Protein uploaded: {name}',
-      proteinUploadAlert: 'Best for prepared PDBs or complete AlphaFold / Boltz-2 predicted structures. Raw RCSB crystal PDBs (missing heavy atoms, AltLocs, non-standard residues) should go through Target Protein Preparation first.',
+      proteinUploadAlert: 'Recommended for prepared PDBs or complete Boltz-2 predicted structures. Raw crystal PDBs (missing heavy atoms, AltLocs, non-standard residues) should go through Target Protein Preparation first.',
       proteinInspectionWarningTitle: 'Raw crystal PDB features detected — Target Protein Preparation is strongly recommended',
       proteinInspectionWarningDesc: 'The uploaded PDB contains: {issues}. Submitting directly may silently strip co-crystallized ligands/ions or break topology due to alternate conformations. Please run Target Protein Preparation first.',
       proteinIssueHetatm: 'non-water HETATM records (co-crystallized ligands/ions)',
@@ -4126,8 +4126,8 @@ export default {
     // Audit log
     audit: {
       title: 'Audit Log',
-      subtitle: 'Search the append-only evidence trail by actor, action, result and resource type',
-      appendOnlyNotice: 'This log is append-only: no record can be modified or deleted',
+      subtitle: 'Search audit records by actor, action, result, and resource type',
+      appendOnlyNotice: 'Audit records are immutable and cannot be modified or deleted',
       detailNotice: 'Audit details are shown verbatim — never write credentials into them',
       loadError: 'Failed to load audit logs. Retry later or ask operations to check the backend service.',
       retryLoad: 'Retry',
@@ -4146,7 +4146,7 @@ export default {
       createdAt: 'Time',
       target: 'Target',
       ip: 'Source IP',
-      appendOnly: 'Append-only'
+      appendOnly: 'Immutable'
     },
     // Dashboard
     todayNew: 'New Today',

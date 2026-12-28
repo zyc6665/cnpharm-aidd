@@ -233,7 +233,7 @@
                   <a-form-item label="需要 GPU">
                     <a-switch v-model:checked="formState.gpu_required" />
                     <span class="switch-label">
-                      {{ formState.gpu_required ? '申请 nvidia.com/gpu' : '仅 CPU' }}
+                      {{ formState.gpu_required ? '申请加速卡' : '仅 CPU' }}
                     </span>
                   </a-form-item>
                 </a-col>

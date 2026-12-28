@@ -85,7 +85,7 @@ export default {
     title: '当前项目',
     placeholder: '选择项目',
     allProjects: '全部项目',
-    hint: '选了项目之后，这里会列出它的总览、靶点、任务与结果入口。',
+    hint: '选择项目后显示总览、靶点、任务与结果入口。',
     overview: '项目总览',
     targets: '靶点与结构',
     workflow: '自定义编排',
@@ -133,7 +133,7 @@ export default {
   downloads: {
     title: '下载记录',
     hint: '记录本次登录期间触发的下载；失败项可在此重试。',
-    empty: '本次会话还没有触发过下载',
+    empty: '本次会话暂无下载记录',
     clearFinished: '清除已完成',
     status: {
       pending: '准备中',
@@ -164,13 +164,13 @@ export default {
     noActiveProjects: '当前没有进行中的项目，已归档项目列在下方',
     continueResearch: '继续研究',
     openProject: '项目总览',
-    emptyProjects: '还没有研究项目',
+    emptyProjects: '暂无研究项目',
     emptyProjectsHint: '新建项目后即可在项目内管理靶点、化合物、任务与结果；所有产出都归属于项目。',
     todoTitle: '我的待办',
     todoHint: '需要你关注的任务，点卡片直达对应列表',
     todo: {
       running: '排队 / 运行中',
-      runningHint: '还没出结果的任务',
+      runningHint: '执行中的任务',
       attention: '失败 / 超时待处理',
       attentionHint: '执行侧出错，需要重试或排查',
       results: '已完成待查看',
@@ -236,7 +236,7 @@ export default {
     goodAfternoon: '下午好',
     goodEvening: '晚上好',
     recentTasks: '最近任务',
-    noRecentTasks: '还没有任务，开始你的第一个计算',
+    noRecentTasks: '暂无任务记录',
     startFirst: '浏览工具',
     quickActions: '快速操作',
     newWorkflow: '新建工作流',
@@ -250,8 +250,8 @@ export default {
     title: '首页',
     badge: 'AI 驱动的科学计算平台',
     hero: {
-      title: '从靶点到先导化合物，\n一个工作台完成',
-      description: '口袋识别、虚拟筛选、分子对接、ADMET 预测——所有计算环节在同一平台上编排、执行、追溯',
+      title: '早期药物研发\n一体化计算平台',
+      description: '集成口袋识别、虚拟筛选、分子对接、分子生成与 ADMET 预测，支持统一编排、调度与全流程追溯。',
       cta: '立即登录',
       secondary: '浏览工具',
       loginHint: '登录后可提交任务、查看结果；浏览工具目录无需登录。',
@@ -260,7 +260,7 @@ export default {
     values: {
       reproducible: {
         title: '可复现',
-        desc: '完整的输入链追溯、版本化工作流、不可变制品——每一次计算都有据可查',
+        desc: '固化输入快照、工作流版本与不可变输出产物，支持每次计算的结果复核与追溯。',
       },
       composable: {
         title: '可编排',
@@ -268,21 +268,21 @@ export default {
       },
       trusted: {
         title: '可信任',
-        desc: 'GPU 调度、文件去重、权限控制——为科研计算打造的生产级基础设施',
+        desc: '统一算力调度、文件去重存储与细粒度权限控制，满足企业内网科研计算要求。',
       },
     },
     capabilities: {
       title: 'AIDD 全流程覆盖',
-      subtitle: '沿着药物发现管线，从靶点分析到先导优化，每个阶段都有工具支撑',
+      subtitle: '覆盖靶点分析、结构预测、分子生成、虚拟筛选与先导优化各阶段计算工具。',
     },
     platform: {
       title: '开放平台',
-      desc: '计算工具、镜像与运行环境统一纳管，任务调度与结果追溯都在同一平台内闭环',
+      desc: '统一纳管计算工具、镜像与运行环境，实现任务调度、日志监控与结果追溯一体化管理。',
       cta: '开始使用',
     },
     workflow: {
       title: '平台功能',
-      subtitle: '沿着 AIDD 流程打通从口袋识别到先导优化的核心计算环节',
+      subtitle: '覆盖从口袋识别到先导优化的核心计算环节。',
       items: workflowSteps
     },
     features: {
@@ -291,15 +291,15 @@ export default {
       items: {
         gpu: {
           title: 'GPU 加速',
-          description: '支持 NVIDIA GPU 加速计算，大幅提升处理速度'
+          description: '支持海光 DCU 等异构加速卡调度，提升计算吞吐效率'
         },
         cloud: {
-          title: '云端处理',
-          description: '无需本地安装，随时随地访问使用'
+          title: '内网离线部署',
+          description: '部署于企业内网，浏览器直连使用，数据不出内网'
         },
         api: {
           title: 'API 集成',
-          description: '提供完整的 RESTful API，轻松集成到您的工作流'
+          description: '提供标准 RESTful API，支持与现有研发流程集成'
         },
         security: {
           title: '数据安全',
@@ -309,23 +309,23 @@ export default {
     },
     tools: {
 
-      title: '热门工具',
-      subtitle: '最受欢迎的计算工具',
+      title: '常用工具',
+      subtitle: '平台内置计算与分析工具',
       viewAll: '查看全部工具'
     },
     cta: {
-      title: '立即开始您的研究',
-      description: '登录后即可使用平台基础功能，开启计算生物学之旅',
+      title: '开始使用',
+      description: '登录后可创建项目、提交计算任务并管理研发结果。',
       button: '立即登录'
     }
   },
 
   workflow: {
     guided: {
-      noProtein: '该靶点下还没有蛋白，请先在「靶点与结构」添加蛋白序列。',
+      noProtein: '该靶点暂无蛋白序列，请先在「靶点与结构」中添加。',
       structureNote: '就地提交 Boltz-2 结构预测，完成后自动进入口袋预测。',
       goStructureDetail: '去结构详情',
-      noStructure: '还没有可用结构，请先完成结构预测。',
+      noStructure: '暂无可用结构，请先完成结构预测或导入。',
       pocketNote: '就地预测口袋并「选定」一个作为设计起点，完成后自动进入分子生成。',
       goPocketManage: '去口袋页批量管理',
       actionFailed: '操作失败'
@@ -663,7 +663,7 @@ export default {
         },
         waitingInput: {
           title: '等待输入连线',
-          detail: '当前节点声明了必需输入，但还没有配置可用的输入来源。'
+          detail: '当前节点缺少必需输入来源，请完成输入配置。'
         },
         invalidFileExtension: {
           title: '输入文件格式不匹配',
@@ -695,7 +695,7 @@ export default {
         },
         failed: {
           title: '节点任务失败',
-          detail: '请先检查任务日志、参数或输入文件，再决定是否重新运行。'
+          detail: '请检查任务日志、参数及输入文件后重试。'
         },
         invalidated: {
           title: '节点需要重新运行',
@@ -727,7 +727,7 @@ export default {
       inputBindingUploading: '上传中',
       inputBindingHint:
         '这里的取值与「运行配置」里的同名输入是同一个：输入节点在运行时就是从这里取文件，两处改一处即生效。',
-      inputBindingNoArtifact: '项目里还没有与该输入兼容的产物，可以先上传一个，或先在项目里产出。',
+      inputBindingNoArtifact: '项目内暂无兼容产物，可上传文件或由上游任务生成。',
       inputBindingUnresolved: '没有找到该输入节点对应的工作流输入需求，请检查它与下游工具的连线。',
       nodeParameters: '节点参数',
       runWorkflow: '运行工作流',
@@ -765,7 +765,7 @@ export default {
       downloadResult: '下载',
       outputFiles: '输出文件',
       downloadOutput: '下载输出',
-      noOutputFiles: '当前还没有可下载的输出文件'
+      noOutputFiles: '暂无可下载的输出文件'
     },
     controlNodes: {
       title: '流程控制',
@@ -843,7 +843,7 @@ export default {
       canceled: '已取消'
     },
     groups: {
-      empty: '当前还没有可用分组',
+      empty: '暂无可用分组',
       noTools: '当前分组下暂时没有可用工具',
       descriptionFallback: '这个分组正在等待管理员补充分组说明。',
       toolCount: '{count} 个工具',
@@ -884,8 +884,8 @@ export default {
     artifacts: {
       currentGroup: '当前分组产物',
       recentGroup: '我的最近产物',
-      emptyCurrentGroup: '当前分组还没有可复用产物',
-      emptyRecent: '你还没有可复用的历史输出文件',
+      emptyCurrentGroup: '当前分组暂无可复用产物',
+      emptyRecent: '暂无可复用的历史输出文件',
       ungroupedGroup: '未分组工具',
       locatePath: '定位到表单',
       taskLabel: '任务',
@@ -1071,8 +1071,8 @@ export default {
       loading: '正在加载项目结构…',
       loadFailed: '结构列表加载失败',
       retry: '重新加载',
-      empty: '项目中还没有结构',
-      emptyHint: '可以先导入结构文件；如果还没有蛋白，请先创建靶点并录入首条蛋白。',
+      empty: '项目内暂无蛋白结构',
+      emptyHint: '可直接导入结构文件；若未录入蛋白，请先创建靶点并添加序列。',
       goImport: '去导入结构',
       goAddProtein: '去录入蛋白',
       goCreateTarget: '去新建靶点',
@@ -1135,8 +1135,8 @@ export default {
       title: '蛋白与结构',
       loading: '正在加载蛋白与结构…',
       loadFailed: '该靶点的蛋白与结构加载失败',
-      noProteins: '该靶点还没有蛋白',
-      noStructures: '该蛋白还没有结构',
+      noProteins: '该靶点暂无蛋白序列',
+      noStructures: '该蛋白暂无结构',
       proteinLoadFailed: '该蛋白的结构加载失败',
       partialWarning: '部分蛋白的结构未能加载，请重试。',
       expand: '展开',
@@ -1145,7 +1145,7 @@ export default {
     list: {
       title: '靶点与结构',
       subtitle: '管理项目下的靶点、蛋白序列与结构',
-      empty: '还没有靶点，先创建一个',
+      empty: '暂无靶点，请先创建',
       emptyHint: '创建靶点后即可添加蛋白序列并发起结构预测。',
       create: '新建靶点',
       createTitle: '新建靶点',
@@ -1184,7 +1184,7 @@ export default {
       subtitle: '靶点信息与蛋白列表',
       info: '靶点信息',
       proteins: '蛋白（{count}）',
-      empty: '该靶点还没有蛋白，先添加一条序列',
+      empty: '该靶点暂无蛋白，请添加序列',
       addProtein: '新增蛋白',
       addProteinTitle: '新增蛋白',
       addSuccess: '蛋白已添加',
@@ -1209,7 +1209,7 @@ export default {
       seqLength: '序列长度',
       currentVersion: '当前版本',
       structures: '结构（{count}）',
-      structuresEmpty: '该蛋白还没有结构，先发起预测或导入结构',
+      structuresEmpty: '该蛋白暂无结构，请发起预测或导入结构',
       structuresLoadFailed: '结构列表加载失败',
       predict: '结构预测',
       importStructure: '导入结构',
@@ -1286,7 +1286,7 @@ export default {
       sha256: 'SHA-256',
       taskId: '任务 ID',
       pockets: '口袋（{count}）',
-      pocketsEmpty: '该结构还没有口袋，可先预测口袋',
+      pocketsEmpty: '该结构暂无口袋，可先执行口袋预测',
       predictPockets: '预测口袋',
       pocketsSubmitted: '口袋预测任务已提交',
       pocketsFailed: '口袋预测任务提交失败',
@@ -1300,7 +1300,7 @@ export default {
     pockets: {
       title: '口袋列表',
       subtitle: '按评分排序的候选口袋',
-      empty: '该结构还没有口袋，先预测一次口袋',
+      empty: '该结构暂无口袋，请先执行口袋预测',
       emptyHint: '口袋预测完成后会在这里按评分排序展示。',
       rank: '排名',
       score: '评分',
@@ -1328,7 +1328,7 @@ export default {
     residues: {
       title: '口袋残基',
       subtitle: '口袋内的关键残基与贡献度',
-      empty: '该口袋还没有残基记录',
+      empty: '该口袋暂无残基记录',
       chain: '链',
       residueSeq: '残基序号',
       residueName: '残基名',
@@ -1389,7 +1389,7 @@ export default {
       runReport: '运行报告'
     },
     title: '工具',
-    subtitle: '发现和使用强大的计算生物学工具',
+    subtitle: '浏览与调用平台计算工具',
     detail: '工具详情',
     list: '工具列表',
     search: '搜索工具...',
@@ -1504,7 +1504,7 @@ export default {
     projectForbidden: '当前账号无权访问该项目，请重新选择项目。',
     projectArtifactsLoadFailed: '项目产物加载失败，请稍后重试。',
     projectListLoadFailed: '项目列表加载失败。',
-    noCompatibleArtifact: '项目里还没有与该输入兼容的产物：可以直接上传文件，或先在项目里产出该类型产物。',
+    noCompatibleArtifact: '项目内暂无兼容产物，可上传文件或先在项目内生成该类型产物。',
     libraryMoleculePlaceholder: '从库中选择一个分子使用',
     libraryMoleculeHint: '这是多分子库；选中一个分子后会物化为单条 SDF 并作为本输入。',
     libraryMoleculeLoadFailed: '无法读取该库的分子表，请确认标准化产物完整。',
@@ -1762,11 +1762,11 @@ export default {
       }
     },
     empty: {
-      compounds: '项目内还没有化合物，可先批量导入',
-      proteins: '项目内还没有蛋白结构产物',
-      datasets: '项目内还没有数据集',
-      candidates: '项目内还没有候选物',
-      candidateSets: '项目内还没有候选集'
+      compounds: '项目内暂无化合物，可批量导入',
+      proteins: '项目内暂无蛋白结构产物',
+      datasets: '项目内暂无数据集',
+      candidates: '项目内暂无候选物',
+      candidateSets: '项目内暂无候选集'
     },
     emptyHint: {
       assets: '这里汇总项目内的化合物、蛋白结构与数据集；可先批量导入化合物，或新增单个分子。',
@@ -1783,7 +1783,7 @@ export default {
     },
     candidatesPage: {
       title: '候选物',
-      subtitle: '候选物与候选集集中在此管理（M3 域），已从数据资产页签移出',
+      subtitle: '项目内候选物与候选集管理',
       backToAssets: '返回数据资产'
     }
   },
@@ -1830,7 +1830,7 @@ export default {
       relatedResult: '查看结果详情',
       noRelatedTask: '未关联任务',
       relatedResults: '相关计算结果',
-      noRelatedResults: '还没有用过这个候选物的任务——从设计页提交任务时选中它即可'
+      noRelatedResults: '暂无关联此候选物的任务，可在设计页提交任务时选择该候选物'
     },
     resultColumns: {
       name: '任务',
@@ -1851,7 +1851,7 @@ export default {
       clear: '清空',
       exportCsv: '导出 CSV',
       pickHint: '从左侧候选物列表中选择要对比的对象',
-      empty: '还没有选择候选物',
+      empty: '未选择候选物',
       rowHeader: '性质',
       exportEmpty: '没有可导出的对比数据'
     },
@@ -1887,7 +1887,7 @@ export default {
       conflictTitle: '候选集已被他人修改',
       conflictDescription: '当前服务端版本为 v{version}，请刷新后重试',
       conflictRefresh: '刷新数据',
-      empty: '候选集还没有成员',
+      empty: '候选集暂无成员',
       errors: {
         load: '候选集加载失败',
         loadItems: '候选集成员加载失败',
@@ -1987,7 +1987,7 @@ export default {
         entityId: '实体 ID'
       }
     },
-    empty: '项目内还没有已完成的结果',
+    empty: '项目内暂无已完成结果',
     emptyHint: '运行工具或工作流任务后，完成的结果会自动汇总到这里。',
     goTools: '去工具页',
     clearFilter: '清除筛选',
@@ -2002,9 +2002,9 @@ export default {
   // 决策记录（P-39）
   decisions: {
     title: '决策记录',
-    subtitle: '按决策点回看每一次「选谁往下走」的判断依据',
+    subtitle: '按决策节点查询候选物筛选记录与判断依据',
     backToProject: '返回项目总览',
-    appendOnlyNotice: '决策记录只追加，不可修改、不可删除',
+    appendOnlyNotice: '决策记录仅支持新增，不可修改或删除',
     appendOnlyDescription: '如需更正，请追加一条新的决策记录并说明原因，历史记录会一并保留。',
     create: '记录一次决策',
     filterPoint: '按决策点筛选',
@@ -2069,8 +2069,8 @@ export default {
       }
     },
     empty: {
-      title: '本项目还没有决策记录',
-      hint: '每次「选谁往下走」的判断都值得留档：记下决策点、入选/淘汰名单与理由，复盘时才有据可依。',
+      title: '当前项目暂无决策记录',
+      hint: '记录决策节点、入选/淘汰名单与判断理由，便于后续复核与归档。',
       create: '记录第一条决策'
     },
     drawer: {
@@ -2108,7 +2108,7 @@ export default {
     },
     errors: {
       loadDecisions: '决策记录加载失败',
-      loadDecisionsHint: '决策记录只追加、不会被删除，重新加载即可看到历史记录。',
+      loadDecisionsHint: '决策记录不可删除，重新加载后可查看历史记录。',
       retry: '重试',
       loadStage: '项目阶段加载失败',
       createDecision: '决策提交失败'
@@ -2119,13 +2119,13 @@ export default {
   design: {
     pipeline: {
       title: '设计流程',
-      subtitle: '从靶点结构一路推进到候选分子，每一步都看得见上游是否就绪',
+      subtitle: '覆盖靶点结构、口袋识别、分子生成与评估的标准设计流程',
       projectPlaceholder: '选择项目',
       continueFlow: '继续设计流程',
       hideFlow: '收起流程',
       advanced: '高级：自定义工作流',
       loadError: '设计流程加载失败',
-      noProject: '还没有项目，先创建一个项目',
+      noProject: '暂无项目，请先创建项目',
       goProjects: '返回工作台',
       nextHint: '下一步：{stage}',
       viewStage: '查看',
@@ -2141,8 +2141,8 @@ export default {
       }
     },
     upstream: {
-      missingStructure: '该蛋白还没有结构，先在下方就地预测一个',
-      missingPocket: '该结构还没有「已选定」的口袋，先预测并选定一个'
+      missingStructure: '该蛋白暂无结构，可在下方发起结构预测',
+      missingPocket: '该结构暂无已选定口袋，请先预测并选定'
     },
     modelSelect: {
       label: '模型',
@@ -2201,12 +2201,12 @@ export default {
     },
     runs: {
       title: '设计任务',
-      subtitle: '你和团队在这个平台上跑过的分子生成、多肽设计、性质预测、虚拟筛选与分子动力学任务',
+      subtitle: '分子生成、多肽设计、性质预测、虚拟筛选与分子动力学任务记录',
       newRun: '新建设计任务',
       continueFlow: '继续设计流程',
       nextStep: '下一步',
       loadError: '设计任务加载失败',
-      empty: '还没有设计任务，从「继续设计流程」开始',
+      empty: '暂无设计任务，可从「继续设计流程」创建',
       openResult: '查看结果',
       openDetail: '任务详情',
       columns: {
@@ -2277,13 +2277,13 @@ export default {
       selectStructureFirst: '请先在上方选择蛋白结构，再选取项目已有口袋。',
       project: '项目',
       projectPlaceholder: '请选择项目（结果会归档到这个项目）',
-      needProject: '请先选择项目，生成结果需要归档到项目里',
+      needProject: '请先选择项目，生成结果将归档至所选项目',
       structureFile: '蛋白结构',
       pocketFile: '口袋文件',
       pocketFileHint: '用于取口袋中心与半径，如口袋预测产出的 pocket0.pdb 或蛋白-口袋残基复合物',
       refLigandFile: '参考配体结构',
       refLigandHint: '上传共晶或已知活性配体（.sdf / .mol / .mol2 / .pdb），自动以配体几何中心定口袋。',
-      refLigandUnreadable: '没能从参考配体中解析出三维坐标，请确认文件包含 3D 原子坐标',
+      refLigandUnreadable: '未能从参考配体文件中解析出 3D 坐标，请确认文件包含三维原子坐标',
       refLigandParsed: '已解析 {count} 个原子 · 口袋中心 ({x}, {y}, {z}) Å',
       centerCoordsLabel: '口袋中心坐标 (Å)',
       centerCoordsHint: '输入目标结合位点的三维质心坐标（Å）；右侧三维视图会同步用线框预览口袋范围。',
@@ -2397,7 +2397,7 @@ export default {
         previewTitle: '蛋白结构三维视图',
         previewComplexBadge: '复合物预览',
         previewReceptorBadge: '受体蛋白',
-        previewPlaceholder: '选定项目结构或上传蛋白 PDB 后，这里会实时显示蛋白质三维结构。',
+        previewPlaceholder: '选定项目结构或上传蛋白 PDB 后，将显示三维结构预览。',
         readinessReady: '前置项已就绪，可提交任务',
         readinessMissing: '完成以下项后即可提交：',
         summaryTitle: '当前任务摘要',
@@ -2414,7 +2414,7 @@ export default {
       selectPlaceholder: '选择参数预设',
       builtIn: '内置',
       custom: '自定义',
-      empty: '还没有自定义预设',
+      empty: '暂无自定义预设',
       saveCurrent: '保存当前参数',
       saveTitle: '保存参数预设',
       name: '预设名称',
@@ -2462,8 +2462,8 @@ export default {
       sourceTarget: '从项目靶点导入',
       targetPlaceholder: '选择靶点',
       proteinPlaceholder: '选择蛋白',
-      noTargets: '该项目还没有靶点',
-      noProteins: '该靶点还没有蛋白序列',
+      noTargets: '该项目暂无靶点',
+      noProteins: '该靶点暂无蛋白序列',
       targetSequenceHint: '选中蛋白后会把它当前的序列填进参数，仍可继续编辑。',
       sequenceFilled: '已填入靶点蛋白序列',
       predictionMode: '预测模式',
@@ -3031,7 +3031,7 @@ export default {
       receptor: '受体结构（PDB）',
       project: '项目',
       projectPlaceholder: '选择项目（决定可选的结构与候选集）',
-      projectHint: '项目决定「从项目选择」里能挑到哪些受体结构与候选集；也可以直接上传文件。',
+      projectHint: '所选项目决定可引用的受体结构与候选集，亦支持直接上传本地文件。',
       sourceUpload: '本地上传',
       sourceProject: '从项目选择',
       sourceCandidate: '从项目候选集',
@@ -3051,23 +3051,23 @@ export default {
       candidateSetPlaceholder: '请选择候选集',
       projectLigandPlaceholder: '从项目中选择 3D 配体',
       projectLigandHint: '直接绑定项目里的 3D 配体产物，提交时无需重复上传。',
-      noProjectLigands: '项目里还没有可用的 3D 配体产物（ligand_structure，或 .sdf/.sd/.mol/.mol2/.pdbqt 文件）。',
+      noProjectLigands: '项目内暂无可用 3D 配体产物（ligand_structure，或 .sdf/.sd/.mol/.mol2/.pdbqt 文件）。',
       sourceProjectArtifact: '已有产物',
       projectReceptorPlaceholder: '从项目中选择受体蛋白产物（PDB / CIF）',
       projectReceptorHint: '直接绑定项目里的受体蛋白产物（如历史上传、Boltz-2 或蛋白预处理结果），无需重复上传。',
-      noProjectReceptors: '项目里还没有可用的受体蛋白产物（protein_structure，或 .pdb/.cif/.ent 文件）。',
+      noProjectReceptors: '项目内暂无可用受体蛋白产物（protein_structure，或 .pdb/.cif/.ent 文件）。',
       projectPocketPlaceholder: '从项目中选择口袋文件',
       projectPocketHint: 'GNINA 会把选中的项目口袋产物作为 binding_pocket 输入绑定，无需重复上传；上传的口袋 PDB 或手填坐标只通过 params.center_* 传入。',
-      noProjectPockets: '项目里还没有可用的口袋文件（binding_pocket，或 .pdb 文件）。',
-      noTargets: '该项目还没有靶点；可以先到「靶点」页新建，或直接上传结构文件。',
-      noStructures: '这个蛋白还没有可用的结构；先做一次结构预测或导入结构。',
+      noProjectPockets: '项目内暂无可用口袋文件（binding_pocket，或 .pdb 文件）。',
+      noTargets: '该项目暂无靶点；可在「靶点」页新建，或直接上传结构文件。',
+      noStructures: '该蛋白暂无可用结构；请先执行结构预测或导入结构。',
       structureSelected: '已选定结构，将以它的坐标文件作为受体。',
       needProject: '请先选择项目，才能使用项目内的结构与候选集。',
       needStructure: '请选择一个有坐标文件的结构作为受体。',
       needCandidateSet: '请选择一个候选集作为配体库。',
       candidateSet: '候选集',
       candidateSetHint: '候选集里的分子会作为配体库直接送入筛选，不需要再导出、再上传。',
-      noCandidateSets: '该项目还没有候选集；可以先跑一次分子生成，或改用本地上传。',
+      noCandidateSets: '该项目暂无候选集；可先执行分子生成任务，或上传本地文件。',
       candidateSetExportFailed: '候选集导出失败，请稍后重试或改用本地上传。',
       ligandLibrary: '配体库（SDF / MOL / CSV，可多文件）',
       singleLigand: '单个配体（SDF / MOL）',
@@ -3152,19 +3152,19 @@ export default {
       cnnScoringNone: 'none（关闭 CNN）',
       device: '计算设备',
       deviceAuto: 'auto（自动）',
-      deviceGpu: 'gpu（CUDA / DCU）',
+      deviceGpu: 'gpu（加速卡）',
       deviceCpu: 'cpu（仅 CPU）',
       outputPoses: '输出构象策略',
       outputPosesBest: '仅最优构象（Top-1）',
       outputPosesAll: '保留全部候选构象（最多 n_poses 个）',
       outputPosesHint: '批量筛选推荐仅保留 Top-1；单分子或模板精细分析可保留全部构象，在 3D 详情页按同分子切换对比。',
       outputPosesAllLibraryHint: '库筛选选择「全部构象」时，结果行数最多为 分子数 × n_poses，请确认下游处理量可接受。',
-      deviceHint: '海光 DCU 或无 CUDA 节点会自动或按 cpu 走 --no_gpu，此时速度明显变慢。',
+      deviceHint: '在海光 DCU 或无兼容加速卡的节点上，GNINA 会自动回退或按 cpu 模式执行 --no_gpu，耗时将明显增加。',
       autoboxAdd: '自动盒外扩 autobox_add (Å)',
       templateLigand: '模板 / 参考配体文件',
       templateLigandHint: '必填，支持 .sdf / .mol；请使用带三维构象的模板配体。',
       referenceLigand: '3D 参考配体文件（可选）',
-      referenceLigandHint: '必须是当前受体口袋坐标系下的 3D 共晶/结合姿态（.sdf/.mol）；请勿上传 PubChem 或 RDKit 直接生成的未对齐 3D 构象，否则坐标系不匹配会导致校验失败。',
+      referenceLigandHint: '须为当前受体口袋坐标系下的 3D 共晶或结合姿态文件（.sdf/.mol）；未与受体对齐的通用 3D 构象将因坐标系不匹配导致校验失败。',
       templateMode: '模板模式',
       templateModeMcs: 'MCS 骨架约束',
       templateModeShape: '形状叠合',
@@ -3387,7 +3387,7 @@ export default {
       proteinUploadLabel: '复合物蛋白（PDB）',
       proteinUploadButton: '上传 PDB 文件',
       proteinUploadedTag: '已上传蛋白：{name}',
-      proteinUploadAlert: '适合已准备的 PDB 或 AlphaFold / Boltz-2 预测的完整结构；RCSB 原始晶体结构（缺失重原子、AltLoc、非标准残基）请先经「靶点蛋白准备」处理后再上传。',
+      proteinUploadAlert: '适用于已完成准备的 PDB 或 Boltz-2 预测的完整结构；原始晶体结构（缺失重原子、AltLoc、非标准残基）请先经「靶点蛋白准备」处理后再上传。',
       proteinInspectionWarningTitle: '检测到原始晶体 PDB 特征，强烈建议先运行「靶点蛋白准备」',
       proteinInspectionWarningDesc: '当前上传的 PDB 含有：{issues}。直接提交可能导致共晶配体、离子或替代构象被静默剥离或拓扑异常，请先经「靶点蛋白准备」清理修复后再运行 MD。',
       proteinIssueHetatm: '非水 HETATM 记录（共晶配体/离子等）',
@@ -3449,7 +3449,7 @@ export default {
       reset: '重置',
       submitSuccess: '任务已提交',
       submitFailed: '任务提交失败',
-      toolMissing: '未找到工具 {slug}，请确认该工具包已发布并启用',
+      toolMissing: '未找到工具 {slug}，请确认对应工具包已发布并启用',
       projectRequired: '请先选择项目',
       structureRequired: '请选择复合物结构',
       paramsInvalid: '模拟参数不合法，请检查带错误提示的参数',
@@ -3647,7 +3647,7 @@ export default {
       no: '否'
     },
     title: '任务中心',
-    subtitle: '管理和监控您的计算任务',
+    subtitle: '管理与监控计算任务运行状态',
     detail: '任务详情',
     taskDetail: '任务详情',
     taskWorkspace: {
@@ -3755,14 +3755,14 @@ export default {
         timeout: '减少采样数量 / 口袋范围后重试；必要时拆分任务。',
         missingArtifact: '查看任务日志确认工具输出目录，必要时调整工具契约后重新提交。',
         inputMissing: '检查输入文件是否仍存在，重新上传缺失的结构或口袋文件。',
-        unknown: '查看完整日志（stderr / stdout）定位具体报错，再决定是否重试。'
+        unknown: '请查看完整日志（stderr / stdout）定位错误后重试。'
       },
       retry: {
         pocketTooSmall: '请重新选定口袋或核对中心坐标后再重试。',
         invalidProtein: '先修复输入，原样重试不会解决问题。',
         gpuOom: '建议降低采样数量后重试。',
         timeout: '建议降低工作量后重试。',
-        missingArtifact: '先确认产物生成链路，再决定是否重试。',
+        missingArtifact: '请确认产物生成状态后重试。',
         inputMissing: '补齐输入文件后再重试。',
         unknown: '可直接重试；若再次失败请查看日志。'
       }
@@ -3996,22 +3996,22 @@ export default {
     // 列表四态：各页面加载失败与空状态引导文案
     listStates: {
       usersLoadError: '用户列表加载失败',
-      usersEmptyTitle: '还没有用户',
-      usersEmptyHint: '平台还没有创建任何用户。新建用户后即可分配角色并开始协作。',
+      usersEmptyTitle: '暂无用户',
+      usersEmptyHint: '平台暂无用户记录。新建用户后可分配角色与项目权限。',
       toolsLoadError: '工具列表加载失败',
-      toolsEmptyTitle: '还没有工具',
+      toolsEmptyTitle: '暂无工具',
       toolsEmptyHint: '工具目录为空。先登记模型交付包并创建平台工具，用户才能运行。',
       goToolPackages: '去登记交付包',
       tasksLoadError: '任务列表加载失败',
       tasksEmptyTitle: '暂无任务',
-      tasksEmptyHint: '还没有任务记录。用户提交工具任务后，运行状态会实时显示在这里。',
+      tasksEmptyHint: '暂无任务记录。提交工具任务后，运行状态将实时显示。',
       workbenchGroupsLoadError: '分组与映射加载失败',
-      groupsEmptyTitle: '还没有分组',
+      groupsEmptyTitle: '暂无分组',
       groupsEmptyHint: '使用上方表单创建第一个工作台分组，再把工具映射进来。',
-      mappingsEmptyTitle: '还没有映射',
+      mappingsEmptyTitle: '暂无映射',
       mappingsEmptyHint: '把工具映射到分组后，工作台会按分组展示工具。',
       categoriesLoadError: '分类列表加载失败',
-      categoriesEmptyTitle: '还没有分类',
+      categoriesEmptyTitle: '暂无分类',
       categoriesEmptyHint: '分类用于把工具归类展示；先创建第一个分类，再创建工具。'
     },
     stats: {
@@ -4057,10 +4057,10 @@ export default {
         noJobs: '当前没有 GPU 任务',
         loadError: 'K8s 算力信息加载失败'
       },
-      emptyTitle: '还没有可用算力节点',
+      emptyTitle: '暂无可用算力节点',
       emptyHint: '平台从 DRP_NODE_SLOTS_YAML 或 DRP_NODE_SLOTS_FILE 读取卡位声明。请按 deploy/slots/slots.example.yaml 填写后重启后端。',
       emptyVendorTitle: '暂无加速卡厂商信息',
-      emptyVendorHint: '卡位声明里带 accelerator.model 后，这里会按厂商汇总卡数。',
+      emptyVendorHint: '卡位声明包含 accelerator.model 字段后，将按厂商汇总卡数。',
       emptyNodeTitle: '该节点尚未声明卡位',
       emptyNodeHint: '节点已注册但 slots 为空，检查该节点在 slots.yaml 中的 slots 列表。',
       loadError: '卡位视图加载失败，请稍后重试或联系运维检查后端服务',
@@ -4093,8 +4093,8 @@ export default {
     // 审计日志
     audit: {
       title: '审计日志',
-      subtitle: '按操作者、动作、结果与资源类型检索只追加的操作证据链',
-      appendOnlyNotice: '本表只追加：任何记录都不可修改或删除',
+      subtitle: '按操作者、动作、结果与资源类型检索操作审计记录',
+      appendOnlyNotice: '审计记录仅支持新增，不可修改或删除',
       detailNotice: '审计明细按原样展示，请勿向其中写入凭据',
       loadError: '审计日志查询失败，请稍后重试或联系运维检查后端服务',
       retryLoad: '重试',
@@ -4112,7 +4112,7 @@ export default {
       createdAt: '时间',
       target: '对象',
       ip: '来源 IP',
-      appendOnly: '只追加'
+      appendOnly: '不可篡改'
     },
     // 仪表盘
     todayNew: '今日新增',
@@ -4202,7 +4202,7 @@ export default {
     toolCategories: '模型能力族',
     toolCategoriesSubtitle: '按模型能力自动归类；分类不可手工增删，随模型注册自动更新',
     toolCategoriesAutoTitle: '分类由模型能力自动派生',
-    toolCategoriesAutoHint: '平台按工具 slug 归入结构预测、口袋预测、分子生成等能力族。新增模型注册后会自动进入对应分类，无需手工维护。',
+    toolCategoriesAutoHint: '平台按工具标识自动归入结构预测、口袋预测、分子生成等能力分类，新增模型注册后自动生效，无需手工维护。',
     modelGuide: '模型接入指南',
     createCategory: '新建分类',
     editCategory: '编辑分类',
@@ -4318,8 +4318,8 @@ export default {
     quotaRejections: '拒绝原因',
     noQuotaScopes: '暂无配额占用记录',
     toolVersionsEmptyTitle: '尚无已注册版本',
-    toolVersionsEmptyHint: '从上方注册 K8s 候选版本后，这里会列出该工具的全部版本与发布状态。',
-    toolVersionsCandidateTitle: '还没有 K8s 候选版本',
+    toolVersionsEmptyHint: '注册 K8s 候选版本后，将展示该工具的全部版本与发布状态。',
+    toolVersionsCandidateTitle: '暂无 K8s 候选版本',
     toolVersionsCandidateHint: '注册会创建 inactive 候选版本，不会切换当前 SSH 版本；确认可用后再发布。',
     providerType: '服务类型',
     siteSettings: '站点设置',
@@ -4599,7 +4599,7 @@ export default {
     overview: {
       startTitle: '从哪里开始',
       startHintEmpty: '直接选工具即可运行，也可以先录入靶点；需要按步骤推进时再用流程引导。',
-      startHintExisting: '优先继续上次的研究，也可以直接换用其他工具或按流程引导。',
+      startHintExisting: '可继续当前项目，或直接切换其他工具及设计流程。',
       continueTitle: '继续上次研究',
       continueTask: '继续最近任务：{name}',
       continueTaskHint: '从上次停下的位置接着做',
@@ -4612,7 +4612,7 @@ export default {
       continueTargets: '继续靶点与结构',
       continueTargetsHint: '继续处理已有靶点与结构。',
       toolsTitle: '直接选工具',
-      toolsHintEmpty: '零靶点也可以直接使用任意工具，工具入口均带上当前项目编号。',
+      toolsHintEmpty: '未创建靶点时亦可直接调用工具，入口自动关联当前项目。',
       toolsHint: '七个工具入口均带上当前项目编号，可随时切换。',
       targetsOptional: '录入靶点（可选）',
       targetsOptionalHint: '先录入靶点或蛋白序列，稍后再选工具。',
