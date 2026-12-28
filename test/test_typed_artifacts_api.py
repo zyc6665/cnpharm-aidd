@@ -1310,3 +1310,81 @@ async def test_artifact_upload_reports_oversized_molecule_file_as_skipped(
     summary = response.json()["data"]["standardization"]
     assert summary["status"] == "skipped"
     assert "单次最多处理 50 个分子" in summary["error"]
+
+
+@pytest.mark.asyncio
+async def test_project_artifacts_include_versions_param(
+    artifact_client,
+    artifact_context: dict[str, object],
+):
+    """列表接口默认省略 versions，显式传 include_versions=true 时返回升序版本列表。"""
+    client, _ = artifact_client
+    project = artifact_context["project"]
+    headers = {"Authorization": "Bearer owner"}
+
+    created = await client.post(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers=headers,
+        data={"artifact_type": "run_report", "semantic_type": "run_report"},
+        files={"file": ("report-v1.json", b'{"version":1}', "application/json")},
+    )
+    assert created.status_code == 200
+    artifact_id = created.json()["data"]["id"]
+
+    updated = await client.post(
+        f"/api/v1/artifacts/{artifact_id}/versions",
+        headers=headers,
+        files={"file": ("report-v2.json", b'{"version":2}', "application/json")},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["data"]["latest_version"]["version"] == 2
+
+    default_resp = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts", headers=headers
+    )
+    assert default_resp.status_code == 200
+    default_item = default_resp.json()["data"]["items"][0]
+    assert "versions" not in default_item
+
+    with_versions = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts?include_versions=true",
+        headers=headers,
+    )
+    assert with_versions.status_code == 200
+    item = with_versions.json()["data"]["items"][0]
+    versions = item["versions"]
+    assert [v["version"] for v in versions] == [1, 2]
+    assert [v["filename"] for v in versions] == ["report-v1.json", "report-v2.json"]
+    assert all("source_task_id" in v for v in versions)
+
+    first_page = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts?page_size=1&include_versions=true",
+        headers=headers,
+    )
+    assert first_page.status_code == 200
+    assert len(first_page.json()["data"]["items"][0]["versions"]) == 2
+
+    second_artifact = await client.post(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers=headers,
+        data={"artifact_type": "run_report", "semantic_type": "run_report"},
+        files={"file": ("report-other.json", b'{"other":true}', "application/json")},
+    )
+    assert second_artifact.status_code == 200
+
+    cursor_first = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts?page_size=1&include_versions=true",
+        headers=headers,
+    )
+    cursor_token = cursor_first.json()["data"]["nextCursor"]
+    assert cursor_token
+    cursor_next = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts"
+        f"?page_size=1&cursor={cursor_token}&include_versions=true",
+        headers=headers,
+    )
+    assert cursor_next.status_code == 200
+    cursor_item = cursor_next.json()["data"]["items"][0]
+    assert cursor_item["id"] == artifact_id
+    assert [v["version"] for v in cursor_item["versions"]] == [1, 2]
+
