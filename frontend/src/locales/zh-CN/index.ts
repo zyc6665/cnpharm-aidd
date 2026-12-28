@@ -1302,6 +1302,12 @@ export default {
       prepare: '结构准备',
       prepareSuccess: '结构准备任务已提交',
       prepareFailed: '结构准备任务提交失败',
+      previewMissingTitle: '缺少可预览的结构文件',
+      previewMissingHint:
+        '该结构没有可读取的 PDB/CIF 文件，可能是文件未上传或已被移除（404）。可重新关联结构文件，或返回来源页处理。',
+      previewLoadFailedTitle: '结构预览加载失败',
+      reimportStructure: '重新关联 / 导入结构',
+      backToSource: '返回来源页',
       backToTarget: '返回靶点详情'
     },
     pockets: {
@@ -1330,7 +1336,12 @@ export default {
       deviceAuto: '自动',
       backToStructure: '返回结构详情',
       useForGeneration: '用于分子生成',
-      useForScreening: '用于虚拟筛选'
+      useForScreening: '用于虚拟筛选',
+      selectedScopeTitle: '当前选定的口袋',
+      selectedScopeHint: '以下操作只作用于当前选定的口袋；未选定前不可发起下游任务。',
+      tableScopeTitle: '全部口袋',
+      tableScopeHint: '表格内的「选定」只改变对应口袋；顶部刷新会重新加载整张表。',
+      restoredHint: '已定位到上次查看的口袋（排名 #{rank}）。'
     },
     residues: {
       title: '口袋残基',
@@ -1342,7 +1353,9 @@ export default {
       isKey: '关键残基',
       contribution: '贡献度',
       keyOnly: '只看关键残基',
-      backToPockets: '返回口袋列表'
+      backToPockets: '返回口袋列表',
+      structureLabel: '所属结构',
+      pocketLabel: '当前口袋'
     }
   },
 
