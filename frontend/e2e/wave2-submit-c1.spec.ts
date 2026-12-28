@@ -107,7 +107,7 @@ test('MD deep-link prefill ignores stale responses on project switch and disable
   await page.getByTestId('md-protein-select').locator('.ant-select-selector').click()
   await page.locator('.ant-select-item-option-content', { hasText: 'Protein B' }).click()
   await page.getByTestId('md-structure-select').locator('.ant-select-selector').click()
-  await page.locator('.ant-select-item-option-content', { hasText: '#1' }).click()
+  await page.locator('.ant-select-item-option-content', { hasText: 'struct-b' }).click()
   await expect(submitBtn).toBeEnabled()
 })
 
