@@ -1447,6 +1447,21 @@ export default {
     history: 'Version History',
     noTools: 'No tools available',
     noMatchingTools: 'No matching tools found',
+    moreFilters: 'More filters & sorting',
+    backToFavorites: 'Back to favorites',
+    backToCatalog: 'Back to tool catalog',
+    runSummary: {
+      title: 'Pre-run check',
+      project: 'Target project',
+      projectUnset: 'No project selected (task will not be linked to a project)',
+      requiredInputs: 'Required inputs / files',
+      noRequiredInputs: 'No required inputs',
+      ready: 'Ready to submit',
+      notReady: 'Incomplete',
+      missingInputs: 'Missing required inputs',
+      blocked: 'Cannot submit yet',
+      loginRequired: 'Sign in required'
+    },
     detailUnavailableHint: 'The tool may have been unpublished, or your account cannot access it. Go back to the tool list, or ask the platform administrator about its publish state.',
     // Tool views
     publicTools: 'Public Tools',

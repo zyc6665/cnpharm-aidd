@@ -2,10 +2,23 @@
   <div class="user-favorites">
     <AppPageHeader :title="t('user.favorites')">
       <template #actions>
+        <a-button data-testid="favorites-back-to-tools" @click="goToTools">
+          {{ t('tools.backToCatalog') }}
+        </a-button>
+        <a-select
+          v-model:value="selectedCategory"
+          class="favorites-category-select"
+          :options="categoryOptions"
+          :placeholder="t('tools.category')"
+          allow-clear
+          data-testid="favorites-category-filter"
+          @change="handleFilterChange"
+        />
         <a-input-search
           v-model:value="searchKeyword"
           :placeholder="t('tools.search')"
           class="favorites-search-input"
+          allow-clear
           @search="handleSearch"
         />
       </template>
@@ -108,7 +121,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   ExperimentOutlined,
@@ -125,25 +138,55 @@ import { useToolsStore } from '@/stores'
 import { formatToolStatCount } from '@/domain/tools'
 import type { Tool } from '@/types/models'
 
+const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const toolsStore = useToolsStore()
 
+function queryText(value: unknown): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+// 从工具目录/详情进入收藏页时承接搜索、分类与项目上下文，返回目录时不丢筛选。
+const projectId = computed(() => queryText(route.query?.project_id) || queryText(route.query?.projectId))
 const loading = ref(false)
-const searchKeyword = ref('')
+const searchKeyword = ref(queryText(route.query?.q) || queryText(route.query?.search))
+const selectedCategory = ref<string | undefined>(queryText(route.query?.category) || undefined)
 const favorites = ref<Tool[]>([])
 
-const filteredFavorites = computed(() => {
-  if (!searchKeyword.value) {
-    return favorites.value
-  }
-  const keyword = searchKeyword.value.toLowerCase()
-  return favorites.value.filter(
-    (tool) =>
-      tool.name.toLowerCase().includes(keyword) ||
-      tool.description?.toLowerCase().includes(keyword)
+const categoryOptions = computed(() => {
+  const categories = Array.from(
+    new Set(favorites.value.map(tool => tool.category).filter((value): value is string => Boolean(value)))
   )
+  return categories.map(category => ({ value: category, label: category }))
 })
+
+const filteredFavorites = computed(() => {
+  const keyword = searchKeyword.value.trim().toLowerCase()
+  return favorites.value.filter((tool) => {
+    if (selectedCategory.value && tool.category !== selectedCategory.value) {
+      return false
+    }
+    if (!keyword) {
+      return true
+    }
+    return (
+      tool.name.toLowerCase().includes(keyword) ||
+      Boolean(tool.description?.toLowerCase().includes(keyword))
+    )
+  })
+})
+
+function syncQuery(): void {
+  const query: Record<string, string> = {}
+  if (searchKeyword.value.trim()) query.q = searchKeyword.value.trim()
+  if (selectedCategory.value) query.category = selectedCategory.value
+  if (projectId.value) query.project_id = projectId.value
+  if (typeof router.replace === 'function') {
+    void router.replace({ query })
+  }
+}
 
 const getCategoryColor = (category?: string) => {
   const colors: Record<string, string> = {
@@ -170,19 +213,33 @@ const fetchFavorites = async () => {
 }
 
 const handleSearch = () => {
-  // 搜索在 computed 中处理
+  syncQuery()
+}
+
+function handleFilterChange(): void {
+  syncQuery()
+}
+
+function buildToolQuery(): Record<string, string> {
+  const query: Record<string, string> = { from: 'favorites' }
+  if (projectId.value) query.project_id = projectId.value
+  return query
 }
 
 const goToTool = (id: string) => {
-  router.push(`/tools/${id}`)
+  router.push({ path: `/tools/${id}`, query: buildToolQuery() })
 }
 
 const goToTools = () => {
-  router.push('/tools')
+  const query: Record<string, string> = { from: 'favorites' }
+  if (searchKeyword.value.trim()) query.q = searchKeyword.value.trim()
+  if (selectedCategory.value) query.category = selectedCategory.value
+  if (projectId.value) query.project_id = projectId.value
+  router.push({ path: '/tools', query })
 }
 
 const runTool = (id: string) => {
-  router.push(`/tools/${id}`)
+  router.push({ path: `/tools/${id}`, query: buildToolQuery() })
 }
 
 const handleUnfavorite = (toolId: string) => {
@@ -212,6 +269,10 @@ onMounted(() => {
 .user-favorites {
   .favorites-search-input {
     width: min(240px, 100%);
+  }
+
+  .favorites-category-select {
+    width: 160px;
   }
 
   .tool-card {

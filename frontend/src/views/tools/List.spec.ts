@@ -8,10 +8,12 @@ import i18n from '@/locales'
 import type { Tool } from '@/types/models'
 
 const routerPush = vi.fn()
+const routerReplace = vi.fn()
+const routeState = vi.hoisted(() => ({ query: {} as Record<string, unknown> }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => routeState,
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
 vi.mock('@/api/tools', () => ({
@@ -36,8 +38,10 @@ const stubs = {
   AInputSearch: { template: '<input />' },
   ASelect: { template: '<select><slot /></select>' },
   ASelectOption: { template: '<option><slot /></option>' },
-  ADropdown: { template: '<div><slot /></div>' },
+  ADropdown: { template: '<div><slot /><slot name="overlay" /></div>' },
   AButton: { template: '<button><slot /></button>' },
+  ACollapse: { template: '<div><slot /></div>' },
+  ACollapsePanel: { template: '<div><slot /></div>' },
   AMenu: { template: '<div><slot /></div>' },
   AMenuItem: { template: '<div><slot /></div>' },
   ATag: { template: '<span><slot /></span>' },
@@ -86,6 +90,9 @@ async function mountList() {
 describe('tools List statistics', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    routeState.query = {}
+    routerPush.mockReset()
+    routerReplace.mockReset()
     vi.mocked(getToolList).mockReset()
     vi.mocked(getCategories).mockResolvedValue({ code: 200, message: 'ok', data: [] } as never)
     vi.mocked(getTags).mockResolvedValue({ code: 200, message: 'ok', data: [] } as never)
@@ -130,5 +137,64 @@ describe('tools List statistics', () => {
     expect(stats).toHaveLength(3)
     stats.forEach((stat) => expect(stat.text()).toContain('0'))
     stats.forEach((stat) => expect(stat.text()).not.toContain(EMPTY_DISPLAY))
+  })
+
+  it('从路由恢复搜索与分类筛选条件，并保留项目上下文', async () => {
+    routeState.query = {
+      q: 'dock',
+      category: 'molecular-docking',
+      sort: 'name',
+      project_id: 'project-1',
+    }
+    mockToolList([makeTool({ id: 'tool-1' })])
+
+    const wrapper = await mountList()
+    expect(getToolList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        view: 'public',
+        search: 'dock',
+        category: 'molecular-docking',
+        sort_by: 'name',
+        page: 1,
+      })
+    )
+
+    await wrapper.find('.tool-card').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/tools/tool-1',
+      query: { project_id: 'project-1' },
+    })
+  })
+
+  it('从收藏夹进入时展示返回收藏夹入口，并带回当前筛选条件', async () => {
+    routeState.query = { from: 'favorites', q: 'dock', category: 'molecular-docking' }
+    mockToolList([makeTool()])
+
+    const wrapper = await mountList()
+    const back = wrapper.find('[data-testid="tools-back-to-favorites"]')
+    expect(back.exists()).toBe(true)
+    await back.trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/user/favorites',
+      query: { q: 'dock', category: 'molecular-docking' },
+    })
+  })
+
+  it('同步筛选条件到 URL 时保留无关查询参数', async () => {
+    routeState.query = { from: 'favorites', ref_tab: 'recent', q: 'dock' }
+    mockToolList([makeTool()])
+
+    const wrapper = await mountList()
+    const vm = wrapper.vm as unknown as { handleSearch: () => void }
+    vm.handleSearch()
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith({
+      query: expect.objectContaining({
+        from: 'favorites',
+        ref_tab: 'recent',
+        q: 'dock',
+      }),
+    })
   })
 })
