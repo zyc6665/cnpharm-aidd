@@ -94,6 +94,7 @@ class ProteinStructure(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "protein_structures"
 
     protein_id = Column(String(36), ForeignKey("proteins.id"), nullable=False, index=True)
+    display_name = Column(String(255), nullable=True)
     source_type = Column(String(16), nullable=False, default=STRUCTURE_SOURCE_IMPORTED, index=True)
     structure_urn = Column(String(512), nullable=True)
     prepared_urn = Column(String(512), nullable=True)
