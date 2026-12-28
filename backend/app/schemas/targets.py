@@ -129,6 +129,20 @@ class StructureImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class StructureUpdate(BaseModel):
+    """更新蛋白结构可读展示名（不影响物理文件名、storage_key 或 sha256）。"""
+
+    display_name: str | None = Field(default=None, max_length=255)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if "display_name" not in self.model_fields_set:
+            raise ValueError("display_name field is required")
+        return self
+
+
 class PocketResidueCreate(BaseModel):
     chain: str = Field(min_length=1, max_length=8)
     residue_seq: int = Field(ge=-99999, le=999999)

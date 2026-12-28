@@ -56,6 +56,7 @@ from app.services.molecule_standardization import (
     standardize_uploaded_molecule_artifact,
 )
 from app.services.project_access import load_project_membership, require_project_role
+from app.services.domain_targets import sync_structures_from_artifact_rename
 from app.storage.factory import get_storage_backend
 
 
@@ -587,6 +588,13 @@ async def update_artifact(
         if len(name) > 255:
             raise ValidationException("Artifact 名称长度不能超过 255 个字符")
         artifact.name = name
+        if artifact.artifact_type == "protein_structure":
+            await sync_structures_from_artifact_rename(
+                db,
+                project_id=artifact.project_id,
+                artifact_version_id=artifact.latest_version_id,
+                name=name,
+            )
     if "description" in data.model_fields_set:
         description = data.description
         if isinstance(description, str):
