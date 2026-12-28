@@ -15,6 +15,8 @@
             :required="isRequired(schema, key)"
             :disabled="disabled"
             :readonly="Boolean(overrides[key]?.readonly)"
+            :validate-on-blur="validateOnBlur"
+            :force-validate="forceValidate"
             @update="(value: ParameterValue) => updateValue(key, value)"
           />
         </a-col>
@@ -41,6 +43,8 @@
                 :required="isRequired(schema, key)"
                 :disabled="disabled"
                 :readonly="Boolean(overrides[key]?.readonly)"
+                :validate-on-blur="validateOnBlur"
+                :force-validate="forceValidate"
                 @update="(value: ParameterValue) => updateValue(key, value)"
               />
             </a-col>
@@ -80,8 +84,17 @@ const props = withDefaults(
      * 不传时保持旧行为——所有可见参数都直接展开。
      */
     primaryKeys?: string[]
+    validateOnBlur?: boolean
+    forceValidate?: boolean
   }>(),
-  { schema: null, disabled: false, overrides: () => ({}), primaryKeys: () => [] }
+  {
+    schema: null,
+    disabled: false,
+    overrides: () => ({}),
+    primaryKeys: () => [],
+    validateOnBlur: false,
+    forceValidate: false
+  }
 )
 
 const emit = defineEmits<{

@@ -385,6 +385,35 @@
         @retry="retrySubmitAccess"
       />
 
+      <div
+        v-if="contextMissingItems.length"
+        class="submit-missing-summary"
+        data-testid="molecule-missing-summary"
+      >
+        <span class="submit-missing-summary__title">
+          {{ t('design.molecule.missingSummaryTitle') }}
+        </span>
+        <div class="submit-missing-summary__items">
+          <button
+            v-for="item in contextMissingItems"
+            :key="item.id"
+            type="button"
+            class="submit-missing-summary__item"
+            :data-testid="`molecule-missing-${item.id}`"
+            @click="item.targetTestId && scrollToSection(item.targetTestId)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+      <p
+        v-else
+        class="submit-ready-summary"
+        data-testid="molecule-submit-ready"
+      >
+        {{ t('design.molecule.readyToSubmit') }}
+      </p>
+
       <div class="design-actions">
         <a-button
           v-if="submittedTaskId"
@@ -1816,7 +1845,12 @@
   function scrollToSection(targetTestId: string): void {
     if (typeof document === 'undefined') return
     const target = document.querySelector(`[data-testid="${targetTestId}"]`)
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (!target) return
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    const focusable = target.querySelector<HTMLElement>(
+      'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+    focusable?.focus?.()
   }
 
   function parseQueryCoord(value: unknown): number | null {
@@ -2182,9 +2216,54 @@
     font-size: @font-size-sm;
   }
 
+  .submit-missing-summary {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-xs;
+    margin-top: @spacing-md;
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @warning-color;
+    border-radius: @border-radius-md;
+    background: @warning-bg;
+  }
+
+  .submit-missing-summary__title {
+    color: @text-primary;
+    font-size: @font-size-sm;
+    font-weight: @font-weight-medium;
+  }
+
+  .submit-missing-summary__items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-xs;
+  }
+
+  .submit-missing-summary__item {
+    padding: 2px 10px;
+    border: 1px solid @border-color;
+    border-radius: 999px;
+    background: @bg-surface;
+    color: @accent-color;
+    font-size: @font-size-xs;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      border-color: @accent-color;
+    }
+  }
+
+  .submit-ready-summary {
+    margin: @spacing-md 0 0;
+    color: @success-color;
+    font-size: @font-size-sm;
+  }
+
   .design-actions {
     display: flex;
     justify-content: flex-end;
+    margin-top: @spacing-md;
   }
 
   .project-pocket-relay {

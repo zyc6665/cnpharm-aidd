@@ -236,6 +236,28 @@ beforeEach(async () => {
 afterEach(() => wrapper.unmount())
 
 describe('MoleculeGeneration', () => {
+  it('U27 缺失项摘要就近展示在提交区，点击可定位字段，补齐后立即消失', async () => {
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrollIntoView
+    document.body.appendChild(wrapper.element)
+    try {
+      await selectModel(LDDM)
+      await get('molecule-mode-fragment').trigger('click')
+      expect(get('molecule-missing-summary').text()).toContain('design.molecule.fragmentRequired')
+      await get('molecule-missing-fragment').trigger('click')
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
+
+      await chooseFragment(structureFile('ligand.sdf', `${molBlock}\r\n$$$$\r\n`))
+      expect(hidden('molecule-missing-summary')).toBe(true)
+      expect(hidden('molecule-submit-ready')).toBe(false)
+      expect(blocked()).toBe(false)
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView
+      wrapper.element.remove()
+    }
+  })
+
   it('discovers LDDM and switches schemas without leaking fragment state into Pocket2Mol', async () => {
     expect(hidden('molecule-generation-modes')).toBe(true)
     expect(wrapper.getComponent(ParameterForm).props('modelValue')).toMatchObject({ num_samples: 20 })
