@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.auth.dependencies import get_current_user
 from app.chemistry.substructure import extract_substructure_smarts
@@ -49,7 +50,9 @@ async def generate_substructure_smarts(
     if len(content) > MAX_STRUCTURE_UPLOAD_BYTES:
         raise ValidationException("分子文件大小不能超过 10 MB")
     filename = file.filename or "ligand.sdf"
-    result = extract_substructure_smarts(content, filename, indices)
+    result = await run_in_threadpool(
+        extract_substructure_smarts, content, filename, indices
+    )
     return success_response(
         data={
             "smarts": result.smarts,

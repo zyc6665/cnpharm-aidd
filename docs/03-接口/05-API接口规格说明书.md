@@ -235,6 +235,7 @@
 | GET | `/api/v1/compounds/{id}/versions` | 版本历史 |
 | GET | `/api/v1/compounds/{id}/diff` | 版本差异对比（`?from=1&to=3`） |
 | POST | `/api/v1/search/mol` | 分子检索（子结构/相似性/指纹） |
+| POST | `/api/v1/chemistry/substructure-smarts` | RDKit 子结构 SMARTS 生成（multipart：`file` + `selected_indices`，返回 `smarts`、`smiles`、`selected_heavy_indices`、`atom_count`、`heavy_atom_count`；剔除显式氢且保留原文件 0 基下标） |
 | GET | `/api/v1/assets/{urn}/presign` | 获取文件预签名下载 URL |
 | POST | `/api/v1/projects/{id}/artifacts` | 上传项目产物；`standardize=true` 时同步标准化分子文件（v1.3 新增，见 §4.3） |
 | POST | `/api/v1/uploads` | **创建分片上传会话**（v1.2 新增，见 §4.2）；必填 `X-Idempotency-Key` |
