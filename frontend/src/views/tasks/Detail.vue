@@ -71,7 +71,7 @@
                   <StopOutlined v-else-if="taskStatus === 'canceled'" />
                 </div>
               <div class="status-info">
-                <span class="status-label">{{ t('common.status') }}</span>
+                <span class="status-label">{{ t('tasks.executionStatus') }}</span>
                 <div class="status-line">
                   <span class="task-id">
                     <CopyOutlined @click.stop="copyTaskId" />
@@ -82,6 +82,41 @@
                   </a-tag>
                 </div>
               </div>
+              <div class="status-info status-artifact" data-testid="task-artifact-status">
+                <span class="status-label">{{ t('tasks.artifactStatus.label') }}</span>
+                <div class="status-line">
+                  <a-tag :color="artifactStatusColor">{{ artifactStatusText }}</a-tag>
+                  <span v-if="artifactStatusHint" class="status-hint">{{ artifactStatusHint }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 成功但没有任何产物：执行状态与产物状态分开后，这里给出就近的恢复入口。 -->
+          <div
+            v-if="showNoArtifactRecovery"
+            class="info-card no-artifact-recovery"
+            data-testid="task-no-artifact"
+          >
+            <h3 class="card-title">
+              <WarningOutlined />
+              {{ t('tasks.noArtifact.title') }}
+            </h3>
+            <p class="no-artifact-recovery__hint">{{ t('tasks.noArtifact.hint') }}</p>
+            <div class="no-artifact-recovery__actions">
+              <a-button data-testid="task-no-artifact-view-logs" @click="expandLogs">
+                {{ t('tasks.failureAdvice.viewLogs') }}
+              </a-button>
+              <a-button data-testid="task-no-artifact-view-inputs" @click="scrollToInputs">
+                {{ t('tasks.noArtifact.viewInputs') }}
+              </a-button>
+              <a-button
+                type="primary"
+                data-testid="task-no-artifact-run-again"
+                @click="runAgain"
+              >
+                {{ t('tasks.noArtifact.runAgain') }}
+              </a-button>
             </div>
           </div>
 
@@ -214,7 +249,7 @@
               </div>
 
               <!-- 输入参数 -->
-              <div class="info-card">
+              <div ref="inputCardRef" class="info-card" data-testid="task-input-params">
                 <h3 class="card-title">
                   <SettingOutlined />
                   {{ t('tasks.inputParams') }}
@@ -238,7 +273,7 @@
               </div>
 
               <!-- 输出结果 -->
-              <div v-if="taskStatus === 'success'" class="info-card">
+              <div v-if="taskStatus === 'success' && hasArtifacts" class="info-card">
                 <h3 class="card-title">
                   <CheckCircleOutlined />
                   {{ t('tasks.outputResults') }}
@@ -441,6 +476,7 @@ import {
   readTaskQueueInfo,
 } from '@/domain/tasks'
 import { resolveTaskResultPath } from '@/domain/design/runs'
+import { hasTaskOutputSummaryContent } from '@/domain/tasks/output-summary'
 import { MOLECULE_GENERATION_TOOL_SLUGS } from '@/types/design'
 
 const route = useRoute()
@@ -503,10 +539,10 @@ const detailSubtitle = computed(() => {
 
   return `${getStatusText(taskStatus.value)} · ${formatTime(task.value.created_at)}`
 })
-const effectiveProjectId = computed(() => {
-  const fromParam = typeof route.params?.projectId === 'string' ? route.params.projectId : ''
-  return fromParam || task.value?.project_id || ''
-})
+const routeProjectId = computed(() =>
+  typeof route.params?.projectId === 'string' ? route.params.projectId : ''
+)
+const effectiveProjectId = computed(() => task.value?.project_id || routeProjectId.value || '')
 const taskListPath = computed(() => effectiveProjectId.value ? `/projects/${encodeURIComponent(effectiveProjectId.value)}/tasks` : '/tasks')
 
 // 只有存在「独立结果页」的任务才显示运行结果入口；结构/口袋预测返回 null。
@@ -518,13 +554,64 @@ const taskResultPath = computed(() =>
   )
 )
 
-watch(
-  () => task.value?.project_id,
-  pid => {
-    if (pid && !route.params?.projectId && taskId.value && typeof router.replace === 'function') {
-      void router.replace(`/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId.value)}`)
-    }
+/**
+ * 产物是否真的可用：独立结果页路径只说明「可以点进去看」，不代表产物存在。
+ * 这里以任务实际写回的 output_data / output_files / artifacts 为准，
+ * 避免把「执行成功」误等同于「有产物」。
+ */
+const hasArtifacts = computed(() => {
+  const current = task.value
+  if (!current) {
+    return false
   }
+  const outputFiles = current.output_files ?? []
+  const outputResult = current.outputs?.result
+  return (
+    (current.artifacts?.length ?? 0) > 0 ||
+    Boolean(current.outputs?.file_ids?.length) ||
+    hasTaskOutputSummaryContent(outputResult, outputFiles) ||
+    hasTaskOutputSummaryContent(current.output_data, outputFiles)
+  )
+})
+const artifactStatus = computed<'available' | 'missing' | 'pending'>(() => {
+  if (!task.value || taskStatus.value !== 'success') {
+    return 'pending'
+  }
+  return hasArtifacts.value ? 'available' : 'missing'
+})
+const artifactStatusText = computed(() => t(`tasks.artifactStatus.${artifactStatus.value}`))
+const artifactStatusColor = computed(() => {
+  if (artifactStatus.value === 'available') return 'success'
+  if (artifactStatus.value === 'missing') return 'warning'
+  return 'default'
+})
+const artifactStatusHint = computed(() => {
+  if (artifactStatus.value === 'missing') return t('tasks.artifactStatus.missingHint')
+  if (artifactStatus.value === 'pending') return t('tasks.artifactStatus.pendingHint')
+  return ''
+})
+const showNoArtifactRecovery = computed(
+  () => taskStatus.value === 'success' && !hasArtifacts.value
+)
+
+// 任务数据里的 project_id 是归属真值：刷新后即使网址里没有项目参数，
+// 也要把页面与侧栏恢复为任务实际所属项目，而不是停留在无项目上下文。
+watch(
+  () => [task.value?.project_id, routeProjectId.value] as const,
+  ([taskProjectId]) => {
+    if (!taskProjectId || !taskId.value) {
+      return
+    }
+    if (routeProjectId.value === taskProjectId) {
+      return
+    }
+    if (typeof router.replace === 'function') {
+      void router.replace(
+        `/projects/${encodeURIComponent(taskProjectId)}/tasks/${encodeURIComponent(taskId.value)}`
+      )
+    }
+  },
+  { immediate: true }
 )
 const failureDiagnostics = computed(() => buildTaskFailureDiagnostics(task.value))
 const resourceWait = computed(() => {
@@ -653,6 +740,23 @@ const copyTaskId = async () => {
     await navigator.clipboard.writeText(task.value.id)
     message.success(t('common.copySuccess'))
   }
+}
+
+const inputCardRef = ref<HTMLElement | null>(null)
+
+const scrollToInputs = () => {
+  inputCardRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+}
+
+/** 成功但无产物时回到工具页发起一次新运行；工具缺失则退回任务中心。 */
+const runAgain = () => {
+  const toolId = task.value?.tool_id
+  if (!toolId) {
+    void router.push(taskListPath.value)
+    return
+  }
+  const query = effectiveProjectId.value ? { project_id: effectiveProjectId.value } : undefined
+  void router.push({ path: `/tools/${encodeURIComponent(toolId)}`, query })
 }
 
 const fetchTaskDetail = async () => {
@@ -835,6 +939,7 @@ onUnmounted(() => {
 
   .status-main {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: @spacing-lg;
   }
@@ -851,6 +956,16 @@ onUnmounted(() => {
 
   .status-info {
     min-width: 0;
+
+    &.status-artifact {
+      padding-left: @spacing-lg;
+      border-left: 1px solid @border-color-light;
+    }
+
+    .status-hint {
+      color: @text-color-light-tertiary;
+      font-size: @font-size-sm;
+    }
 
     .status-label {
       display: block;
@@ -987,6 +1102,22 @@ onUnmounted(() => {
     flex-wrap: wrap;
     gap: @spacing-sm;
     margin-top: @spacing-md;
+  }
+}
+
+.no-artifact-recovery {
+  border-left: 4px solid @warning-color;
+
+  &__hint {
+    margin: 0 0 @spacing-md;
+    color: @text-secondary;
+    line-height: @line-height-base;
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-sm;
   }
 }
 

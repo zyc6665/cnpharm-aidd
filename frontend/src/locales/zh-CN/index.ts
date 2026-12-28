@@ -785,6 +785,13 @@ export default {
     runDetail: {
       title: '工作流运行详情',
       subtitle: '查看运行节点、任务和错误状态',
+      subtitleForRun: '查看本次运行对各节点的执行结果与产物',
+      runIdLabel: '运行标识',
+      copyRunId: '复制运行标识',
+      runIdCopied: '运行标识已复制',
+      runIdCopyFailed: '复制失败，请手动选择运行标识',
+      backToProject: '返回所属项目工作流',
+      backToList: '返回工作流列表',
       canceled: '工作流运行已取消',
       nodeRetried: '工作流节点已重试'
     },
@@ -3704,6 +3711,22 @@ export default {
     historyTasks: '历史任务',
     recentResultsTasks: '最近已完成',
     recentResultsFilterTag: '最近已完成',
+    moreActions: '更多',
+    executionStatus: '执行状态',
+    artifactStatus: {
+      label: '产物状态',
+      available: '有可用产物',
+      missing: '未产出产物',
+      pending: '执行完成后可查看',
+      missingHint: '本次任务没有写回结果或产物文件。',
+      pendingHint: '任务结束后会在这里显示产物是否可用。'
+    },
+    noArtifact: {
+      title: '任务已完成，但没有可用产物',
+      hint: '任务执行成功，但本次没有写入标准结果或产物文件。可以查看执行日志确认工具输出、核对输入参数，或回到工具页重新运行。',
+      viewInputs: '查看输入参数',
+      runAgain: '重新运行'
+    },
     // 状态
     status: {
       pending: '等待中',
