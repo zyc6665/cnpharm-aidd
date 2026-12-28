@@ -41,6 +41,37 @@
     <SkeletonList v-else-if="loading && residues.length === 0" :count="6" />
 
     <template v-else>
+      <div v-if="pocket || structureId" class="residue-context" data-testid="residue-context">
+        <div class="residue-context__item">
+          <span class="residue-context__label">{{ t('targets.residues.structureLabel') }}</span>
+          <router-link
+            v-if="structureId"
+            :to="structureLink"
+            class="residue-mono"
+            data-testid="residue-structure-link"
+          >
+            {{ structureId }}
+          </router-link>
+          <span v-else class="residue-muted">-</span>
+        </div>
+        <div class="residue-context__item">
+          <span class="residue-context__label">{{ t('targets.residues.pocketLabel') }}</span>
+          <span v-if="pocket" data-testid="residue-pocket-summary">
+            #{{ pocket.rank ?? '-' }} ·
+            {{ t('targets.pockets.score') }} {{ formatPocketScore(pocket.score) }} ·
+            {{ t('targets.pockets.center') }} {{ formatPocketCenter(pocket.center) }}
+          </span>
+          <span v-else class="residue-mono">{{ pocketId }}</span>
+        </div>
+        <router-link
+          :to="backLink"
+          class="residue-context__back"
+          data-testid="residue-back-to-pockets"
+        >
+          {{ t('targets.residues.backToPockets') }}
+        </router-link>
+      </div>
+
       <a-alert
         v-if="contextError"
         class="residue-context-alert"
@@ -120,14 +151,16 @@
   import { getPocket, getStructure, listPocketResidues } from '@/api/targets'
   import { useRequestSequence } from '@/composables/useRequestSequence'
   import { useResourceProjectSync } from '@/composables/useResourceProjectSync'
-  import { buildStructurePocketsPath } from '@/domain/targets/project-attribution'
+  import { buildStructurePocketsPath, buildStructureDetailPath } from '@/domain/targets/project-attribution'
   import {
     formatOptionalText,
+    formatPocketCenter,
+    formatPocketScore,
     formatResidueContribution,
     resolveTargetErrorMessage
   } from '@/domain/targets'
   import { resolveStructureOwnership } from '@/domain/targets/ownership'
-  import type { PocketResidue, PocketResidueTier } from '@/types/targets'
+  import type { PocketResidue, PocketResidueTier, PocketSummary } from '@/types/targets'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
 
@@ -136,6 +169,7 @@
 
   const pocketId = computed(() => String(route.params.pocketId || ''))
   const residues = ref<PocketResidue[]>([])
+  const pocket = ref<PocketSummary | null>(null)
   const structureId = ref('')
   const keyOnly = ref(false)
   const loading = ref(false)
@@ -154,8 +188,15 @@
     reset: resetProject
   } = useResourceProjectSync()
 
-  const backLink = computed(() =>
-    structureId.value ? buildStructurePocketsPath(structureId.value, projectId.value) : '/workspace'
+  const backLink = computed(() => {
+    if (!structureId.value) return '/workspace'
+    const base = buildStructurePocketsPath(structureId.value, projectId.value)
+    // 回到口袋列表时带上当前口袋，列表页据此恢复定位与选中上下文。
+    const separator = base.includes('?') ? '&' : '?'
+    return `${base}${separator}pocket_id=${encodeURIComponent(pocketId.value)}`
+  })
+  const structureLink = computed(() =>
+    structureId.value ? buildStructureDetailPath(structureId.value, projectId.value) : '/workspace'
   )
   const contextErrorDescription = computed(() => {
     const hint = t('targets.project.contextErrorHint')
@@ -183,15 +224,16 @@
     return 'default'
   }
 
-  async function loadPocketContext(id: string, requestSeq: number): Promise<string> {
+  async function loadPocketContext(id: string, requestSeq: number): Promise<PocketSummary | null> {
     try {
       const response = await getPocket(id)
       if (!requests.isCurrent(requestSeq)) {
-        return ''
+        return null
       }
-      return response.data.structure_id
+      pocket.value = response.data
+      return response.data
     } catch {
-      return ''
+      return null
     }
   }
 
@@ -246,6 +288,7 @@
     contextError.value = false
     contextErrorDetail.value = ''
     residues.value = []
+    pocket.value = null
     structureId.value = ''
     resetProject()
     try {
@@ -255,11 +298,12 @@
       }
       residues.value = response.data.items
       let resolvedStructureId = response.data.structure_id || ''
-      if (!resolvedStructureId) {
-        resolvedStructureId = await loadPocketContext(requestedPocketId, requestSeq)
-        if (!requests.isCurrent(requestSeq)) {
-          return
-        }
+      const pocketInfo = await loadPocketContext(requestedPocketId, requestSeq)
+      if (!requests.isCurrent(requestSeq)) {
+        return
+      }
+      if (!resolvedStructureId && pocketInfo?.structure_id) {
+        resolvedStructureId = pocketInfo.structure_id
       }
       if (resolvedStructureId) {
         structureId.value = resolvedStructureId
@@ -311,6 +355,39 @@
     &:hover {
       color: @accent-color;
     }
+  }
+
+  .residue-context {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-sm @spacing-lg;
+    margin-bottom: @spacing-md;
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-md;
+    background: @bg-surface;
+    font-size: @font-size-sm;
+  }
+
+  .residue-context__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: @spacing-xs;
+    min-width: 0;
+  }
+
+  .residue-context__label {
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-semibold;
+  }
+
+  .residue-context__back {
+    margin-left: auto;
+    color: @accent-color;
+    font-size: @font-size-sm;
   }
 
   .residue-empty {

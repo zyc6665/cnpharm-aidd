@@ -70,15 +70,65 @@
         </template>
       </a-alert>
       <div class="structure-layout">
-        <StructurePreviewPanel
-          ref="previewPanelRef"
-          :structure="structure"
-          :files="structureFiles"
-          :files-error="structureFilesError"
-          :files-loading="structureFilesLoading"
-          :ready="preparationState?.status === 'ready'"
-          @retry-files="handleRetryPreviewFiles"
-        />
+        <div class="preview-column">
+          <div
+            v-if="previewMissingFile"
+            class="preview-fallback"
+            data-testid="structure-preview-missing-file"
+          >
+            <h2>{{ t('targets.structure.previewMissingTitle') }}</h2>
+            <p>{{ t('targets.structure.previewMissingHint') }}</p>
+            <a-space wrap>
+              <router-link
+                v-if="importStructureLink"
+                :to="importStructureLink"
+                data-testid="structure-preview-reimport"
+              >
+                <a-button type="primary">{{ t('targets.structure.reimportStructure') }}</a-button>
+              </router-link>
+              <router-link :to="backLink" data-testid="structure-preview-back-source">
+                <a-button>{{ t('targets.structure.backToSource') }}</a-button>
+              </router-link>
+            </a-space>
+          </div>
+
+          <a-alert
+            v-else-if="previewLoadFailed"
+            class="preview-fallback"
+            type="error"
+            show-icon
+            data-testid="structure-preview-load-failed"
+            :message="t('targets.structure.previewLoadFailedTitle')"
+            :description="structureFilesError"
+          >
+            <template #action>
+              <a-space wrap>
+                <a-button
+                  size="small"
+                  :loading="structureFilesLoading"
+                  data-testid="structure-preview-retry"
+                  @click="handleRetryPreviewFiles"
+                >
+                  {{ t('common.retry') }}
+                </a-button>
+                <router-link :to="backLink" data-testid="structure-preview-load-failed-back">
+                  <a-button size="small">{{ t('targets.structure.backToSource') }}</a-button>
+                </router-link>
+              </a-space>
+            </template>
+          </a-alert>
+
+          <StructurePreviewPanel
+            v-show="!previewMissingFile"
+            ref="previewPanelRef"
+            :structure="structure"
+            :files="structureFiles"
+            :files-error="structureFilesError"
+            :files-loading="structureFilesLoading"
+            :ready="preparationState?.status === 'ready'"
+            @retry-files="handleRetryPreviewFiles"
+          />
+        </div>
 
         <aside class="info-column">
           <a-descriptions
@@ -162,7 +212,7 @@
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
   import AppBackLink from '@/components/common/AppBackLink.vue'
   import { useStructureDetailData } from '@/composables/useStructureDetailData'
-  import { buildTargetDetailPath } from '@/domain/targets/project-attribution'
+  import { buildTargetDetailPath, buildTargetImportPath } from '@/domain/targets/project-attribution'
   import {
     formatOptionalText,
     formatPlddtMean,
@@ -207,6 +257,39 @@
     handlePrepare
   } = useStructureDetailData(structureId)
 
+  /**
+   * 预览不可用分两种：结构本身没有文件（404 / 未上传），与文件存在但清单加载失败。
+   * 前者引导重新关联/导入或返回来源，后者保留重试入口；两者都不再和「空结构」混在一起。
+   */
+  const previewErrorIsNotFound = computed(() =>
+    /(404|not\s*found|不存在|未找到|已移除|已删除|removed)/i.test(structureFilesError.value)
+  )
+  const previewMissingFile = computed(() => {
+    if (!structure.value) {
+      return false
+    }
+    if (missingSourceFile.value && structureFiles.value.length === 0) {
+      return true
+    }
+    if (structureFilesError.value) {
+      return previewErrorIsNotFound.value
+    }
+    if (structureFilesLoading.value) {
+      return false
+    }
+    return structureFiles.value.length === 0
+  })
+  const previewLoadFailed = computed(
+    () => Boolean(structureFilesError.value) && !previewMissingFile.value
+  )
+  const importStructureLink = computed(() => {
+    const current = structure.value
+    if (!current || !backTargetId.value) {
+      return ''
+    }
+    return buildTargetImportPath(backTargetId.value, current.protein_id, projectId.value)
+  })
+
   function viewPreparationResult(): void {
     previewPanelRef.value?.showPreparedResult()
   }
@@ -225,6 +308,26 @@
     margin-bottom: @spacing-md;
   }
 
+  .preview-fallback {
+    padding: @spacing-xl;
+    border: 1px dashed @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-surface;
+
+    h2 {
+      margin: 0 0 @spacing-sm;
+      color: @text-primary;
+      font-size: @font-size-md;
+      font-weight: @font-weight-semibold;
+    }
+
+    p {
+      margin: 0 0 @spacing-md;
+      color: @text-secondary;
+      line-height: @line-height-base;
+    }
+  }
+
   .structure-layout {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
@@ -233,6 +336,10 @@
     @media (max-width: @screen-md) {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  .preview-column {
+    min-width: 0;
   }
 
   .mono {

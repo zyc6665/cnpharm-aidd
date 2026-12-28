@@ -409,7 +409,7 @@ describe('U10 跨页面项目归属', () => {
     })
     expect(bannerProps(wrapper)).toEqual({ projectId: 'project-real', mismatch: 'true', ownershipUnknown: 'false' })
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
-      '/structures/s-1/pockets?project_id=project-real'
+      '/structures/s-1/pockets?project_id=project-real&pocket_id=pk-1'
     )
   })
 

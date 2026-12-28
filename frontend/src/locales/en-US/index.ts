@@ -1299,6 +1299,12 @@ export default {
       prepare: 'Prepare structure',
       prepareSuccess: 'Structure preparation task submitted',
       prepareFailed: 'Failed to submit structure preparation task',
+      previewMissingTitle: 'No previewable structure file',
+      previewMissingHint:
+        'This structure has no readable PDB/CIF file — it may not have been uploaded or may have been removed (404). Re-associate the structure file or return to the source page.',
+      previewLoadFailedTitle: 'Structure preview failed to load',
+      reimportStructure: 'Re-associate / import structure',
+      backToSource: 'Back to source page',
       backToTarget: 'Back to target details'
     },
     pockets: {
@@ -1327,7 +1333,12 @@ export default {
       deviceAuto: 'Auto',
       backToStructure: 'Back to structure details',
       useForGeneration: 'Use for molecule generation',
-      useForScreening: 'Use for virtual screening'
+      useForScreening: 'Use for virtual screening',
+      selectedScopeTitle: 'Selected pocket',
+      selectedScopeHint: 'The actions below apply only to the selected pocket. Downstream tasks stay disabled until a pocket is selected.',
+      tableScopeTitle: 'All pockets',
+      tableScopeHint: 'Select in a row affects only that pocket; Refresh reloads the entire table.',
+      restoredHint: 'Restored the last viewed pocket (rank #{rank}).'
     },
     residues: {
       title: 'Pocket residues',
@@ -1339,7 +1350,9 @@ export default {
       isKey: 'Key residue',
       contribution: 'Contribution',
       keyOnly: 'Key residues only',
-      backToPockets: 'Back to pockets'
+      backToPockets: 'Back to pockets',
+      structureLabel: 'Structure',
+      pocketLabel: 'Pocket'
     }
   },
 
