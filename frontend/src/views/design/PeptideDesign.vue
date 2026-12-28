@@ -206,12 +206,21 @@
 
       <section class="design-section" data-testid="peptide-section-params">
         <h3 class="design-section__title">{{ t('design.section.parameters') }}</h3>
+        <p
+          v-if="!isStructuralMode && sequenceLength === 0"
+          class="field-hint"
+          data-testid="peptide-sequence-guidance"
+        >
+          {{ t('design.peptide.sequenceGuidance') }}
+        </p>
         <ModelParameterForm
           v-if="selectedOption?.parameterSchema"
           v-model="form.params"
           :schema="selectedOption.parameterSchema"
           :overrides="hiddenParams"
           :primary-keys="primaryParamKeys"
+          :validate-on-blur="true"
+          :force-validate="submitAttempted"
           :disabled="submitting"
         />
         <a-alert
@@ -803,6 +812,8 @@
   const sequenceLength = computed(() =>
     isStructuralMode.value ? 0 : String(form.params.sequence ?? '').replace(/\s/g, '').length
   )
+  /** 首次进入不显示校验红字；用户失焦字段或尝试提交后才展示错误。 */
+  const submitAttempted = ref(false)
   const sequenceLengthIssue = computed(() => {
     if (isStructuralMode.value || !sequenceLength.value) return ''
     if (sequenceLength.value < 4) return 'design.peptide.sequenceTooShort'
@@ -980,6 +991,7 @@
 
   async function handleSubmit(): Promise<void> {
     if (submitting.value) return
+    submitAttempted.value = true
     if (toolStatus.value !== 'ready' || !resolvedTool.value) {
       message.warning(
         t(toolStatus.value === 'unavailable' ? 'tools.access.toolUnavailable' : 'tools.access.toolUnknown')

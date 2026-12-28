@@ -36,12 +36,16 @@ test('模型管理页应突出交付包主路径并避免横向滚动', () => {
   assert.equal(toolsSource.includes(":scroll=\"{ x: 'max-content' }\""), false)
 })
 
-test('管理页内容区应加宽且不产生内部横向滚动', () => {
+test('管理页内容区应加宽且宽表在表格内部滚动', () => {
   const adminSource = readSource('src/views/admin/index.vue')
+  const toolsSource = readSource('src/views/admin/Tools.vue')
 
   assert.equal(adminSource.includes('max-width: none'), true)
-  assert.equal(adminSource.includes('padding-inline: @spacing-sm'), true)
+  // 二级导航收紧宽度，配合 AppShell 进入管理区时自动收起全局导航。
+  assert.equal(adminSource.includes('flex: 0 0 184px'), true)
   assert.equal(adminSource.includes('overflow-x: hidden'), true)
+  assert.equal(toolsSource.includes('const tableScroll = { x: 1080 }'), true)
+  assert.equal(toolsSource.includes("fixed: 'right' as const"), true)
 })
 
 test('算力队列应使用等宽厂商分布卡片', () => {

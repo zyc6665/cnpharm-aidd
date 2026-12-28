@@ -1,7 +1,7 @@
 <template>
   <div
     class="app-shell"
-    :class="{ 'sidebar-collapsed': collapsed, 'sidebar-hover-suppressed': hoverSuppressed, 'focus-mode': route.meta.focusMode, 'mobile-nav-open': mobileNavOpen }"
+    :class="{ 'sidebar-collapsed': collapsed, 'sidebar-hover-suppressed': hoverSuppressed, 'focus-mode': route.meta.focusMode, 'mobile-nav-open': mobileNavOpen, 'admin-mode': isAdminLayout }"
   >
     <!-- 移动端顶栏（仅窄屏显示）：品牌 + 抽屉开关 -->
     <header class="mobile-topbar">
@@ -210,6 +210,20 @@ const { records: downloadRecords, errorCount: downloadErrorCount } = useDownload
 
 // ── 侧边栏状态 ──
 const collapsed = computed(() => appStore.isCollapsed)
+/**
+ * 管理后台是「全局导航 + 管理二级导航」双列布局，会把表格内容区压到 760px 左右。
+ * 进入管理区时自动收起全局导航，离开时恢复用户原来的折叠状态；
+ * 普通工作区不经过这段逻辑，默认行为保持不变。
+ */
+const isAdminLayout = computed(() => route.path === '/admin' || route.path.startsWith('/admin/'))
+watch(
+  isAdminLayout,
+  (active) => {
+    if (active) appStore.enterAdminLayout()
+    else appStore.exitAdminLayout()
+  },
+  { immediate: true },
+)
 const commandPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null)
 const downloadTrayOpen = ref(false)
 const downloadBadge = computed(() => downloadRecords.value.length)
