@@ -1676,7 +1676,12 @@ export default {
     detail: {
       title: 'Compound detail',
       subtitle: 'Inspect the compound structure, molecular properties and similar compounds',
-      noStructure: 'This compound has no renderable structure'
+      noStructure: 'This compound has no renderable structure',
+      projectLink: 'Project',
+      backToCandidateSet: 'Back to candidate set',
+      backToCandidate: 'Back to candidate',
+      sourceCandidateSet: 'Source set: {name}',
+      sourceCandidate: 'Source: candidate'
     },
     tabs: {
       compounds: 'Compounds',
@@ -1881,7 +1886,12 @@ export default {
       noRelatedTask: 'No related task',
       relatedResults: 'Related results',
       noRelatedResults:
-        'No task has used this candidate yet — pick it when submitting a task from a design page'
+        'No task has used this candidate yet — pick it when submitting a task from a design page',
+      sourceSet: 'Source set: {name}',
+      projectLink: 'Project',
+      backToSet: 'Back to candidate set',
+      previousSibling: 'Previous',
+      nextSibling: 'Next'
     },
     resultColumns: {
       name: 'Task',
@@ -1904,7 +1914,11 @@ export default {
       pickHint: 'Pick candidates from the list on the left',
       empty: 'No candidate selected yet',
       rowHeader: 'Property',
-      exportEmpty: 'Nothing to export'
+      exportEmpty: 'Nothing to export',
+      goCompare: 'Compare selected ({count})',
+      diffOnly: 'Differences only',
+      noDiff: 'All selected candidates match on every compared property',
+      backToCandidates: 'Back to candidates'
     },
     set: {
       title: 'Candidate set detail',
@@ -2059,6 +2073,7 @@ export default {
     appendOnlyNotice: 'Decision records are immutable once created and cannot be edited or deleted',
     appendOnlyDescription:
       'If something needs correcting, append a new decision record with the reason; the history stays intact.',
+    rulesSummary: 'Rules and current stage',
     create: 'Record a decision',
     filterPoint: 'Filter by decision point',
     timeline: {
@@ -2073,6 +2088,7 @@ export default {
       collapse: 'Hide member snapshot',
       basisTasks: 'Basis tasks',
       basisMetrics: 'Basis metrics',
+      evidenceLinks: 'Evidence links',
       noBasisTasks: 'No basis tasks linked',
       noBasisMetrics: 'No basis metrics recorded'
     },

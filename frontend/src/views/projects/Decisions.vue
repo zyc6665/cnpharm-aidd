@@ -17,59 +17,6 @@
       </template>
     </AppPageHeader>
 
-    <!-- 只追加语义：页头常驻说明，页面不提供编辑/删除入口（docs/10 DB-09）。 -->
-    <a-alert
-      class="decisions-notice"
-      type="info"
-      show-icon
-      data-testid="decisions-append-only-notice"
-      :message="t('decisions.appendOnlyNotice')"
-      :description="t('decisions.appendOnlyDescription')"
-    />
-
-    <section v-if="stage" class="decisions-stage" data-testid="decisions-stage">
-      <div class="decisions-stage__head">
-        <span class="decisions-stage__label">{{ t('decisions.stage.current') }}</span>
-        <a-tag color="blue">{{ stage.currentStage }}</a-tag>
-        <span class="decisions-stage__name">{{ stage.stageName }}</span>
-        <span v-if="stage.nextStage" class="decisions-stage__next">
-          {{ t('decisions.stage.next') }}: {{ stage.nextStage }}
-        </span>
-      </div>
-
-      <div class="decisions-stage__counters">
-        <span v-for="counter in counterEntries" :key="counter.key" class="decisions-stage__counter">
-          {{ t(`decisions.stage.counters.${counter.key}`) }}: {{ counter.value }}
-        </span>
-      </div>
-
-      <div v-if="stage.gaps.length > 0" class="decisions-stage__gaps" data-testid="decisions-stage-gaps">
-        <span class="decisions-stage__gaps-title">{{ t('decisions.stage.gaps') }}</span>
-        <div v-for="gap in stage.gaps" :key="gap.code" class="decisions-gap">
-          <span class="decisions-gap__message">{{ gap.message }}</span>
-          <span class="decisions-gap__action">{{ gap.action }}</span>
-          <router-link
-            v-if="gap.link"
-            :to="gap.link"
-            class="decisions-gap__link"
-            data-testid="decisions-stage-gap-link"
-          >
-            {{ t('decisions.stage.go') }}
-          </router-link>
-        </div>
-      </div>
-      <p v-else class="decisions-stage__no-gaps">{{ t('decisions.stage.noGaps') }}</p>
-    </section>
-
-    <a-alert
-      v-if="stageError"
-      class="decisions-alert"
-      type="warning"
-      show-icon
-      data-testid="decisions-stage-error"
-      :message="t('decisions.errors.loadStage')"
-    />
-
     <!-- 错态：AppErrorState 负责「回上一级」，重试留在原地，不必绕回项目总览再进来。 -->
     <div v-if="loadError" class="decisions-error" data-testid="decisions-error">
       <a-button
@@ -164,6 +111,25 @@
               <a-tag color="red">
                 {{ t('decisions.timeline.excluded', { count: recordCounts(record).excluded }) }}
               </a-tag>
+              <span
+                v-if="record.basis_task_ids.length"
+                class="decisions-record__evidence"
+                data-testid="decisions-record-evidence"
+              >
+                <span class="decisions-record__meta-item">
+                  {{ t('decisions.timeline.evidenceLinks') }}:
+                </span>
+                <router-link
+                  v-for="taskId in record.basis_task_ids"
+                  :key="taskId"
+                  :to="`/tasks/${taskId}`"
+                  class="decisions-record__evidence-link"
+                  :title="taskId"
+                  data-testid="decisions-record-evidence-link"
+                >
+                  {{ taskDisplayText(taskId) }}
+                </router-link>
+              </span>
             </div>
 
             <p class="decisions-record__reason" data-testid="decisions-record-reason">
@@ -290,6 +256,67 @@
           @change="handlePageChange"
         />
       </div>
+
+      <!-- 规则说明与阶段提示默认折叠，避免挤占首屏；最新决策与证据链接优先展示。 -->
+      <details class="decisions-rules" data-testid="decisions-rules">
+        <summary class="decisions-rules__summary" data-testid="decisions-rules-summary">
+          {{ t('decisions.rulesSummary') }}
+        </summary>
+        <div class="decisions-rules__body">
+          <!-- 只追加语义：页面不提供编辑/删除入口（docs/10 DB-09）。 -->
+          <a-alert
+            class="decisions-notice"
+            type="info"
+            show-icon
+            data-testid="decisions-append-only-notice"
+            :message="t('decisions.appendOnlyNotice')"
+            :description="t('decisions.appendOnlyDescription')"
+          />
+
+          <section v-if="stage" class="decisions-stage" data-testid="decisions-stage">
+            <div class="decisions-stage__head">
+              <span class="decisions-stage__label">{{ t('decisions.stage.current') }}</span>
+              <a-tag color="blue">{{ stage.currentStage }}</a-tag>
+              <span class="decisions-stage__name">{{ stage.stageName }}</span>
+              <span v-if="stage.nextStage" class="decisions-stage__next">
+                {{ t('decisions.stage.next') }}: {{ stage.nextStage }}
+              </span>
+            </div>
+
+            <div class="decisions-stage__counters">
+              <span v-for="counter in counterEntries" :key="counter.key" class="decisions-stage__counter">
+                {{ t(`decisions.stage.counters.${counter.key}`) }}: {{ counter.value }}
+              </span>
+            </div>
+
+            <div v-if="stage.gaps.length > 0" class="decisions-stage__gaps" data-testid="decisions-stage-gaps">
+              <span class="decisions-stage__gaps-title">{{ t('decisions.stage.gaps') }}</span>
+              <div v-for="gap in stage.gaps" :key="gap.code" class="decisions-gap">
+                <span class="decisions-gap__message">{{ gap.message }}</span>
+                <span class="decisions-gap__action">{{ gap.action }}</span>
+                <router-link
+                  v-if="gap.link"
+                  :to="gap.link"
+                  class="decisions-gap__link"
+                  data-testid="decisions-stage-gap-link"
+                >
+                  {{ t('decisions.stage.go') }}
+                </router-link>
+              </div>
+            </div>
+            <p v-else class="decisions-stage__no-gaps">{{ t('decisions.stage.noGaps') }}</p>
+          </section>
+
+          <a-alert
+            v-if="stageError"
+            class="decisions-alert"
+            type="warning"
+            show-icon
+            data-testid="decisions-stage-error"
+            :message="t('decisions.errors.loadStage')"
+          />
+        </div>
+      </details>
     </template>
 
     <a-drawer
@@ -1075,6 +1102,40 @@
     display: inline-block;
     margin-bottom: @spacing-lg;
     color: @text-tertiary;
+  }
+
+  .decisions-rules {
+    margin-top: @spacing-lg;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-surface;
+  }
+
+  .decisions-rules__summary {
+    padding: @spacing-sm @spacing-md;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+    font-weight: @font-weight-medium;
+    cursor: pointer;
+  }
+
+  .decisions-rules__body {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-md;
+    padding: 0 @spacing-md @spacing-md;
+  }
+
+  .decisions-record__evidence {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-xs;
+  }
+
+  .decisions-record__evidence-link {
+    color: @accent-color;
+    font-size: @font-size-sm;
   }
 
   .decisions-notice,
