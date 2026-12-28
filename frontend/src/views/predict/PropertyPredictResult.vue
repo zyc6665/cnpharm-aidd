@@ -253,6 +253,13 @@ const rowSelection = computed(() => ({ selectedRowKeys: selectedKeys.value, pres
 function resetFilter(): void { searchText.value = ''; filterColumn.value = undefined; filterMin.value = null; filterMax.value = null; affinityMin.value = null; admetBand.value = null; admetSafeOnly.value = false }
 function handleFilterColumnChange(value: string | undefined): void { if (!value) { filterMin.value = null; filterMax.value = null } }
 function handleExport(): void { downloadCsv(`predictions-${taskId.value}.csv`, exportColumns.value, filteredRows.value) }
+function goSubmitPage(): void {
+  const projectId = taskProjectId.value || (typeof route.query.project_id === 'string' ? route.query.project_id : '')
+  void router.push({ path: '/predict', query: projectId ? { project_id: projectId } : {} })
+}
+function goTaskDetail(): void {
+  if (taskId.value) void router.push(`/tasks/${encodeURIComponent(taskId.value)}`)
+}
 async function projectIdForTask(): Promise<string> {
   if (taskProjectId.value) return taskProjectId.value
   const queryProject = typeof route.query.project_id === 'string' ? route.query.project_id : ''
@@ -337,15 +344,36 @@ watch(taskId, () => { void load() }, { immediate: true })
 
 <template>
   <main class="predict-result" data-testid="predict-result-page">
-    <AppPageHeader :title="t('predict.result.title')" :subtitle="t('predict.result.subtitle')"><template #actions><a-space>
+    <AppPageHeader :title="t('predict.result.title')" :subtitle="t('predict.result.subtitle')"><template #actions><a-space v-if="rows.length">
       <a-button :disabled="!handoffRows.length" data-testid="predict-save-candidates" @click="openSaveModal">{{ t('predict.result.saveCandidates', { count: handoffRows.length }) }}</a-button>
       <a-button :disabled="!handoffRows.length" :loading="handoffBusy" data-testid="predict-result-send-screening" @click="sendToScreening">{{ t('predict.result.sendScreening', { count: handoffRows.length }) }}</a-button>
       <a-button type="primary" :disabled="!filteredRows.length" data-testid="predict-result-export" @click="handleExport">{{ t('predict.result.exportCsv') }}</a-button>
     </a-space></template></AppPageHeader>
     <TaskContextBar :task-id="taskId" active="result" :result-path="route.fullPath" />
-    <a-alert v-if="errorMessage" type="error" show-icon data-testid="predict-result-error" :message="errorMessage" />
+    <a-alert v-if="errorMessage" type="error" show-icon data-testid="predict-result-error" :message="errorMessage">
+      <template #action>
+        <a-button size="small" data-testid="predict-result-error-task" @click="goTaskDetail">{{ t('predict.result.errorBackToTask') }}</a-button>
+      </template>
+    </a-alert>
     <div v-if="loading" data-testid="predict-result-loading"><a-spin /> {{ t('predict.result.loading') }}</div>
-    <a-empty v-else-if="!errorMessage && !rows.length" data-testid="predict-result-empty" :description="t('predict.result.empty')" />
+    <div
+      v-else-if="!errorMessage && !rows.length"
+      class="predict-result__empty"
+      data-testid="predict-result-empty"
+    >
+      <a-empty :description="t('predict.result.empty')" />
+      <p class="predict-result__empty-hint" data-testid="predict-result-empty-hint">
+        {{ t('predict.result.emptyHint') }}
+      </p>
+      <a-space>
+        <a-button type="primary" data-testid="predict-result-empty-submit" @click="goSubmitPage">
+          {{ t('predict.result.backToSubmit') }}
+        </a-button>
+        <a-button data-testid="predict-result-empty-task" @click="goTaskDetail">
+          {{ t('predict.result.emptyViewTask') }}
+        </a-button>
+      </a-space>
+    </div>
     <template v-else-if="!errorMessage">
       <a-card class="predict-result__filters" :title="t('predict.result.filterTitle')"><a-space wrap>
         <a-input v-if="hasSmilesColumn" v-model:value="searchText" style="width: 220px" allow-clear :placeholder="t('predict.result.search')" />
@@ -432,6 +460,8 @@ watch(taskId, () => { void load() }, { immediate: true })
 
 <style scoped lang="less">
 .predict-result { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.predict-result__empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; border: 1px dashed var(--ant-color-border, #e5e7eb); border-radius: 8px; }
+.predict-result__empty-hint { margin: 0; max-width: 560px; color: var(--ant-color-text-secondary, var(--theme-text-secondary)); text-align: center; }
 .predict-result__hint { margin: 0 0 10px; font-size: 12px; color: var(--ant-color-text-secondary, var(--theme-text-secondary)); }
 .predict-result__count { color: var(--ant-color-text-secondary, var(--theme-text-secondary)); }
 .predict-result__filter-warning { color: var(--ant-color-error, #e5484d); }
