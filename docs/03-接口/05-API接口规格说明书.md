@@ -386,6 +386,126 @@
 
 同步上限为 **50 个分子/请求**；超限不会截断，返回 `skipped` 与拆分提示。坏分子逐条跳过并写入报告，重复按 InChIKey 保留首条，PAINS/分子量只报告不丢弃。
 
+
+### 4.4 产物版本来源、文件状态与兼容工具（**v1.4 新增**）
+
+本节补齐产物版本粒度追溯与反向兼容查询契约，所有变更均向后兼容（既有字段不删不改语义）。
+
+#### 4.4.1 项目谱系图 `GET /api/v1/projects/{projectId}/artifact-lineage`
+
+- **版本级来源任务**：图会同时收集 `Artifact.source_task_id` 与所有 `ArtifactVersion.source_task_id`，为版本级来源任务补建 `task` 节点，禁止出现悬空 `produced_by`。
+- **version 节点新增字段**：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `is_latest` | bool | 严格按 `str(version.id) == str(artifact.latest_version_id)` 判定，不用 `max(version)` |
+| `expires_at` | string \| null | 版本过期时间，原样透传 |
+| `source_scope` | string | `version`（版本自身有 `source_task_id`） / `artifact_fallback`（回退到实体 `artifact.source_task_id`） / `unknown`（两者皆空） |
+
+- **produced_by 边**新增 `source_scope`：`version` 或 `artifact_fallback`。
+- **summary 新增字段**（保留原有 5 字段）：
+
+```json
+{
+  "artifacts": 5,
+  "versions": 5,
+  "tasks": 3,
+  "workflow_nodes": 0,
+  "lineage_edges": 4,
+  "derived_from_edges": 4,
+  "produced_by_edges": 4,
+  "has_version_edges": 5,
+  "runs_task_edges": 0,
+  "total_edges": 13,
+  "dangling_edges": 0
+}
+```
+
+口径：`derived_from_edges` / `produced_by_edges` / `has_version_edges` / `runs_task_edges` 按 `edges[].kind` 计数；`total_edges = edges.length`；`dangling_edges` 为端点不在 `nodes` 中的边数，加上因端点版本缺失而被丢弃的 `artifact_lineage` 表行数。`lineage_edges` 仍等于 `artifact_lineage` 表行数（兼容旧口径）。
+
+#### 4.4.2 项目产物列表 `GET /api/v1/projects/{projectId}/artifacts?source_task_id=...`
+
+`source_task_id` 过滤同时匹配 `Artifact.source_task_id` 与 `ArtifactVersion.source_task_id`（版本级来源），分页、游标、`total` 口径一致，同一 Artifact 不会因多个版本命中而重复返回。
+
+#### 4.4.3 产物 / 版本响应字段
+
+`artifact_data()` 新增：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `source_task_id` | string \| null | 逻辑资产首个创建者任务 |
+| `latest_version_id` | string \| null | 最新版指针（可能为空） |
+| `latest_version` | object \| null | `latest_version_id` 为空时安全返回 `null`，不再 500 |
+
+`version_data()` 保留 `files`（仅可用文件），新增：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `missing_file_count` | int | `ArtifactVersionFile` 存在但 `file` 为空或 `is_file_usable(file)` 为 false 的数量；关联未加载时按 `0` 返回且不触发懒加载 |
+| `file_status` | string | `unavailable`（`status != "available"`） / `expired`（`expires_at` 已过期） / `missing`（存在关联行但全部不可用；或无任何可用文件且主文件 `storage_key` 为空） / `available`（含无角色关联行但 `storage_key` 非空的主文件版本） |
+
+#### 4.4.4 主文件下载校验
+
+适用接口：
+
+- `GET /api/v1/artifacts/{artifactId}/versions/{versionId}/download`
+- `GET /api/v1/artifacts/versions/{versionId}/download`
+
+新增可选查询参数 `expected_sha256`：提供且与 `version.sha256` 大小写不敏感不等时返回 **409**。在返回流式响应或 `302` 预签名重定向之前预检底层存储对象存在性，对象缺失映射为 **404**。当 `version.sha256` 非空时，下载响应（含 302）附带响应头 `X-Checksum-Sha256: <version.sha256>`。
+
+#### 4.4.5 兼容下游工具反向查询
+
+**GET** `/api/v1/artifacts/{artifactId}/compatible-tools?version_id={versionId}`
+
+- 鉴权与其余产物接口一致（项目成员校验，非成员 404）。
+- `version_id` 可选：传入时必须属于该 `artifact` 且版本存在，否则 404；未传时取 `artifact.latest_version`，为空返回 404。
+- 仅返回当前已发布、契约校验通过且输入槽类型与版本类型匹配的工具槽位，决策复用 `resolve_artifact_binding()`（与 `prepare-preview` 同一套 `required_roles` / `readiness_policy` / metadata 判定）。
+
+响应（`success_response` 信封内）：
+
+```json
+{
+  "artifact_id": "art-...",
+  "version_id": "ver-...",
+  "version": {
+    "id": "ver-...",
+    "version": 2,
+    "filename": "protein.pdb",
+    "sha256": "...",
+    "status": "available",
+    "missing_file_count": 0,
+    "file_status": "available",
+    "files": []
+  },
+  "items": [
+    {
+      "tool_id": "tool-...",
+      "tool_slug": "protein-viewer",
+      "tool_name": "Protein Viewer",
+      "input_slot": "protein",
+      "status": "ready",
+      "reason": "",
+      "suggested_tool_slug": null,
+      "selected_role": "structure_file",
+      "artifact_version_id": "ver-..."
+    },
+    {
+      "tool_id": "tool-...",
+      "tool_slug": "protein-prep",
+      "tool_name": "Protein Preparation",
+      "input_slot": "protein",
+      "status": "needs_preparation",
+      "reason": "Protein input requires a prepared PDB role.",
+      "suggested_tool_slug": "protein-preparation",
+      "selected_role": null,
+      "artifact_version_id": "ver-..."
+    }
+  ]
+}
+```
+
+`status` 取值：`ready` / `needs_preparation` / `needs_conversion` / `invalid`（类型匹配但缺少可用角色文件等）。明显类型不兼容的工具槽位不出现在 `items` 中。
+
 ---
 
 ## 5. 靶点与结构分析（M2）

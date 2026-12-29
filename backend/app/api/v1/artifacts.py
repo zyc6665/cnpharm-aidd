@@ -45,6 +45,7 @@ from app.services.artifacts import (
     load_artifact,
     resolve_standard_file_role,
 )
+from app.services.artifact_compatible_tools import artifact_compatible_tools_data
 from app.services.artifact_responses import (
     artifact_data,
     content_disposition,
@@ -655,6 +656,41 @@ async def get_artifact(
         db, project_id=artifact.project_id, user_id=current_user.id
     )
     return success_response(data=artifact_data(artifact, include_versions=True))
+
+
+@router.get("/artifacts/{artifact_id}/compatible-tools", response_model=dict)
+async def get_artifact_compatible_tools(
+    artifact_id: str,
+    version_id: str | None = Query(
+        default=None,
+        description="指定版本；不传时使用 artifact.latest_version",
+    ),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """反向查询可消费该产物版本的已发布工具及其绑定决策。"""
+    artifact = await load_artifact(db, artifact_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Artifact 不存在")
+    await load_project_membership(
+        db, project_id=artifact.project_id, user_id=current_user.id
+    )
+    if version_id is not None:
+        version = next(
+            (item for item in artifact.versions if str(item.id) == str(version_id)),
+            None,
+        )
+        if version is None:
+            raise HTTPException(status_code=404, detail="Artifact 版本不存在")
+    else:
+        version = getattr(artifact, "latest_version", None)
+        if version is None:
+            raise HTTPException(status_code=404, detail="Artifact 版本不存在")
+    return success_response(
+        data=await artifact_compatible_tools_data(
+            db, artifact=artifact, version=version
+        )
+    )
 
 
 @router.patch("/artifacts/{artifact_id}", response_model=dict)
