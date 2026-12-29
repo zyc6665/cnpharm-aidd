@@ -1,0 +1,205 @@
+<template>
+  <a-table
+    :scroll="{ x: 'max-content' }"
+    :columns="columns"
+    :data-source="items"
+    :pagination="false"
+    row-key="rowKey"
+    size="small"
+    data-testid="assets-artifact-table"
+  >
+    <template #bodyCell="{ column, record }">
+      <template v-if="column.key === 'artifact_type'">
+        <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
+      </template>
+      <template v-else-if="column.key === 'filename'">
+        <span class="mono">{{ record.version?.filename || '-' }}</span>
+      </template>
+      <template v-else-if="column.key === 'version'">
+        <a-space v-if="showHistoryToggle" size="small">
+          <span>v{{ record.version?.version ?? 1 }}</span>
+          <a-button
+            v-if="record.historyVersions.length > 0"
+            type="link"
+            size="small"
+            :data-testid="`assets-history-toggle-${record.artifact.id}`"
+            @click="emit('toggle-history', record.artifact.id)"
+          >
+            {{
+              expandedHistoryArtifactIds[record.artifact.id]
+                ? t('compounds.dataSpaceHideHistoryVersions')
+                : t('compounds.dataSpaceHistoryVersions', { count: record.historyVersions.length })
+            }}
+          </a-button>
+        </a-space>
+        <span v-else>v{{ record.version?.version ?? 1 }}</span>
+      </template>
+      <template v-else-if="column.key === 'molecule_count'">
+        <a-tag
+          v-if="isEmptyVersion(record.version)"
+          color="warning"
+          data-testid="assets-empty-file-tag"
+        >
+          {{ t('compounds.dataSpaceEmptyFile') }}
+        </a-tag>
+        <a-space v-else size="small" wrap>
+          <a-tag v-if="rowMoleculeCount(record)" color="blue">
+            {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+          </a-tag>
+          <a-tag v-if="(record.version?.files?.length ?? 0) > 1">
+            {{ t('compounds.dataSpaceFileCount', { count: record.version.files.length }) }}
+          </a-tag>
+          <span
+            v-if="!rowMoleculeCount(record) && formatByteSize(record.version?.size_bytes)"
+            class="artifact-folder-time"
+          >
+            {{ formatByteSize(record.version?.size_bytes) }}
+          </span>
+          <span
+            v-else-if="!rowMoleculeCount(record) && (record.version?.files?.length ?? 0) <= 1"
+          >
+            -
+          </span>
+        </a-space>
+      </template>
+      <template v-else-if="column.key === 'created_at'">
+        {{ formatDateTimeOrDash(record.created_at) }}
+      </template>
+      <template v-else-if="column.key === 'actions'">
+        <a-space>
+          <a-button
+            v-if="record.version?.id"
+            type="link"
+            size="small"
+            :disabled="isEmptyVersion(record.version)"
+            @click="emit('download-version', record.artifact, record.version)"
+          >
+            {{ t('common.download') }}
+          </a-button>
+          <a-button
+            v-if="(record.version?.files?.length ?? 0) > 1"
+            type="link"
+            size="small"
+            :aria-expanded="Boolean(expandedFilesRowKeys[record.rowKey])"
+            :data-testid="`assets-files-toggle-${record.rowKey}`"
+            @click="emit('toggle-files', record.rowKey)"
+          >
+            {{
+              expandedFilesRowKeys[record.rowKey]
+                ? t('compounds.dataSpaceHideFiles')
+                : t('compounds.dataSpaceAllFiles', { count: record.version.files.length })
+            }}
+          </a-button>
+          <a-button
+            v-if="canWrite"
+            type="link"
+            size="small"
+            data-testid="assets-rename-artifact-btn"
+            @click="emit('rename-artifact', record.artifact)"
+          >
+            {{ t('compounds.dataSpaceRename') }}
+          </a-button>
+        </a-space>
+      </template>
+    </template>
+  </a-table>
+
+  <template v-for="row in items" :key="`files-${row.rowKey}`">
+    <div
+      v-if="(row.version.files?.length ?? 0) > 1 && expandedFilesRowKeys[row.rowKey]"
+      class="artifact-history-list"
+      :data-testid="`assets-files-list-${row.rowKey}`"
+    >
+      <div class="artifact-history-title">
+        {{ row.name }} · {{ t('compounds.dataSpaceFileCount', { count: row.version.files?.length ?? 0 }) }}
+      </div>
+      <div
+        v-for="fileItem in row.version.files"
+        :key="fileItem.id"
+        class="artifact-history-item"
+      >
+        <a-tag>{{ fileItem.role }}</a-tag>
+        <span class="mono">{{ fileItem.filename || fileItem.role }}</span>
+        <span v-if="formatByteSize(fileItem.size_bytes)" class="artifact-folder-time">
+          {{ formatByteSize(fileItem.size_bytes) }}
+        </span>
+        <a-button
+          type="link"
+          size="small"
+          :disabled="fileItem.size_bytes === 0"
+          :data-testid="`assets-file-download-${row.rowKey}-${fileItem.role}`"
+          @click="emit('download-role-file', fileItem)"
+        >
+          {{ t('common.download') }}
+        </a-button>
+      </div>
+    </div>
+  </template>
+</template>
+
+<script setup lang="ts">
+  import { useI18n } from 'vue-i18n'
+  import { formatDateTimeOrDash } from '@/domain/common/format'
+  import type { ArtifactVersion, ArtifactVersionFile, TypedArtifact } from '@/types/artifacts'
+  import { formatByteSize, isEmptyVersion, type ArtifactDisplayRow } from './artifact-row-utils'
+
+  withDefaults(
+    defineProps<{
+      items: ArtifactDisplayRow[]
+      columns: Array<Record<string, unknown>>
+      canWrite: boolean
+      showHistoryToggle?: boolean
+      expandedFilesRowKeys: Record<string, boolean>
+      expandedHistoryArtifactIds?: Record<string, boolean>
+      artifactTypeLabel: (type: string) => string
+      rowMoleculeCount: (row: ArtifactDisplayRow) => number
+    }>(),
+    {
+      showHistoryToggle: false,
+      expandedHistoryArtifactIds: () => ({}),
+    }
+  )
+
+  const emit = defineEmits<{
+    (e: 'download-version', artifact: TypedArtifact, version: ArtifactVersion): void
+    (e: 'download-role-file', fileItem: ArtifactVersionFile): void
+    (e: 'toggle-files', rowKey: string): void
+    (e: 'toggle-history', artifactId: string): void
+    (e: 'rename-artifact', artifact: TypedArtifact): void
+  }>()
+
+  const { t } = useI18n()
+</script>
+
+<style scoped lang="less">
+  @import '@/assets/styles/variables.less';
+
+  .artifact-folder-time {
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+
+  .artifact-history-list {
+    margin-top: @spacing-xs;
+    padding: @spacing-sm @spacing-md;
+    border: 1px dashed @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-elevated;
+  }
+
+  .artifact-history-title {
+    margin-bottom: @spacing-xs;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-semibold;
+    color: @text-secondary;
+  }
+
+  .artifact-history-item {
+    display: flex;
+    align-items: center;
+    gap: @spacing-md;
+    flex-wrap: wrap;
+    font-size: @font-size-xs;
+    line-height: 1.8;
+  }
+</style>
