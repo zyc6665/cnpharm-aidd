@@ -244,6 +244,7 @@ async def _persist_artifact(
         standard_type=standard_ref.type,
         standard_version=standard_ref.version,
     )
+    raw_tool_id = getattr(task, "tool_id", None)
     artifact_record, _artifact_created = await upsert_artifact(
         db,
         project_id=project_id,
@@ -254,6 +255,8 @@ async def _persist_artifact(
         name=artifact.name or _artifact_ref_key(artifact),
         created_by=user_id,
         match_name=True,
+        source_task_id=str(task.id),
+        tool_id=str(raw_tool_id) if raw_tool_id else None,
     )
 
     resolved_files: list[tuple[str, FileModel]] = []
@@ -291,6 +294,15 @@ async def _persist_artifact(
         file_records[0],
     )
     attempt_id = (task.extra_data or {}).get("execution_attempt_id")
+    enriched_summary = _enrich_artifact_summary(
+        resolved_type=resolved_type,
+        primary_file=primary_file,
+        primary_file_record=primary_file_record,
+        existing_summary=artifact.summary,
+    )
+    validation_status = (
+        "warning" if (primary_file_record.size_bytes or 0) == 0 else "passed"
+    )
     version, _created = await upsert_version(
         db,
         artifact=artifact_record,
@@ -303,9 +315,9 @@ async def _persist_artifact(
             artifact,
             mock=bool((task.extra_data or {}).get("mock")),
         ),
-        summary_json=artifact.summary,
+        summary_json=enriched_summary,
         metrics_json=artifact.metrics,
-        validation_status="passed",
+        validation_status=validation_status,
         created_by=user_id,
         source=ArtifactSource(
             task_id=str(task.id),
@@ -333,6 +345,56 @@ async def _persist_artifact(
         [file.id for file in file_records],
         {role: file_record.id for role, file_record in resolved_files},
     )
+
+
+def _enrich_artifact_summary(
+    *,
+    resolved_type: str,
+    primary_file: ParsedStandardFile,
+    primary_file_record: FileModel,
+    existing_summary: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """为缺失摘要的标准产物补齐轻量统计（0 字节标记、分子表行数、SDF 分子数）。"""
+    summary: dict[str, Any] = dict(existing_summary or {})
+    size_bytes = int(primary_file_record.size_bytes or 0)
+    if size_bytes == 0:
+        summary.setdefault("empty_file", True)
+        return summary
+
+    if "molecule_count" in summary or "row_count" in summary:
+        return summary
+
+    max_inspect_bytes = 10 * 1024 * 1024
+    if size_bytes > max_inspect_bytes:
+        return summary
+
+    file_path = Path(primary_file.path)
+    if not file_path.is_file():
+        return summary
+
+    suffix = (primary_file_record.filename or file_path.name).lower()
+    try:
+        text = file_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return summary
+
+    if resolved_type == "molecule_table":
+        lines = [line for line in text.splitlines() if line.strip()]
+        if not lines:
+            return summary
+        if suffix.endswith((".csv", ".tsv")):
+            count = max(0, len(lines) - 1)
+        elif suffix.endswith((".smi", ".smiles", ".txt")):
+            count = len(lines)
+        else:
+            return summary
+        summary["row_count"] = count
+        summary["molecule_count"] = count
+    elif resolved_type == "ligand_structure" and suffix.endswith((".sdf", ".sd")):
+        blocks = text.count("$$$$")
+        count = blocks if blocks > 0 else (1 if text.strip() else 0)
+        summary["molecule_count"] = count
+    return summary
 
 
 async def _resolve_file_record(
