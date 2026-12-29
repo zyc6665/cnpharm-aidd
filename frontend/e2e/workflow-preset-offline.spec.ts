@@ -70,16 +70,17 @@ test('工作流预设严格保留 3 条主预设并可正常切换', async ({ pa
   await page.getByTestId('workflow-preset-select').click()
 
   const dropdown = page.locator('.ant-select-dropdown')
-  await expect(dropdown.getByRole('option', { name: '自由画布' })).toBeVisible()
-  await expect(dropdown.getByRole('option', { name: '从头设计与成药性评估' })).toBeVisible()
-  await expect(dropdown.getByRole('option', { name: '片段衍生与模板对接' })).toBeVisible()
-  await expect(dropdown.getByRole('option', { name: '分子库 ADMET 筛选与对接' })).toBeVisible()
+  const option = (label: string) => dropdown.locator(`.ant-select-item-option[title="${label}"]`)
+  await expect(option('自由画布')).toBeVisible()
+  await expect(option('从头设计与成药性评估')).toBeVisible()
+  await expect(option('片段衍生与模板对接')).toBeVisible()
+  await expect(option('分子库 ADMET 筛选与对接')).toBeVisible()
 
-  await expect(dropdown.getByRole('option', { name: '配体结构到基础 ADMET' })).toHaveCount(0)
-  await expect(dropdown.getByRole('option', { name: 'Protein PDB 到口袋预测' })).toHaveCount(0)
-  await expect(dropdown.getByRole('option', { name: 'PubChem 到基础 ADMET' })).toHaveCount(0)
+  await expect(option('配体结构到基础 ADMET')).toHaveCount(0)
+  await expect(option('Protein PDB 到口袋预测')).toHaveCount(0)
+  await expect(option('PubChem 到基础 ADMET')).toHaveCount(0)
 
-  await dropdown.getByRole('option', { name: '分子库 ADMET 筛选与对接' }).click()
+  await option('分子库 ADMET 筛选与对接').click()
   await expect(page.getByRole('heading', { name: '分子库 ADMET 筛选与对接' })).toBeVisible()
   await expect(page.getByText('分子表输入').first()).toBeVisible()
   await expect(page.getByText('RDKit 理化筛选').first()).toBeVisible()
@@ -91,7 +92,7 @@ test('片段衍生与模板对接预设包含 GNINA 模板约束对接节点', a
 
   await page.goto(`/projects/${projectId}/workflow`)
   await page.getByTestId('workflow-preset-select').click()
-  await page.locator('.ant-select-dropdown').getByRole('option', { name: '片段衍生与模板对接' }).click()
+  await page.locator('.ant-select-dropdown .ant-select-item-option[title="片段衍生与模板对接"]').click()
 
   await expect(page.getByRole('heading', { name: '片段衍生与模板对接' })).toBeVisible()
   await expect(page.getByText('片段衍生分子生成').first()).toBeVisible()
