@@ -5028,7 +5028,16 @@ export default {
       workflow: 'Open workflow canvas',
       workflowHint: 'Chain multiple tools into a custom workflow on the canvas.',
       guided: 'Guided flow',
-      guidedHint: 'Start from any step and exit at any time.'
+      guidedHint: 'Start from any step and exit at any time.',
+      reuseArtifactsTitle: 'Continue with historical artifacts',
+      reuseArtifactsHint:
+        'Pick a specific historical artifact version to continue with a tool; links keep project, artifact, and version context.',
+      reuseLatest: 'Latest',
+      reuseOpenTool: 'Continue',
+      reuseOpenAssets: 'Open in data assets',
+      reuseBlocked: 'Unavailable: {reasons}',
+      reuseNoVersions: 'No version is currently reusable',
+      reuseVersionEntry: 'v{version} · {filename}'
     },
     pipeline: {
       shortcutsTitle: 'Use a tool directly',

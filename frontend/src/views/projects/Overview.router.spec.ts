@@ -29,6 +29,7 @@ function createOverviewRouter(): Router {
       { path: '/projects/:projectId/settings', name: 'ProjectSettings', component: EmptyView },
       { path: '/projects/:projectId/lineage', name: 'ProjectArtifactLineage', component: EmptyView },
       { path: '/projects/:projectId/tasks', name: 'ProjectTasks', component: EmptyView },
+      { path: '/projects/:projectId/assets', name: 'ProjectAssets', component: EmptyView },
       { path: '/projects/:projectId/workflow', name: 'ProjectWorkflow', component: EmptyView },
       { path: '/projects/:projectId/tasks/:id', name: 'ProjectTaskDetail', component: EmptyView },
       { path: '/design', name: 'DesignPipeline', component: EmptyView },
@@ -194,7 +195,11 @@ describe('ProjectOverview 真实路由点击与筛选同步', () => {
     expect(router.currentRoute.value.fullPath).toBe(
       '/projects/p1?artifact_filter=recent#project-artifacts'
     )
-    expect(getProjectArtifacts).toHaveBeenLastCalledWith('p1', { page: 1, page_size: 20 })
+    expect(getProjectArtifacts).toHaveBeenLastCalledWith('p1', {
+      page: 1,
+      page_size: 20,
+      include_versions: true
+    })
     expect(activePresetText(w)).toBe('最近')
     expect(w.text()).toContain('EGFR pocket')
     expect(w.text()).toContain('EGFR structure B')
@@ -223,7 +228,11 @@ describe('ProjectOverview 真实路由点击与筛选同步', () => {
     expect(w.text()).toContain('EGFR pocket')
     expect(w.text()).toContain('EGFR structure B')
     expect(scrolledIds).toContain('project-artifacts')
-    expect(getProjectArtifacts).toHaveBeenCalledWith('p1', { page: 1, page_size: 20 })
+    expect(getProjectArtifacts).toHaveBeenCalledWith('p1', {
+      page: 1,
+      page_size: 20,
+      include_versions: true
+    })
   })
 
   it('从历史入口进入后再后退/前进，界面实际筛选与网址保持一致', async () => {

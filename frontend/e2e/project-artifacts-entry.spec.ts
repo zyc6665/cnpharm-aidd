@@ -164,8 +164,14 @@ test('项目总览：空筛选点历史产出物入口后实际展示两条产�
   await expect(
     page.locator('[data-testid="artifact-filter-preset"].is-active')
   ).toHaveText('最近')
-  await expect(page.getByText('EGFR pocket')).toBeVisible()
-  await expect(page.getByText('EGFR structure B')).toBeVisible()
+  // U44-3 起总览还多了一块「从历史产物继续使用」面板，它也会渲染产物名；
+  // 这里要断言的是「产出物清单」里的行，必须按 .resource-row 收敛，避免 strict 冲突。
+  await expect(
+    page.locator('.resource-row').filter({ hasText: 'EGFR pocket' }).first()
+  ).toBeVisible()
+  await expect(
+    page.locator('.resource-row').filter({ hasText: 'EGFR structure B' }).first()
+  ).toBeVisible()
 
   // 两条产物都完整落在当前视口内，而不只是 DOM 存在。
   const viewport = page.viewportSize()!
