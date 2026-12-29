@@ -396,14 +396,6 @@ export const AIDD_WORKFLOW_CANVAS_PRESET: WorkflowCanvasPreset = createCanvasPre
     'propertyPrediction',
     'resultSummary'
   ],
-  positions: {
-    inputProtein: { x: COL[0], y: ROW[0] },
-    pocketExploration: { x: COL[1], y: ROW[0] },
-    moleculeGeneration: { x: COL[2], y: ROW[0] },
-    docking: { x: COL[3], y: ROW[0] },
-    propertyPrediction: { x: COL[3], y: ROW[1] },
-    resultSummary: { x: COL[4], y: ROW[0] }
-  },
   edges: [
     createEdge('edge-input-pocket', 'input-protein', 'tool-pocket-exploration', 'protein_structure@1'),
     createEdge('edge-input-generation', 'input-protein', 'tool-molecule-generation', 'protein_structure@1'),
@@ -435,10 +427,7 @@ export const POCKET_TO_GENERATION_CANVAS_PRESET: WorkflowCanvasPreset = createCa
   descriptionKey: 'workflow.canvasPresets.presets.pocketToGeneration.description',
   nodeKeys: ['inputProtein', 'inputPocket', 'moleculeGeneration', 'resultGeneratedLigand'],
   positions: {
-    inputProtein: { x: COL[0], y: ROW[0] },
-    inputPocket: { x: COL[0], y: ROW[1] },
     moleculeGeneration: { x: COL[1], y: ROW[0] },
-    resultGeneratedLigand: { x: COL[2], y: ROW[0] }
   },
   edges: [
     createEdge('edge-input-protein-generation', 'input-protein', 'tool-molecule-generation', 'protein_structure@1'),
@@ -454,10 +443,7 @@ export const PROTEIN_LIGAND_TO_DOCKING_CANVAS_PRESET: WorkflowCanvasPreset = cre
   descriptionKey: 'workflow.canvasPresets.presets.proteinLigandToDocking.description',
   nodeKeys: ['inputProtein', 'inputGeneratedLigand', 'docking', 'resultDocking'],
   positions: {
-    inputProtein: { x: COL[0], y: ROW[0] },
-    inputGeneratedLigand: { x: COL[0], y: ROW[1] },
     docking: { x: COL[1], y: ROW[0] },
-    resultDocking: { x: COL[2], y: ROW[0] }
   },
   edges: [
     createEdge('edge-protein-docking-stage', 'input-protein', 'tool-docking', 'protein_structure@1'),
@@ -473,9 +459,7 @@ export const GENERATION_TO_PROPERTY_CANVAS_PRESET: WorkflowCanvasPreset = create
   descriptionKey: 'workflow.canvasPresets.presets.generationToProperty.description',
   nodeKeys: ['inputMoleculeTable', 'propertyPrediction', 'resultProperty'],
   positions: {
-    inputMoleculeTable: { x: COL[0], y: ROW[0] },
     propertyPrediction: { x: COL[1], y: ROW[0] },
-    resultProperty: { x: COL[2], y: ROW[0] }
   },
   edges: [
     createEdge('edge-ligand-property-stage', 'input-molecule-table', 'tool-property-prediction', 'molecule_table@1'),
@@ -498,11 +482,6 @@ export const LIGAND_TO_ADMET_CANVAS_PRESET: WorkflowCanvasPreset = createCanvasP
   ],
   positions: {
     inputLigand: { x: COL[0], y: ROW[0] },
-    ligandPreparation: { x: COL[1], y: ROW[0] },
-    sdfToSmiles: { x: COL[2], y: ROW[0] },
-    rdkitProperties: { x: COL[3], y: ROW[0] },
-    molpPcAdmet: { x: COL[4], y: ROW[0] },
-    resultAdmet: { x: COL[5], y: ROW[0] }
   },
   edges: [
     createEdge('edge-input-ligand-preparation', 'input-ligand', 'tool-ligand-preparation', 'ligand_structure@1'),
@@ -531,13 +510,6 @@ export const MD_FREE_ENERGY_CANVAS_PRESET: WorkflowCanvasPreset = createCanvasPr
   nameKey: 'workflow.canvasPresets.presets.mdFreeEnergy.name',
   descriptionKey: 'workflow.canvasPresets.presets.mdFreeEnergy.description',
   nodeKeys: ['inputProtein', 'mdSimulation', 'freeEnergy', 'resultMd', 'resultFreeEnergy'],
-  positions: {
-    inputProtein: { x: COL[0], y: ROW[0] },
-    mdSimulation: { x: COL[1], y: ROW[0] },
-    freeEnergy: { x: COL[1], y: ROW[1] },
-    resultMd: { x: COL[2], y: ROW[0] },
-    resultFreeEnergy: { x: COL[2], y: ROW[1] }
-  },
   edges: [
     createEdge('edge-input-md', 'input-protein', 'tool-md-simulation', 'protein_structure@1'),
     createEdge('edge-input-free-energy', 'input-protein', 'tool-free-energy', 'protein_structure@1'),

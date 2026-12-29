@@ -14,7 +14,8 @@ import {
 
 test('AIDD workflow template defines a connected node graph', () => {
   assert.equal(AIDD_WORKFLOW_CANVAS_PRESET.id, 'aidd-template')
-  assert.equal(AIDD_WORKFLOW_CANVAS_PRESET.nodes.length >= 7, true)
+  // 移除倒置的 leadOptimization 输入占位节点后为 6 个节点
+  assert.equal(AIDD_WORKFLOW_CANVAS_PRESET.nodes.length >= 6, true)
 
   const nodeTypes = new Set(AIDD_WORKFLOW_CANVAS_PRESET.nodes.map(node => node.type))
   assert.equal(nodeTypes.has('input'), true)
@@ -69,7 +70,7 @@ test('Ligand to ADMET preset stays fully offline', () => {
   assert.deepEqual(
     LIGAND_TO_ADMET_CANVAS_PRESET.edges.map((edge) => [edge.source, edge.target, edge.artifactType]),
     [
-      ['input-ligand', 'tool-ligand-preparation', 'ligand_pdb'],
+      ['input-ligand', 'tool-ligand-preparation', 'ligand_structure@1'],
       ['tool-ligand-preparation', 'tool-sdf-to-smiles', 'ligand_structure@1'],
       ['tool-sdf-to-smiles', 'tool-rdkit-properties', 'molecule_table@1'],
       ['tool-rdkit-properties', 'tool-molp-pc-admet', 'molecule_table@1'],
