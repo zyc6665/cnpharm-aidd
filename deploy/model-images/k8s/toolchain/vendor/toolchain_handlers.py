@@ -924,9 +924,6 @@ def _run_protein_preparation_tool(
                 )
             )
             ligand_output_files: dict[str, dict[str, str]] = {
-                "ligand_pdb": _standard_output_file_ref(
-                    "extracted_ligand.pdb", ligand_pdb_content, "chemical/x-pdb"
-                ),
                 "structure_file": _standard_output_file_ref(
                     "extracted_ligand.pdb", ligand_pdb_content, "chemical/x-pdb"
                 ),
@@ -943,10 +940,7 @@ def _run_protein_preparation_tool(
                         source_file_id=protein_file.file_id,
                     )
                 )
-                ligand_output_files["ligand_sdf"] = _standard_output_file_ref(
-                    "extracted_ligand.sdf", ligand_sdf_content, "chemical/x-mdl-sdfile"
-                )
-                ligand_output_files["structure_file"] = _standard_output_file_ref(
+                ligand_output_files["structure_3d_sdf"] = _standard_output_file_ref(
                     "extracted_ligand.sdf", ligand_sdf_content, "chemical/x-mdl-sdfile"
                 )
 

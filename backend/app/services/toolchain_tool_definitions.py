@@ -235,8 +235,8 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                  {'name': 'extracted_ligand',
                                                                   'type': 'ligand_structure@1',
                                                                   'required': False,
-                                                                  'provided_roles': ['ligand_pdb',
-                                                                                     'ligand_sdf']}]},
+                                                                  'provided_roles': ['structure_file',
+                                                                                     'structure_3d_sdf']}]},
                                        'parameters_schema': {'type': 'object',
                                                              'description': '使用 PDBFixer、OpenMM 和 '
                                                                             'Open Babel '
