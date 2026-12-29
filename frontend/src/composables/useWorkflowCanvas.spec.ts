@@ -405,10 +405,13 @@ describe('useWorkflowCanvas', () => {
       tool_slug: 'gnina-docking',
       params: expect.objectContaining({
         mode: 'template_dock',
-        core_rmsd_cutoff: 2.0,
+        max_core_rmsd: 2.0,
+        template_num_confs: 10,
       }),
       artifact_inputs: expect.objectContaining({
         protein_pdb: 'node:tool-protein-preparation:prepared_protein',
+        template_ligand: 'node:tool-protein-preparation:extracted_ligand',
+        ligand_sdf: 'node:tool-fragment-generation:ligands',
       }),
     })
   })
@@ -553,6 +556,55 @@ describe('useWorkflowCanvas', () => {
       artifact_inputs: {
         receptor: `node:${repairNode?.id}:prepared_protein`,
       },
+    })
+  })
+
+  it('片段衍生与模板对接预设将共晶母核与衍生配体分别绑定到 template_ligand 与 ligand_sdf', () => {
+    const canvas = mountCanvasHarness()
+    canvas.handleCanvasPresetChange('fragment-template-docking-template')
+
+    const definition = canvas.buildCurrentWorkflowDefinition()
+    const dockingNode = definition.nodes.find(node => node.id === 'tool-template-docking')
+    const generationNode = definition.nodes.find(node => node.id === 'tool-fragment-generation')
+
+    expect(generationNode?.artifact_inputs).toMatchObject({
+      protein_pdb: 'node:tool-protein-preparation:prepared_protein',
+      ref_ligand: 'node:tool-protein-preparation:extracted_ligand',
+    })
+    expect(dockingNode?.artifact_inputs).toMatchObject({
+      protein_pdb: 'node:tool-protein-preparation:prepared_protein',
+      template_ligand: 'node:tool-protein-preparation:extracted_ligand',
+      ligand_sdf: 'node:tool-fragment-generation:ligands',
+    })
+    const dockingInputs = dockingNode?.artifact_inputs as Record<string, string> | undefined
+    expect(dockingInputs?.template_ligand).not.toBe(dockingInputs?.ligand_sdf)
+    expect(dockingNode?.params).toMatchObject({
+      mode: 'template_dock',
+      max_core_rmsd: 2.0,
+      template_num_confs: 10,
+    })
+  })
+
+  it('切换预设不会覆盖用户已修改的节点参数草稿', async () => {
+    const canvas = mountCanvasHarness()
+    canvas.handleCanvasPresetChange('fragment-template-docking-template')
+    await nextTick()
+
+    canvas.workflowStore.setNodeFormDraft('tool-template-docking', {
+      mode: 'template_dock',
+      max_core_rmsd: 1.2,
+      template_num_confs: 15,
+    })
+
+    canvas.handleCanvasPresetChange('library-admet-screening-template')
+    await nextTick()
+    canvas.handleCanvasPresetChange('fragment-template-docking-template')
+    await nextTick()
+
+    expect(canvas.workflowStore.nodeFormDrafts['tool-template-docking']).toEqual({
+      mode: 'template_dock',
+      max_core_rmsd: 1.2,
+      template_num_confs: 15,
     })
   })
 })

@@ -317,6 +317,7 @@ export const useWorkflowCanvasStore = defineStore(
       source: string
       target: string
       artifactType?: WorkflowCanvasEdge['artifactType']
+      targetSlot?: string
       branch?: WorkflowCanvasEdge['branch']
     }): WorkflowCanvasEdge | null {
       if (input.source === input.target) return null
@@ -327,7 +328,8 @@ export const useWorkflowCanvasStore = defineStore(
         e =>
           e.source === input.source &&
           e.target === input.target &&
-          e.artifactType === input.artifactType
+          e.artifactType === input.artifactType &&
+          e.targetSlot === input.targetSlot
       )
       if (existing) return existing
 
@@ -336,6 +338,7 @@ export const useWorkflowCanvasStore = defineStore(
         source: input.source,
         target: input.target,
         artifactType: input.artifactType,
+        ...(input.targetSlot ? { targetSlot: input.targetSlot } : {}),
         branch: input.branch
       }
       canvasEdges.value = [...canvasEdges.value, edge]
@@ -376,6 +379,8 @@ export const useWorkflowCanvasStore = defineStore(
         source: string
         target: string
         artifactType?: unknown
+        targetSlot?: unknown
+        target_slot?: unknown
         branch?: unknown
         source_output?: unknown
         target_input?: unknown
@@ -384,15 +389,23 @@ export const useWorkflowCanvasStore = defineStore(
       canvasNodes.value = workflow.nodes
         .map(node => normalizeCanvasNode(node, node.position ?? { x: 0, y: 0 }))
         .filter((node): node is WorkflowCanvasNode => node !== null)
-      canvasEdges.value = workflow.edges.map((edge, index) => ({
-        id: edge.id ?? `edge-${index}`,
-        source: edge.source,
-        target: edge.target,
-        artifactType: resolveCanvasEdgeArtifactType(
-          edge.artifactType ?? edge.source_output ?? edge.target_input
-        ),
-        branch: edge.branch === 'true' || edge.branch === 'false' ? edge.branch : undefined
-      }))
+      canvasEdges.value = workflow.edges.map((edge, index) => {
+        const rawTargetSlot = edge.targetSlot ?? edge.target_slot
+        const targetSlot =
+          typeof rawTargetSlot === 'string' && rawTargetSlot.trim()
+            ? rawTargetSlot.trim()
+            : undefined
+        return {
+          id: edge.id ?? `edge-${index}`,
+          source: edge.source,
+          target: edge.target,
+          artifactType: resolveCanvasEdgeArtifactType(
+            edge.artifactType ?? edge.source_output ?? edge.target_input
+          ),
+          ...(targetSlot ? { targetSlot } : {}),
+          branch: edge.branch === 'true' || edge.branch === 'false' ? edge.branch : undefined
+        }
+      })
       hasCanvasOverride.value = true
       syncNodeSemanticTypes()
       activeNodeId.value = workflow.nodes[0]?.id ?? null

@@ -36,7 +36,7 @@ const DEFAULT_PROTEIN_PREP_PARAMS: Record<string, unknown> = {
 
 const DEFAULT_TEMPLATE_DOCKING_PARAMS: Record<string, unknown> = {
   mode: 'template_dock',
-  core_rmsd_cutoff: 2.0,
+  max_core_rmsd: 2.0,
   template_num_confs: 10
 }
 
@@ -267,9 +267,12 @@ function createEdge(
   id: string,
   source: string,
   target: string,
-  artifactType: WorkflowCanvasEdge['artifactType']
+  artifactType: WorkflowCanvasEdge['artifactType'],
+  targetSlot?: string
 ): WorkflowCanvasEdge {
-  return { id, source, target, artifactType }
+  return targetSlot
+    ? { id, source, target, artifactType, targetSlot }
+    : { id, source, target, artifactType }
 }
 
 function createCanvasPreset(input: {
@@ -315,10 +318,10 @@ export const DE_NOVO_DESIGN_CANVAS_PRESET: WorkflowCanvasPreset = createCanvasPr
   edges: [
     createEdge('edge-denovo-protein-prep', 'input-protein', 'tool-protein-preparation', 'protein_structure@1'),
     createEdge('edge-denovo-prep-pocket', 'tool-protein-preparation', 'tool-pocket-exploration', 'protein_structure@1'),
-    createEdge('edge-denovo-prep-gen', 'tool-protein-preparation', 'tool-molecule-generation', 'protein_structure@1'),
-    createEdge('edge-denovo-pocket-gen', 'tool-pocket-exploration', 'tool-molecule-generation', 'binding_pocket@1'),
-    createEdge('edge-denovo-prep-dock', 'tool-protein-preparation', 'tool-docking', 'protein_structure@1'),
-    createEdge('edge-denovo-gen-dock', 'tool-molecule-generation', 'tool-docking', 'ligand_structure@1'),
+    createEdge('edge-denovo-prep-gen', 'tool-protein-preparation', 'tool-molecule-generation', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-denovo-pocket-gen', 'tool-pocket-exploration', 'tool-molecule-generation', 'binding_pocket@1', 'pocket'),
+    createEdge('edge-denovo-prep-dock', 'tool-protein-preparation', 'tool-docking', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-denovo-gen-dock', 'tool-molecule-generation', 'tool-docking', 'ligand_structure@1', 'ligand_sdf'),
     createEdge('edge-denovo-gen-rdkit', 'tool-molecule-generation', 'tool-rdkit-properties', 'molecule_table@1'),
     createEdge('edge-denovo-rdkit-admet', 'tool-rdkit-properties', 'tool-molp-pc-admet', 'molecule_table@1'),
     createEdge('edge-denovo-dock-result', 'tool-docking', 'result-summary', 'molecule_table@1'),
@@ -351,11 +354,11 @@ export const FRAGMENT_TEMPLATE_DOCKING_CANVAS_PRESET: WorkflowCanvasPreset = cre
   },
   edges: [
     createEdge('edge-frag-protein-prep', 'input-protein', 'tool-protein-preparation', 'protein_structure@1'),
-    createEdge('edge-frag-prep-gen-prot', 'tool-protein-preparation', 'tool-fragment-generation', 'protein_structure@1'),
-    createEdge('edge-frag-prep-gen-ref', 'tool-protein-preparation', 'tool-fragment-generation', 'ligand_structure@1'),
-    createEdge('edge-frag-prep-dock-prot', 'tool-protein-preparation', 'tool-template-docking', 'protein_structure@1'),
-    createEdge('edge-frag-prep-dock-tmpl', 'tool-protein-preparation', 'tool-template-docking', 'ligand_structure@1'),
-    createEdge('edge-frag-gen-dock', 'tool-fragment-generation', 'tool-template-docking', 'ligand_structure@1'),
+    createEdge('edge-frag-prep-gen-prot', 'tool-protein-preparation', 'tool-fragment-generation', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-frag-prep-gen-ref', 'tool-protein-preparation', 'tool-fragment-generation', 'ligand_structure@1', 'ref_ligand'),
+    createEdge('edge-frag-prep-dock-prot', 'tool-protein-preparation', 'tool-template-docking', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-frag-prep-dock-tmpl', 'tool-protein-preparation', 'tool-template-docking', 'ligand_structure@1', 'template_ligand'),
+    createEdge('edge-frag-gen-dock', 'tool-fragment-generation', 'tool-template-docking', 'ligand_structure@1', 'ligand_sdf'),
     createEdge('edge-frag-gen-rdkit', 'tool-fragment-generation', 'tool-rdkit-properties', 'molecule_table@1'),
     createEdge('edge-frag-rdkit-admet', 'tool-rdkit-properties', 'tool-molp-pc-admet', 'molecule_table@1'),
     createEdge('edge-frag-dock-result', 'tool-template-docking', 'result-summary', 'molecule_table@1'),
@@ -393,8 +396,8 @@ export const LIBRARY_ADMET_SCREENING_CANVAS_PRESET: WorkflowCanvasPreset = creat
     createEdge('edge-lib-mol-rdkit', 'input-molecule-table', 'tool-rdkit-properties', 'molecule_table@1'),
     createEdge('edge-lib-rdkit-admet', 'tool-rdkit-properties', 'tool-molp-pc-admet', 'molecule_table@1'),
     createEdge('edge-lib-protein-prep', 'input-protein', 'tool-protein-preparation', 'protein_structure@1'),
-    createEdge('edge-lib-prep-dock', 'tool-protein-preparation', 'tool-docking', 'protein_structure@1'),
-    createEdge('edge-lib-admet-dock', 'tool-molp-pc-admet', 'tool-docking', 'molecule_table@1'),
+    createEdge('edge-lib-prep-dock', 'tool-protein-preparation', 'tool-docking', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-lib-admet-dock', 'tool-molp-pc-admet', 'tool-docking', 'molecule_table@1', 'ligand_smiles'),
     createEdge('edge-lib-dock-result', 'tool-docking', 'result-summary', 'molecule_table@1'),
     createEdge('edge-lib-admet-result', 'tool-molp-pc-admet', 'result-summary', 'run_report@1')
   ]
@@ -406,6 +409,19 @@ export const WORKFLOW_CANVAS_PRESETS: readonly WorkflowCanvasPreset[] = [
   LIBRARY_ADMET_SCREENING_CANVAS_PRESET
 ]
 
+const LEGACY_WORKFLOW_CANVAS_PRESET_ID_MAP: Readonly<Record<string, string>> = {
+  'target-preparation-template': 'aidd-template',
+  'protein-pocket-template': 'aidd-template',
+  'pocket-generation-template': 'aidd-template',
+  'generation-property-template': 'aidd-template',
+  'protein-ligand-docking-template': 'fragment-template-docking-template',
+  'ligand-admet-template': 'library-admet-screening-template'
+}
+
 export function getWorkflowCanvasPresetById(presetId: string): WorkflowCanvasPreset | null {
-  return WORKFLOW_CANVAS_PRESETS.find((preset) => preset.id === presetId) ?? null
+  const direct = WORKFLOW_CANVAS_PRESETS.find((preset) => preset.id === presetId)
+  if (direct) return direct
+  const mappedId = LEGACY_WORKFLOW_CANVAS_PRESET_ID_MAP[presetId]
+  if (!mappedId) return null
+  return WORKFLOW_CANVAS_PRESETS.find((preset) => preset.id === mappedId) ?? null
 }

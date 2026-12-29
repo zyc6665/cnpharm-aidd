@@ -145,7 +145,6 @@ export const useWorkflowStore = defineStore(
     function setCanvasPreset(nextCanvasPresetId: string) {
       if (!sessionStore.setCanvasPreset(nextCanvasPresetId)) return
       canvas.reset()
-      formDraft.reset()
       taskBinding.reset()
     }
 

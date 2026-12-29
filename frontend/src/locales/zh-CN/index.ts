@@ -910,7 +910,7 @@ export default {
       },
       inputMoleculeTable: {
         title: '分子表输入',
-        description: '上传或复用 SMILES / CSV 分子表，用于性质与 ADMET 预测。'
+        description: '在左侧「运行输入」中选择项目内已有 SMILES / CSV 分子表产物，或直接上传本地文件，用于理化筛选与 ADMET 预测。'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',

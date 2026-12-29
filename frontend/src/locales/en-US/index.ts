@@ -912,7 +912,7 @@ export default {
       },
       inputMoleculeTable: {
         title: 'Molecule Table Input',
-        description: 'Upload or reuse a SMILES / CSV molecule table for property and ADMET prediction.'
+        description: 'Select an existing SMILES / CSV molecule table artifact from the project in Run Inputs, or upload a local file for property filtering and ADMET prediction.'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',

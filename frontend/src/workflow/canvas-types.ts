@@ -46,6 +46,7 @@ export interface WorkflowCanvasEdge {
   source: string
   target: string
   artifactType?: WorkflowArtifactSemanticType
+  targetSlot?: string
   branch?: 'true' | 'false'
   labelKey?: string
 }

@@ -351,7 +351,8 @@ export function useWorkflowCanvas(input: {
       if (!node.defaultParameters) {
         continue
       }
-      if (node.id in workflowStore.nodeFormDrafts) {
+      const existingDraft = workflowStore.nodeFormDrafts[node.id]
+      if (existingDraft && Object.keys(existingDraft).length > 0) {
         continue
       }
       workflowStore.setNodeFormDraft(node.id, cloneDefaultParameters(node.defaultParameters))
@@ -366,7 +367,6 @@ export function useWorkflowCanvas(input: {
     }
 
     workflowStore.setCanvasPreset(canvasPresetId)
-    seedPresetDefaultParameters(getWorkflowCanvasPresetById(canvasPresetId))
   }
 
   function countNodesByStatus(status: ReturnType<typeof resolveWorkflowCanvasNodeStatus>) {
@@ -579,6 +579,7 @@ export function useWorkflowCanvas(input: {
       target: edge.target,
       source_output: edge.artifactType,
       target_input: edge.artifactType,
+      ...(edge.targetSlot ? { target_slot: edge.targetSlot } : {}),
       ...(edge.branch ? { branch: edge.branch } : {})
     }))
 
@@ -705,11 +706,16 @@ export function useWorkflowCanvas(input: {
     const incomingEdges = editableCanvasPreset.value.edges.filter(edge => edge.target === nodeId)
     for (const slot of node.inputArtifactSlots) {
       const normalizedSlotType = normalizeWorkflowSemanticType(slot.type)
-      const edge = incomingEdges.find(
-        item =>
-          item.artifactType &&
-          normalizeWorkflowSemanticType(item.artifactType) === normalizedSlotType
-      )
+      // 优先按 targetSlot 精确匹配（解决同类型多槽，如 ligand_sdf 与 template_ligand），
+      // 仅在未指定 targetSlot 的历史/自由连线里回退到按语义类型匹配。
+      const edge =
+        incomingEdges.find(item => item.targetSlot === slot.name) ??
+        incomingEdges.find(
+          item =>
+            !item.targetSlot &&
+            item.artifactType &&
+            normalizeWorkflowSemanticType(item.artifactType) === normalizedSlotType
+        )
       if (!edge?.artifactType) {
         // 可选槽没有连入边时不自动绑定为 workflow_input，保持可留空。
         if (slot.required !== false) {
