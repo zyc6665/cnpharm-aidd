@@ -497,6 +497,7 @@ async def _persist_standard_artifact(
         name=name,
         created_by=str(user.id),
         match_name=True,
+        exclude_task_artifacts=True,
     )
 
     stored: list[tuple[str, FileModel, bool]] = []
