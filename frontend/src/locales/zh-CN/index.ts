@@ -2010,6 +2010,94 @@ export default {
       runReport: '运行报告',
       dataset: '数据集',
       unknown: '其他产物'
+    },
+    lineage: {
+      summary: {
+        artifacts: '标准产物',
+        versions: '版本',
+        sourceTasks: '实际来源任务',
+        workflowNodes: 'Workflow 节点',
+        derivedFrom: '直接派生关系（derived_from）',
+        totalEdges: '全部关系边',
+        edgeBreakdown: '含 has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+      },
+      anomaly: {
+        dangling: '存在 {count} 条悬空关系边（端点节点缺失）',
+        mismatch: '摘要计数与实际关系边不一致（{count} 项）',
+        danglingTag: '悬空'
+      },
+      versionList: {
+        title: '版本选择',
+        searchPlaceholder: '搜索产物、版本或文件名',
+        empty: '没有匹配的版本',
+        latest: '最新',
+        noVersions: '暂无版本节点'
+      },
+      badges: {
+        fallback: '实体级来源回退',
+        unknown: '来源未知',
+        downloadBlocked: '不可下载'
+      },
+      detail: {
+        title: '当前版本详情',
+        latest: '最新版本',
+        artifact: '所属产物',
+        versionId: '版本 ID',
+        version: '版本号',
+        filename: '文件名',
+        type: '标准类型',
+        size: '大小',
+        createdAt: '创建时间',
+        expiresAt: '过期时间',
+        missingFiles: '缺失文件数',
+        download: '下载版本',
+        fallbackSource: '实体级来源回退：该版本没有版本级来源，沿用产物实体的来源任务，不能区分同产物的多任务产出。',
+        noSource: '来源未知（上传产物或历史数据）',
+        versionSource: '版本级来源：该版本记录了产出它的任务。'
+      },
+      upstream: {
+        title: '直接上游',
+        empty: '没有直接上游派生关系',
+        inputNote: '任务输入文件仅作为输入说明，不视为产物上游；不会按文件名、时间或项目推断来源。'
+      },
+      downstream: {
+        title: '直接下游',
+        empty: '没有直接下游派生关系'
+      },
+      provenance: {
+        title: '来源任务与工作流归属',
+        workflow: '工作流归属',
+        none: '未记录来源任务',
+        viewTask: '查看任务',
+        viewRun: '查看运行',
+        danglingTask: '来源任务节点缺失（task: {taskId}）'
+      },
+      downloadBlocked: {
+        missing: '文件缺失，无法下载',
+        expired: '版本已过期，无法下载',
+        unavailable: '文件不可用，无法下载'
+      },
+      expand: '展开全部（{count}）',
+      collapse: '收起',
+      fullGraph: {
+        toggle: '展开完整原始图与全部关系边（{nodes} 节点 / {edges} 边）',
+        hide: '收起完整原始图',
+        title: '完整原始图',
+        edgesTitle: '全部关系边（{count}）',
+        empty: '暂无 Artifact 谱系数据',
+        nodeGroups: {
+          artifact: '标准产物',
+          version: '版本',
+          task: '来源任务',
+          workflow_node: 'Workflow 节点'
+        }
+      },
+      edgeKinds: {
+        derived_from: '派生',
+        produced_by: '产出',
+        has_version: '版本归属',
+        runs_task: '运行任务'
+      }
     }
   },
   results: {

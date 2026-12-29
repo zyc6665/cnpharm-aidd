@@ -2026,6 +2026,94 @@ export default {
       runReport: 'Run report',
       dataset: 'Dataset',
       unknown: 'Other artifact'
+    },
+    lineage: {
+      summary: {
+        artifacts: 'Standard artifacts',
+        versions: 'Versions',
+        sourceTasks: 'Actual source tasks',
+        workflowNodes: 'Workflow nodes',
+        derivedFrom: 'Direct derivations (derived_from)',
+        totalEdges: 'All relation edges',
+        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+      },
+      anomaly: {
+        dangling: '{count} dangling relation edges (missing endpoint node)',
+        mismatch: 'Summary counts disagree with actual relation edges ({count} items)',
+        danglingTag: 'dangling'
+      },
+      versionList: {
+        title: 'Versions',
+        searchPlaceholder: 'Search artifact, version or filename',
+        empty: 'No matching versions',
+        latest: 'Latest',
+        noVersions: 'No version nodes'
+      },
+      badges: {
+        fallback: 'Entity-level source fallback',
+        unknown: 'Unknown source',
+        downloadBlocked: 'Download unavailable'
+      },
+      detail: {
+        title: 'Selected version',
+        latest: 'Latest version',
+        artifact: 'Artifact',
+        versionId: 'Version ID',
+        version: 'Version',
+        filename: 'Filename',
+        type: 'Standard type',
+        size: 'Size',
+        createdAt: 'Created at',
+        expiresAt: 'Expires at',
+        missingFiles: 'Missing files',
+        download: 'Download version',
+        fallbackSource: 'Entity-level source fallback: this version has no version-level source and falls back to the artifact source task, so multiple producing tasks cannot be distinguished.',
+        noSource: 'Unknown source (uploaded artifact or legacy data)',
+        versionSource: 'Version-level source: this version records the task that produced it.'
+      },
+      upstream: {
+        title: 'Direct upstream',
+        empty: 'No direct upstream derivation',
+        inputNote: 'Task input files are shown as inputs only and are never treated as artifact upstream; source is never guessed from filename, time or project.'
+      },
+      downstream: {
+        title: 'Direct downstream',
+        empty: 'No direct downstream derivation'
+      },
+      provenance: {
+        title: 'Source task & workflow attribution',
+        workflow: 'Workflow attribution',
+        none: 'No source task recorded',
+        viewTask: 'View task',
+        viewRun: 'View run',
+        danglingTask: 'Source task node missing (task: {taskId})'
+      },
+      downloadBlocked: {
+        missing: 'File missing — download unavailable',
+        expired: 'Version expired — download unavailable',
+        unavailable: 'File unavailable — download unavailable'
+      },
+      expand: 'Show all ({count})',
+      collapse: 'Collapse',
+      fullGraph: {
+        toggle: 'Show full raw graph and all relation edges ({nodes} nodes / {edges} edges)',
+        hide: 'Hide full raw graph',
+        title: 'Full raw graph',
+        edgesTitle: 'All relation edges ({count})',
+        empty: 'No artifact lineage data',
+        nodeGroups: {
+          artifact: 'Standard artifacts',
+          version: 'Versions',
+          task: 'Source tasks',
+          workflow_node: 'Workflow nodes'
+        }
+      },
+      edgeKinds: {
+        derived_from: 'derived_from',
+        produced_by: 'produced_by',
+        has_version: 'has_version',
+        runs_task: 'runs_task'
+      }
     }
   },
   results: {
