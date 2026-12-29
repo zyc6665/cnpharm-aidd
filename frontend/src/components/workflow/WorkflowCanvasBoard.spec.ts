@@ -231,7 +231,7 @@ describe('WorkflowCanvasBoard', () => {
       {
         source: 'source',
         target: 'target',
-        artifactType: 'pocket_pdb',
+        artifactType: 'binding_pocket@1',
       },
     ])
   })
@@ -427,6 +427,86 @@ describe('WorkflowCanvasBoard', () => {
     expect(selectedVisualization.attributes('data-task-id')).toBe('task-target')
     expect(wrapper.findAll('[data-testid="visualization"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-testid="deferred-preview"]')).toHaveLength(1)
+  })
+
+  it('连线时应归一化语义别名并拒绝不兼容的类型连接', async () => {
+    const aliasWrapper = mount(WorkflowCanvasBoard, {
+      props: {
+        preset: {
+          ...canvasPreset,
+          nodes: [
+            {
+              id: 'source',
+              type: 'input',
+              titleKey: 'Protein',
+              position: { x: 40, y: 80 },
+              producedOutputTypes: ['protein_pdb'],
+            },
+            {
+              id: 'target',
+              type: 'tool',
+              titleKey: 'Pocket',
+              position: { x: 560, y: 80 },
+              requiredInputTypes: ['protein_structure@1'],
+            },
+          ],
+          edges: [],
+        },
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AButton: { template: '<button><slot /></button>' },
+          ASpace: { template: '<div><slot /></div>' },
+          ATag: { template: '<span><slot /></span>' },
+          ZoomInOutlined: true,
+          ZoomOutOutlined: true,
+        },
+      },
+    })
+    await aliasWrapper.find('[data-node-port="source-output"]').trigger('pointerdown')
+    await aliasWrapper.find('[data-node-port="target-input"]').trigger('pointerup')
+    expect(aliasWrapper.emitted('add-edge')?.[0]).toEqual([
+      { source: 'source', target: 'target', artifactType: 'protein_structure@1' },
+    ])
+
+    const incompatibleWrapper = mount(WorkflowCanvasBoard, {
+      props: {
+        preset: {
+          ...canvasPreset,
+          nodes: [
+            {
+              id: 'source',
+              type: 'input',
+              titleKey: 'Protein',
+              position: { x: 40, y: 80 },
+              producedOutputTypes: ['protein_structure@1'],
+            },
+            {
+              id: 'target',
+              type: 'tool',
+              titleKey: 'ADMET',
+              position: { x: 560, y: 80 },
+              requiredInputTypes: ['molecule_table@1'],
+            },
+          ],
+          edges: [],
+        },
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AButton: { template: '<button><slot /></button>' },
+          ASpace: { template: '<div><slot /></div>' },
+          ATag: { template: '<span><slot /></span>' },
+          ZoomInOutlined: true,
+          ZoomOutOutlined: true,
+        },
+      },
+    })
+    await incompatibleWrapper.find('[data-node-port="source-output"]').trigger('pointerdown')
+    await incompatibleWrapper.find('[data-node-port="target-input"]').trigger('pointerup')
+    expect(incompatibleWrapper.emitted('add-edge')).toBeUndefined()
   })
 
 })

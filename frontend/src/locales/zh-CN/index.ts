@@ -539,6 +539,7 @@ export default {
       resetZoom: '复位',
       fitView: '适配全部节点',
       connecting: '正在连接',
+      incompatibleEdge: '上游输出与目标节点输入类型不兼容，无法建立连线',
       freeFlowName: '未命名流程',
       freeFlowDescription: '从空白画布开始，自由组合工具节点与连线',
       freePresetName: '自由画布'
@@ -642,6 +643,7 @@ export default {
       primary: {
         runnableNodes: '有 {count} 个节点可运行',
         missingWorkflowInput: '请先补齐工作流输入',
+        missingRequiredParams: '请先填写节点必填参数',
         invalidToolContract: '部分工具契约不可执行，请先修复节点工具配置',
         invalidSemanticEdge: '部分连线无效，请先修复节点依赖关系',
         needsPreparationOrConversion: '存在标准产物需要准备或转换',
@@ -656,6 +658,10 @@ export default {
         missingWorkflowInput: {
           title: '缺少工作流输入',
           detail: '请先为 {semanticType} 选择可用文件。'
+        },
+        missingRequiredParams: {
+          title: '缺少必填参数',
+          detail: '请先在节点配置中填写必填参数：{semanticType}。'
         },
         waitingUpstream: {
           title: '等待上游产物',
@@ -920,6 +926,10 @@ export default {
       inputGeneratedLigand: {
         title: '候选分子输入',
         description: '复用历史生成分子或上传候选分子文件，用于下游评估。'
+      },
+      inputMoleculeTable: {
+        title: '分子表输入',
+        description: '上传或复用 SMILES / CSV 分子表，用于性质与 ADMET 预测。'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',

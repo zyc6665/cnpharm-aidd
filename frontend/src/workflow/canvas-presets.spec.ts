@@ -70,6 +70,37 @@ describe('workflow canvas presets reference deployed tools', () => {
     expect(ids).toContain('target-preparation-template')
     expect(ids).toContain('md-free-energy-template')
   })
+
+  it('每个预置模板的节点卡片（420x340）互不重叠', () => {
+    const overlaps: string[] = []
+    for (const preset of WORKFLOW_CANVAS_PRESETS) {
+      for (let i = 0; i < preset.nodes.length; i += 1) {
+        for (let j = i + 1; j < preset.nodes.length; j += 1) {
+          const a = preset.nodes[i]!
+          const b = preset.nodes[j]!
+          const overlapX = Math.abs(a.position.x - b.position.x) < 420
+          const overlapY = Math.abs(a.position.y - b.position.y) < 340
+          if (overlapX && overlapY) {
+            overlaps.push(`${preset.id}: ${a.id}(${a.position.x},${a.position.y}) <-> ${b.id}(${b.position.x},${b.position.y})`)
+          }
+        }
+      }
+    }
+    expect(overlaps).toEqual([])
+  })
+
+  it('每个预置模板的工具节点都声明了标准输入输出槽位', () => {
+    const missing: string[] = []
+    for (const preset of WORKFLOW_CANVAS_PRESETS) {
+      for (const node of preset.nodes) {
+        if (node.type !== 'tool') continue
+        if (!node.inputArtifactSlots?.length || !node.outputArtifactSlots?.length) {
+          missing.push(`${preset.id}/${node.id}`)
+        }
+      }
+    }
+    expect(missing).toEqual([])
+  })
 })
 
 function readSrcFile(pathFromWorkflowDir: string): string {

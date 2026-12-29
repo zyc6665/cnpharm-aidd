@@ -364,7 +364,7 @@ describe('useWorkflowCanvas', () => {
     })
     expect(nodesById.get('tool-molp-pc-admet')).toMatchObject({
       tool_slug: 'molp-pc-property-prediction',
-      artifact_inputs: { molecules: 'node:tool-rdkit-properties:properties' },
+      artifact_inputs: { smiles_csv: 'node:tool-rdkit-properties:properties' },
       artifact_outputs: [
         { name: 'properties', type: 'molecule_table@1', cardinality: 'one', required: true },
         { name: 'report', type: 'run_report@1', cardinality: 'one', required: true },
@@ -372,6 +372,57 @@ describe('useWorkflowCanvas', () => {
     })
     expect(nodesById.get('result-admet')).toMatchObject({ kind: 'result', type: 'result' })
     expect(nodesById.get('result-admet')?.tool_slug).toBeUndefined()
+  })
+
+  it('可选输入槽没有连入边时不应强制生成 workflow_input 必填要求', () => {
+    const canvas = mountCanvasHarness()
+    canvas.toolsStore.workbenchGroups = [
+      {
+        id: 'docking',
+        name: 'Docking',
+        slug: 'docking',
+        sort_order: 1,
+        tools: [
+          {
+            id: 'tool-vina',
+            name: 'AutoDock Vina',
+            slug: 'autodock-vina-docking',
+            status: 'published',
+            is_recommended: true,
+            sort_order: 1,
+            contract: {
+              contract_version: '1.0',
+              slug: 'autodock-vina-docking',
+              name: 'AutoDock Vina',
+              status: 'published',
+              executor: { type: 'k8s_job' },
+              schema: { input: { type: 'object', properties: {} }, output: { type: 'object', properties: {} } },
+              capability: { enabled: true, inputs: [], outputs: [], defaults: {} },
+              artifacts: {
+                inputs: [
+                  { name: 'protein_pdb', type: 'protein_structure@1', required: true },
+                  { name: 'ligand_sdf', type: 'ligand_structure@1', required: false },
+                  { name: 'ligand_smiles', type: 'molecule_table@1', required: false },
+                  { name: 'binding_pocket', type: 'binding_pocket@1', required: false },
+                ],
+                outputs: [
+                  { name: 'docking_results', type: 'molecule_table@1', cardinality: 'one', required: true },
+                ],
+              },
+              validation: { status: 'valid', errors: [] },
+            },
+          },
+        ],
+      },
+    ] as never
+
+    canvas.handleAddToolNode('autodock-vina-docking')
+
+    const defNode = canvas.buildCurrentWorkflowDefinition().nodes[0]
+    expect(defNode?.artifact_inputs).toEqual({
+      protein_pdb: 'workflow_input:protein_structure@1',
+    })
+    expect(canvas.workflowInputRequirements.value).toEqual(['protein_structure@1'])
   })
 
   it('应一键插入准备节点并把原始连线重连到准备节点', () => {

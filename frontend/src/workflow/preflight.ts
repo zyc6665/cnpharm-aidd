@@ -23,6 +23,7 @@ import type { WorkflowResourceScalar } from './resource-profile.ts'
 export type WorkflowPreflightIssueType =
   | 'missing_tool'
   | 'missing_workflow_input'
+  | 'missing_required_params'
   | 'waiting_upstream'
   | 'waiting_input'
   | 'invalid_file_extension'
@@ -106,6 +107,7 @@ export interface WorkflowPreflightLabels {
   primary: {
     runnableNodes: (count: number) => string
     missingWorkflowInput: string
+    missingRequiredParams: string
     invalidToolContract: string
     invalidSemanticEdge: string
     needsPreparationOrConversion: string
@@ -124,6 +126,7 @@ export interface WorkflowPreflightLabels {
 const WORKFLOW_PREFLIGHT_ISSUE_SEVERITY: Record<WorkflowPreflightIssueType, WorkflowPreflightSeverity> = {
   missing_tool: 'error',
   missing_workflow_input: 'error',
+  missing_required_params: 'error',
   waiting_upstream: 'warning',
   waiting_input: 'warning',
   invalid_file_extension: 'error',
@@ -147,6 +150,7 @@ export const DEFAULT_WORKFLOW_PREFLIGHT_LABELS: WorkflowPreflightLabels = {
   primary: {
     runnableNodes: count => `${count} node${count === 1 ? '' : 's'} ready to run`,
     missingWorkflowInput: 'Complete workflow inputs first',
+    missingRequiredParams: 'Fill in required node parameters first',
     invalidToolContract: 'Some tool contracts are not executable; fix node tools first',
     invalidSemanticEdge: 'Some links are invalid; fix node dependencies first',
     needsPreparationOrConversion: 'Some standard artifacts need preparation or conversion',
@@ -161,6 +165,10 @@ export const DEFAULT_WORKFLOW_PREFLIGHT_LABELS: WorkflowPreflightLabels = {
     missing_workflow_input: {
       title: 'Missing workflow input',
       detail: ({ semanticType }) => `Select an available file for semantic input ${semanticType} before continuing.`,
+    },
+    missing_required_params: {
+      title: 'Missing required parameters',
+      detail: ({ semanticType }) => `Fill in required parameters before running: ${semanticType}.`,
     },
     waiting_upstream: {
       title: 'Waiting for upstream artifact',
@@ -246,6 +254,7 @@ export function buildWorkflowPreflight(input: {
   workflowRunNodeStates?: Record<string, WorkflowRunNodeState | null | undefined>
   selectedToolByNode?: Record<string, string>
   toolsBySlug?: Record<string, WorkflowPreflightTool>
+  nodeFormDrafts?: Record<string, Record<string, unknown>>
   labels?: WorkflowPreflightLabels
 }): WorkflowPreflightSummary {
   const labels = input.labels ?? DEFAULT_WORKFLOW_PREFLIGHT_LABELS
@@ -284,9 +293,19 @@ export function buildWorkflowPreflight(input: {
       continue
     }
 
-    const sourceOutputs = sourceNode.producedOutputTypes ?? []
-    const targetInputs = targetNode.requiredInputTypes ?? []
-    if (!sourceOutputs.includes(artifactType) || !targetInputs.includes(artifactType)) {
+    const sourceOutputs = Array.from(new Set([
+      ...(sourceNode.producedOutputTypes ?? []),
+      ...(sourceNode.outputArtifactSlots?.map(slot => slot.type) ?? []),
+    ])).map(normalizeWorkflowSemanticType)
+    const targetInputs = Array.from(new Set([
+      ...(targetNode.requiredInputTypes ?? []),
+      ...(targetNode.inputArtifactSlots?.map(slot => slot.type) ?? []),
+    ])).map(normalizeWorkflowSemanticType)
+    const normalizedEdgeType = normalizeWorkflowSemanticType(artifactType)
+    const sourceHasIo = sourceOutputs.length > 0
+    const targetHasIo = targetInputs.length > 0
+    if ((sourceHasIo && !sourceOutputs.includes(normalizedEdgeType))
+      || (targetHasIo && !targetInputs.includes(normalizedEdgeType))) {
       pushIssue(issues, issueIds, createIssue(edge.target, formatPreflightNodeTitle(targetNode.titleKey, labels), 'invalid_semantic_edge', labels, {
         semanticType: artifactType,
         sourceNodeTitle: formatPreflightNodeTitle(sourceNode.titleKey, labels),
@@ -342,6 +361,18 @@ export function buildWorkflowPreflight(input: {
       pushIssue(issues, issueIds, createIssue(node.id, formatPreflightNodeTitle(node.titleKey, labels), 'invalid_tool_contract', labels, {
         toolSlug: selectedToolSlug,
       }))
+    }
+    if (selectedToolSlug && selectedTool) {
+      const missingParams = findMissingRequiredToolParams(
+        selectedTool.contract,
+        input.nodeFormDrafts?.[node.id],
+      )
+      if (missingParams.length > 0) {
+        pushIssue(issues, issueIds, createIssue(node.id, formatPreflightNodeTitle(node.titleKey, labels), 'missing_required_params', labels, {
+          semanticType: missingParams.join(', '),
+          toolSlug: selectedToolSlug,
+        }))
+      }
     }
     if (selectedToolSlug && selectedTool) {
       const resourceSummary = buildResourceSummary({
@@ -403,7 +434,7 @@ export function buildWorkflowPreflight(input: {
     canRun:
       runnableCount > 0 &&
       runningCount === 0 &&
-      !issues.some(issue => issue.type === 'missing_workflow_input'),
+      !issues.some(issue => issue.type === 'missing_workflow_input' || issue.type === 'missing_required_params'),
     runnableCount,
     blockedCount,
     completedCount,
@@ -514,6 +545,10 @@ function resolvePrimaryMessage(input: {
 
   if (input.issues.some((issue) => issue.type === 'missing_workflow_input')) {
     return input.labels.primary.missingWorkflowInput
+  }
+
+  if (input.issues.some((issue) => issue.type === 'missing_required_params')) {
+    return input.labels.primary.missingRequiredParams
   }
 
   if (input.issues.some((issue) => issue.type === 'invalid_tool_contract')) {
@@ -732,6 +767,44 @@ function buildResourceSummary(input: {
     timeoutMinutes: readResourceScalar(resourceProfile.timeout_minutes),
     label,
   }
+}
+
+export function findMissingRequiredToolParams(
+  contract?: ToolContract | null,
+  draft?: Record<string, unknown> | null,
+): string[] {
+  const schema = contract?.schema?.input
+  if (!schema || typeof schema !== 'object') {
+    return []
+  }
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    : []
+  if (required.length === 0) {
+    return []
+  }
+  const properties = schema.properties ?? {}
+  const boundSlotNames = new Set([
+    ...(contract?.artifacts?.inputs?.map(slot => slot.name) ?? []),
+    ...(contract?.capability?.inputs?.map(item => item.field).filter(Boolean) ?? []),
+  ])
+  const values = draft ?? {}
+  const missing: string[] = []
+  for (const fieldName of required) {
+    if (boundSlotNames.has(fieldName)) continue
+    const prop = properties[fieldName]
+    if (prop && 'default' in prop && prop.default !== undefined) continue
+    const propType = String(prop?.type ?? '')
+    const propFormat = String(prop?.format ?? '')
+    if (propType === 'file' || propFormat === 'file' || propFormat === 'binary') continue
+    const value = values[fieldName]
+    const emptyString = typeof value === 'string' && !value.trim()
+    const emptyArray = Array.isArray(value) && value.length === 0
+    if (value === undefined || value === null || emptyString || emptyArray) {
+      missing.push(fieldName)
+    }
+  }
+  return missing
 }
 
 function hasInvalidToolContract(contract?: ToolContract | null) {

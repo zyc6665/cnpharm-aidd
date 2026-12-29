@@ -1,8 +1,8 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useArtifactsStore, useToolsStore, useWorkflowStore } from '@/stores'
 import type { WorkflowReportRow } from '@/workflow/report'
-import type { ToolContract, WorkflowDefinition } from '@/types/models'
+import type { ArtifactFile, ToolContract, WorkflowDefinition } from '@/types/models'
 import { type WorkflowArtifactSemanticType } from '@/workflow/artifact-types'
 import { isWorkflowSemanticType, normalizeWorkflowSemanticType } from '@/workflow/semantic-types'
 import {
@@ -55,8 +55,9 @@ export function useWorkflowCanvas(input: {
   workflowStore: WorkflowStore
   toolsStore: ToolsStore
   artifactsStore: ArtifactsStore
+  scopedArtifacts?: ComputedRef<ArtifactFile[]>
 }) {
-  const { workflowStore, toolsStore, artifactsStore } = input
+  const { workflowStore, toolsStore, artifactsStore, scopedArtifacts } = input
   const { t, te } = useI18n()
 
   const sidebarToolSearchKeyword = ref('')
@@ -284,10 +285,11 @@ export function useWorkflowCanvas(input: {
   const failedNodeCount = computed(() => countNodesByStatus('failed'))
 
   const workflowReportRows = computed<WorkflowReportRow[]>(() => {
+    const sourceArtifacts = scopedArtifacts ? scopedArtifacts.value : artifactsStore.items
     return editableCanvasPreset.value.nodes.map(node => {
       const task = workflowStore.taskByNode[node.id]
       const artifacts = task
-        ? artifactsStore.items
+        ? sourceArtifacts
             .filter(artifact => artifact.task_id === task.id)
             .map(artifact => ({
               id: artifact.id,
@@ -479,13 +481,26 @@ export function useWorkflowCanvas(input: {
 
   function hasRequiredInputs(nodeId: string): boolean {
     const node = editableCanvasPreset.value.nodes.find(item => item.id === nodeId)
-    if (!node?.requiredInputTypes?.length) {
+    if (!node) {
       return true
     }
 
-    return node.requiredInputTypes.every(inputType => {
+    const requiredTypes = node.inputArtifactSlots?.length
+      ? node.inputArtifactSlots
+          .filter(slot => slot.required !== false)
+          .map(slot => slot.type)
+      : (node.requiredInputTypes ?? [])
+    if (!requiredTypes.length) {
+      return true
+    }
+
+    return requiredTypes.every(inputType => {
+      const normalizedInput = normalizeWorkflowSemanticType(inputType)
       const matchingEdges = editableCanvasPreset.value.edges.filter(
-        edge => edge.target === nodeId && edge.artifactType === inputType
+        edge =>
+          edge.target === nodeId &&
+          edge.artifactType &&
+          normalizeWorkflowSemanticType(edge.artifactType) === normalizedInput
       )
       if (matchingEdges.length === 0) return true
       return matchingEdges.some(edge => {
@@ -609,6 +624,7 @@ export function useWorkflowCanvas(input: {
 
   function buildSemanticInputsForNode(nodeId: string) {
     const semanticInputs: Record<string, string> = {}
+    const coveredNormalized = new Set<string>()
     const node = editableCanvasPreset.value.nodes.find(item => item.id === nodeId)
     if (!node) {
       return semanticInputs
@@ -623,15 +639,27 @@ export function useWorkflowCanvas(input: {
       if (!sourceNode) {
         continue
       }
+      const canonicalType = normalizeWorkflowSemanticType(edge.artifactType)
+      coveredNormalized.add(canonicalType)
       semanticInputs[edge.artifactType] =
         sourceNode.type === 'input'
           ? `workflow_input:${edge.artifactType}`
           : `node:${edge.source}:${edge.artifactType}`
     }
 
-    for (const inputType of node.requiredInputTypes ?? []) {
-      if (!semanticInputs[inputType]) {
+    // 工具节点若声明了标准 inputArtifactSlots，仅把必填槽（required !== false）
+    // 作为缺省 workflow_input，避免把 Vina / GNINA / LDDM / GROMACS 等工具的可选槽强行变成必填。
+    const fallbackRequiredTypes = node.inputArtifactSlots?.length
+      ? node.inputArtifactSlots
+          .filter(slot => slot.required !== false)
+          .map(slot => slot.type)
+      : (node.requiredInputTypes ?? [])
+
+    for (const inputType of fallbackRequiredTypes) {
+      const canonicalType = normalizeWorkflowSemanticType(inputType)
+      if (!semanticInputs[inputType] && !coveredNormalized.has(canonicalType)) {
         semanticInputs[inputType] = `workflow_input:${inputType}`
+        coveredNormalized.add(canonicalType)
       }
     }
 
@@ -647,9 +675,17 @@ export function useWorkflowCanvas(input: {
 
     const incomingEdges = editableCanvasPreset.value.edges.filter(edge => edge.target === nodeId)
     for (const slot of node.inputArtifactSlots) {
-      const edge = incomingEdges.find(item => item.artifactType === slot.type)
+      const normalizedSlotType = normalizeWorkflowSemanticType(slot.type)
+      const edge = incomingEdges.find(
+        item =>
+          item.artifactType &&
+          normalizeWorkflowSemanticType(item.artifactType) === normalizedSlotType
+      )
       if (!edge?.artifactType) {
-        artifactInputs[slot.name] = `workflow_input:${slot.type}`
+        // 可选槽没有连入边时不自动绑定为 workflow_input，保持可留空。
+        if (slot.required !== false) {
+          artifactInputs[slot.name] = `workflow_input:${slot.type}`
+        }
         continue
       }
 
@@ -659,8 +695,9 @@ export function useWorkflowCanvas(input: {
         continue
       }
 
+      const normalizedEdgeType = normalizeWorkflowSemanticType(edge.artifactType)
       const sourceSlot = sourceNode.outputArtifactSlots?.find(
-        item => item.type === edge.artifactType
+        item => normalizeWorkflowSemanticType(item.type) === normalizedEdgeType
       )
       artifactInputs[slot.name] = `node:${edge.source}:${sourceSlot?.name ?? edge.artifactType}`
     }

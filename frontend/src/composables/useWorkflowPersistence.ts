@@ -19,6 +19,7 @@ import {
   validateWorkflowDefinition,
   validateWorkflowExecutionOrder
 } from '@/workflow/canvas-runner'
+import { findMissingRequiredToolParams } from '@/workflow/preflight'
 import { type WorkflowArtifactSemanticType, type WorkflowTaskRef } from '@/workflow/artifact-types'
 import { isWorkflowSemanticType, normalizeWorkflowSemanticType } from '@/workflow/semantic-types'
 import { ASSET_ARTIFACT_TYPE } from '@/types/enums.generated'
@@ -328,6 +329,27 @@ export function useWorkflowPersistence(input: {
     )
     if (missingInputs.length) {
       message.warning(persistenceLabels.value.missingInputs(missingInputs))
+      return
+    }
+
+    const missingParamMessages: string[] = []
+    for (const node of editableCanvasPreset.value.nodes) {
+      if (node.type !== 'tool') continue
+      const toolSlug =
+        workflowStore.selectedToolByNode[node.id] ??
+        node.recommendedToolSlug ??
+        ((node.toolSlugs?.length ?? 0) === 1 ? node.toolSlugs?.[0] : undefined)
+      const tool = toolSlug ? workflowToolsBySlug?.value?.[toolSlug] : undefined
+      const missingParams = findMissingRequiredToolParams(
+        tool?.contract,
+        workflowStore.nodeFormDrafts[node.id]
+      )
+      if (missingParams.length > 0) {
+        missingParamMessages.push(`${tool?.name || toolSlug || node.id}: ${missingParams.join(', ')}`)
+      }
+    }
+    if (missingParamMessages.length > 0) {
+      message.warning(missingParamMessages.join('；'))
       return
     }
 
@@ -714,6 +736,7 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    projectWorkflowArtifacts,
     workflowRunAutoSyncTimer,
     savedWorkflowOptions,
     hasUnsavedWorkflowChanges,
