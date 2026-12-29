@@ -289,6 +289,65 @@ def test_headerless_smiles_table_is_tolerated(tmp_path: Path) -> None:
     assert handlers._normalize_smiles_list(csv_text) == csv_text
 
 
+def test_rdkit_properties_toolchain_filters_rows_when_enabled(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    class FakeBackend:
+        name = "FakeRDKit"
+        version = "0.0-test"
+
+        def molecule_from_smiles(self, smiles: str):
+            if smiles == "invalid":
+                return None
+            return {"smiles": smiles}
+
+        def descriptors(self, molecule):
+            table = {
+                "CCO": {"molecular_weight": 46.0, "logp": -0.3, "tpsa": 20.0, "hbd": 1, "hba": 1, "rotatable_bonds": 0, "heavy_atoms": 3, "qed": 0.45, "lipinski_violations": 0},
+                "BIG": {"molecular_weight": 680.0, "logp": 6.2, "tpsa": 160.0, "hbd": 6, "hba": 12, "rotatable_bonds": 9, "heavy_atoms": 48, "qed": 0.15, "lipinski_violations": 3},
+                "LOWQED": {"molecular_weight": 320.0, "logp": 2.1, "tpsa": 60.0, "hbd": 1, "hba": 4, "rotatable_bonds": 4, "heavy_atoms": 22, "qed": 0.2, "lipinski_violations": 0},
+            }
+            return table[molecule["smiles"]]
+
+    monkeypatch.setattr(handlers, "_rdkit_descriptor_backend", lambda: FakeBackend())
+    csv_path = tmp_path / "candidates.csv"
+    csv_path.write_text(
+        "molecule_id,SMILES\nkeep_me,CCO\ntoo_big,BIG\nlow_qed,LOWQED\nbad,invalid\n",
+        encoding="utf-8",
+    )
+
+    result = handlers._run_rdkit_properties_tool(
+        {
+            "smiles_csv": handlers.ToolchainInputFile(
+                file_id="file-smiles",
+                filename="candidates.csv",
+                path=csv_path,
+                content_type="text/csv",
+            )
+        },
+        params={
+            "enable_filter": True,
+            "max_mw": 500,
+            "max_logp": 5,
+            "max_tpsa": 140,
+            "max_hbd": 5,
+            "max_hba": 10,
+            "min_qed": 0.3,
+            "max_lipinski_violations": 1,
+        },
+    )
+
+    artifacts = {artifact.filename: artifact for artifact in result.artifacts}
+    rows = list(csv.DictReader(io.StringIO(artifacts["rdkit_properties.csv"].content.decode("utf-8"))))
+    assert [row["molecule_id"] for row in rows] == ["keep_me"]
+    report = json.loads(artifacts["rdkit_properties_report.json"].content.decode("utf-8"))
+    assert report["filter_enabled"] is True
+    assert report["filtered_in_count"] == 1
+    assert report["filtered_out_count"] == 3
+    assert report["row_count"] == 4
+
+
 def test_rdkit_properties_toolchain_emits_property_table_and_standard_result(
     tmp_path: Path,
     monkeypatch,
