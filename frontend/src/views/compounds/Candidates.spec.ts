@@ -70,7 +70,20 @@ const stubs = {
   AModal: { template: '<div><slot /></div>' },
   AForm: { template: '<form><slot /></form>' },
   AFormItem: { template: '<div><slot /></div>' },
-  AInput: { template: '<input />' },
+  AAlert: { props: ['message', 'type'], template: '<div v-bind="$attrs" class="a-alert">{{ message }}<slot /></div>' },
+  ATabs: { template: '<div class="a-tabs"><slot /></div>' },
+  ATabPane: { props: ['tab'], template: '<div class="a-tab-pane"><slot /></div>' },
+  ATag: { template: '<span class="a-tag"><slot /></span>' },
+  ASelect: {
+    props: ['value', 'options', 'placeholder', 'allowClear'],
+    emits: ['update:value', 'change'],
+    template: '<select class="a-select" :value="value" @change="$emit(\'update:value\', $event.target.value || undefined); $emit(\'change\', $event.target.value || undefined)"><option value="" /><option v-for="opt in options" :key="opt.value" :value="opt.value">{{ opt.label }}</option></select>'
+  },
+  AInput: {
+    props: ['value', 'placeholder', 'allowClear'],
+    emits: ['update:value'],
+    template: '<input :value="value" :placeholder="placeholder" @input="$emit(\'update:value\', $event.target.value)" />'
+  },
   ATextarea: { template: '<textarea />' }
 }
 
@@ -185,5 +198,59 @@ describe('Candidates multi-select compare', () => {
     expect(wrapper.find('[data-testid="candidates-selected-count"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="candidates-compare-link"]').attributes('disabled')).toBeDefined()
     expect(listCandidatesMock).toHaveBeenLastCalledWith('p2', { page: 1, page_size: 20 })
+  })
+
+  it('支持按关键词、来源与得分排序筛选候选分子', async () => {
+    listCandidatesMock.mockResolvedValue({
+      data: {
+        items: [
+          { ...candidate('c1', 'Alpha'), source: 'DESIGN', design_score: -6.2 },
+          { ...candidate('c2', 'Beta'), source: 'SCREENING', design_score: -9.5 },
+          { ...candidate('c3', 'Gamma'), source: 'SCREENING', design_score: -7.1 }
+        ],
+        total: 3
+      }
+    })
+    const wrapper = await mountPage()
+
+    await wrapper.get('[data-testid="candidates-filter-source"]').setValue('SCREENING')
+    await wrapper.get('[data-testid="candidates-filter-sort"]').setValue('score_asc')
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-testid="candidates-table"] .a-table-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('Beta')
+    expect(rows[1]!.text()).toContain('Gamma')
+    expect(wrapper.get('[data-testid="candidates-filter-summary"]').text()).toContain('"shown":2')
+
+    await wrapper.get('[data-testid="candidates-filter-keyword"]').setValue('beta')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="candidates-table"] .a-table-row')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="candidates-filter-reset"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="candidates-table"] .a-table-row')).toHaveLength(3)
+  })
+
+  it('得分排序在 design_score 为空时兜底读取 attrs 中的对接/生成分值', async () => {
+    listCandidatesMock.mockResolvedValue({
+      data: {
+        items: [
+          { ...candidate('c1', 'NoScore'), attrs: {} },
+          { ...candidate('c2', 'VinaBest'), attrs: { vina_score: '-9.2' } },
+          { ...candidate('c3', 'DesignMid'), design_score: -6.5, attrs: {} }
+        ],
+        total: 3
+      }
+    })
+    const wrapper = await mountPage()
+
+    await wrapper.get('[data-testid="candidates-filter-sort"]').setValue('score_asc')
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-testid="candidates-table"] .a-table-row')
+    expect(rows[0]!.text()).toContain('VinaBest')
+    expect(rows[1]!.text()).toContain('DesignMid')
+    expect(rows[2]!.text()).toContain('NoScore')
   })
 })

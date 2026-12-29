@@ -27,7 +27,9 @@
             producedBy: summary.producedByEdges,
             runsTask: summary.runsTaskEdges,
             derivedFrom: summary.derivedFromEdges
-          }) }}
+          }) }}<template v-if="summary.otherEdges > 0">
+            · {{ t('artifacts.lineage.summary.otherEdges', { count: summary.otherEdges }) }}
+          </template>
         </small>
       </article>
       <article data-testid="lineage-summary-card" data-metric="workflowNodes">

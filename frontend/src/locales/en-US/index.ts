@@ -447,6 +447,9 @@ export default {
       cancelRun: 'Cancel Run',
       retryNode: 'Retry Node',
       viewNodeTasks: 'View Node Records',
+      saveCandidatesLink: 'Review & save candidates',
+      runCandidatesHint: 'This run produced molecule outputs. Open a completed node result page to shortlist top molecules and save them as a candidate set without cluttering the library with raw tables.',
+      goCandidates: 'Open Candidates',
       runSynced: 'Workflow run status synced',
       restoreRunFailed: 'The latest workflow run is no longer available',
       emptyRunDetail: 'Workflow run detail is unavailable',
@@ -1909,9 +1912,23 @@ export default {
       loadAssets: 'Failed to load data assets'
     },
     candidatesPage: {
-      title: 'Candidates',
-      subtitle: 'Manage project candidates and candidate sets',
-      backToAssets: 'Back to data assets'
+      title: 'Candidates & Sets',
+      subtitle: 'Curate shortlisted molecules from generation, screening, or import (raw files remain in Data & Artifacts)',
+      backToAssets: 'Back to data assets',
+      guide: 'Flow: Data & Artifacts stores raw output files; this page organizes shortlisted candidates and round-based sets for comparison; select members inside a set to record Promote / Exclude decisions.',
+      tabCandidates: 'Candidates ({count})',
+      tabCandidateSets: 'Candidate Sets ({count})',
+      filters: {
+        keywordPlaceholder: 'Filter this page by name / code / SMILES',
+        setKeywordPlaceholder: 'Filter this page by set name or description',
+        typePlaceholder: 'All types',
+        sourcePlaceholder: 'All sources',
+        sortNewest: 'Newest first',
+        sortScoreAsc: 'Score asc (docking)',
+        sortScoreDesc: 'Score desc (higher)',
+        reset: 'Reset filters',
+        filteredCount: 'This page: {shown} / {pageCount} (total {total})'
+      }
     }
   },
 
@@ -2021,6 +2038,26 @@ export default {
       removeConfirm: 'Remove this candidate from the set?',
       removeSuccess: 'Removed',
       exportSuccess: 'Candidate set exported',
+      decision: {
+        open: 'Record verdict',
+        selectedCount: '{count} selected',
+        title: 'Record promote / exclude decision',
+        hint: 'Automatically attaches this candidate set and each member score snapshot to Decision Records for auditability.',
+        point: 'Decision point',
+        verdict: 'Verdict',
+        promote: 'Promote',
+        exclude: 'Exclude',
+        promoteAll: 'Promote all',
+        excludeAll: 'Exclude all',
+        reason: 'Rationale',
+        reasonPlaceholder: 'Summarize why (e.g. docking score better than -8.0 kcal/mol, clean ADMET profile)',
+        reasonRequired: 'Please enter a decision rationale',
+        noSelection: 'Select at least 1 candidate from the table first',
+        submit: 'Save decision',
+        success: 'Recorded {selected} promoted, {excluded} excluded',
+        viewDecisions: 'View decisions →',
+        failed: 'Failed to save decision record'
+      },
       conflictTitle: 'The candidate set was modified elsewhere',
       conflictDescription: 'The server is at v{version} — refresh and try again',
       conflictRefresh: 'Refresh data',
@@ -2055,7 +2092,8 @@ export default {
         workflowNodes: 'Workflow nodes',
         derivedFrom: 'Direct derivations (derived_from)',
         totalEdges: 'All relation edges',
-        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}',
+        otherEdges: 'other {count}'
       },
       anomaly: {
         dangling: '{count} dangling relation edges (missing endpoint node)',

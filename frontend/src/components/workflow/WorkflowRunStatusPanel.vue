@@ -81,6 +81,13 @@
             >
               {{ t('workflow.canvasPresets.viewNodeTasks') }}
             </router-link>
+            <router-link
+              v-if="candidateSaveResultRoute(node)"
+              class="run-node-action save-candidates-link"
+              :to="candidateSaveResultRoute(node)!"
+            >
+              {{ t('workflow.canvasPresets.saveCandidatesLink') }}
+            </router-link>
           </div>
 
           <span v-if="node.missingOutputs.length" class="run-node-error">
@@ -101,6 +108,13 @@
           {{ t('workflow.canvasPresets.retryNode') }}
         </a-button>
       </div>
+    </div>
+
+    <div v-if="showCandidatesGuidance" class="run-candidates-guide" data-testid="run-candidates-guide">
+      <span>{{ t('workflow.canvasPresets.runCandidatesHint') }}</span>
+      <router-link v-if="run.project_id" :to="`/projects/${run.project_id}/candidates`">
+        {{ t('workflow.canvasPresets.goCandidates') }} →
+      </router-link>
     </div>
   </div>
 </template>
@@ -238,6 +252,34 @@
   function hasNodeSummary(node: WorkflowRunNodeSummary): boolean {
     return Boolean(node.inputCount || node.outputSemanticTypes.length || node.parameters.length)
   }
+
+  const CANDIDATE_SAVE_RESULT_ROUTE_BY_SLUG: Record<string, string> = {
+    'autodock-vina-docking': 'ScreenResult',
+    'gnina-docking': 'ScreenResult',
+    'molp-pc-property-prediction': 'PropertyPredictResult',
+    'lddm-pocket-ligand-generation': 'GenerationResults',
+    'pocket2mol-pocket-ligand-generation': 'GenerationResults',
+    'pocketxmol-pocket-ligand-generation': 'GenerationResults'
+  }
+
+  function candidateSaveResultRoute(node: WorkflowRunNodeSummary) {
+    if (node.status !== 'success' || !node.taskId || !node.toolSlug) {
+      return null
+    }
+    const routeName = CANDIDATE_SAVE_RESULT_ROUTE_BY_SLUG[node.toolSlug]
+    if (!routeName) {
+      return null
+    }
+    return {
+      name: routeName,
+      params: { id: node.taskId },
+      ...(props.run.project_id ? { query: { project_id: props.run.project_id } } : {})
+    }
+  }
+
+  const showCandidatesGuidance = computed(() =>
+    summary.value.nodes.some(node => candidateSaveResultRoute(node) !== null)
+  )
 
   function nodeTaskListPath(nodeId: string, nodeStatus: string): string {
     const params = new URLSearchParams({
@@ -421,6 +463,20 @@
     color: @error-color;
     font-size: @font-size-xs;
     line-height: 1.5;
+  }
+
+  .run-candidates-guide {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+    margin-top: @spacing-md;
+    padding: @spacing-sm @spacing-md;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+    background: @bg-light;
+    border-radius: @border-radius-sm;
   }
 
   @media (max-width: @screen-sm) {

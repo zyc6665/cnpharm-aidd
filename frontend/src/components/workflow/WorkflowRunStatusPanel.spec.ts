@@ -102,4 +102,41 @@ describe('WorkflowRunStatusPanel', () => {
     expect(listLink.text()).toContain('查看节点记录')
     expect(listLink.text()).not.toContain('workflow_run_id')
   })
+
+  it('为已完成的筛选/预测/生成节点提供一键查看结果并保存候选集入口', () => {
+    const wrapper = mount(WorkflowRunStatusPanel, {
+      props: {
+        run: {
+          id: 'run-2',
+          owner_id: 'user-1',
+          project_id: 'proj-1',
+          workflow_definition_id: 'workflow-1',
+          name: 'Screening Run',
+          status: 'success',
+          definition: {
+            nodes: [
+              { id: 'dock', kind: 'tool', tool_slug: 'gnina-docking' },
+              { id: 'admet', kind: 'tool', tool_slug: 'molp-pc-property-prediction' },
+            ],
+            edges: [],
+          },
+          input_files: {},
+          execution_order: ['dock', 'admet'],
+          node_states: {
+            dock: { status: 'success', tool_slug: 'gnina-docking', task_id: 't-dock' },
+            admet: { status: 'success', tool_slug: 'molp-pc-property-prediction', task_id: 't-admet' },
+          },
+          artifact_lineage: {},
+          created_at: '2026-12-29T00:00:00Z',
+          updated_at: '2026-12-29T00:05:00Z',
+        } as never,
+      },
+      global: { plugins: [i18n], stubs },
+    })
+
+    const links = wrapper.findAll('.save-candidates-link')
+    expect(links).toHaveLength(2)
+    expect(wrapper.find('[data-testid="run-candidates-guide"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('查看结果并存候选集')
+  })
 })

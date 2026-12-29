@@ -217,3 +217,33 @@ def test_validated_tool_contract_serializes_tool_package_v2_k8s_job_as_valid():
     contract = build_validated_tool_contract(tool)
 
     assert contract["validation"] == {"status": "valid", "errors": []}
+
+
+def test_validated_tool_contract_accepts_manifest_parameters_schema_without_top_level_input_schema():
+    """真实落库的 ToolPackage 工具仅在 tool_package_manifest.parameters_schema 声明入参，不应误报 invalid。"""
+    from app.services.tool_presentation import build_validated_tool_contract
+
+    tool = SimpleNamespace(
+        id="tool-gnina",
+        slug="gnina-docking",
+        name="GNINA docking",
+        description=None,
+        status="published",
+        is_public=True,
+        current_version=SimpleNamespace(
+            id="version-gnina",
+            version="1.0.0",
+            is_active=True,
+            deprecated=False,
+            config={
+                "type": "k8s_job",
+                "image": _IMAGE_REFERENCE,
+                "resource_profile": {"tier": "medium", "cpu": 8, "memory_gb": 16},
+                "tool_package_manifest": _tool_package_v2_manifest(),
+            },
+        ),
+    )
+
+    contract = build_validated_tool_contract(tool)
+
+    assert contract["validation"] == {"status": "valid", "errors": []}

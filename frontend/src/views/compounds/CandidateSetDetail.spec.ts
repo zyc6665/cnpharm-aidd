@@ -27,6 +27,12 @@ vi.mock('ant-design-vue', () => ({
   message: { warning: vi.fn(), error: vi.fn(), success: vi.fn() }
 }))
 
+const createProjectDecisionMock = vi.fn()
+
+vi.mock('@/api/decisions', () => ({
+  createProjectDecision: (...args: unknown[]) => createProjectDecisionMock(...args)
+}))
+
 vi.mock('@/api/compounds', () => ({
   getCandidateSet: (...args: unknown[]) => getCandidateSetMock(...args),
   listCandidateSetItems: (...args: unknown[]) => listCandidateSetItemsMock(...args),
@@ -42,8 +48,9 @@ import CandidateSetDetail from './CandidateSetDetail.vue'
 const PassThrough = { template: '<div><slot /></div>' }
 
 const ATableStub = {
-  props: ['columns', 'dataSource', 'rowKey', 'pagination', 'locale'],
+  props: ['columns', 'dataSource', 'rowSelection', 'rowKey', 'pagination', 'locale'],
   template: `<div class="a-table">
+    <button v-if="rowSelection" data-testid="select-first-item" @click="rowSelection.onChange(dataSource.map(r => r.id))">select</button>
     <div v-for="(record, index) in dataSource" :key="index" class="a-table-row">
       <span v-for="column in columns" :key="column.key" class="a-table-td">
         <slot name="bodyCell" :column="column" :record="record" />
@@ -74,11 +81,21 @@ const stubs = {
       '<div class="a-popconfirm"><slot /><button data-testid="popconfirm-confirm" @click="$emit(\'confirm\')">ok</button><button data-testid="popconfirm-cancel" @click="$emit(\'cancel\')">cancel</button></div>'
   },
   APagination: true,
-  AModal: { template: '<div><slot /></div>' },
+  AModal: {
+    props: ['open'],
+    emits: ['ok'],
+    template: '<div v-if="open" v-bind="$attrs"><slot /><button data-testid="modal-ok" @click="$emit(\'ok\')">ok</button></div>'
+  },
   AForm: PassThrough,
   AFormItem: PassThrough,
   AInput: { template: '<input />' },
-  ATextarea: { template: '<textarea />' },
+  ATextarea: {
+    props: ['value'],
+    emits: ['update:value'],
+    template: '<textarea :value="value" @input="$emit(\'update:value\', $event.target.value)" />'
+  },
+  ARadioGroup: PassThrough,
+  ARadioButton: PassThrough,
   ASelect: true
 }
 
@@ -110,7 +127,7 @@ describe('CandidateSetDetail removal confirmation and provenance', () => {
             id: 'item-1',
             set_id: 'set-1',
             candidate_id: 'c1',
-            ordinal: 1,
+            ordinal: 0,
             snapshot_score: null,
             candidate: { id: 'c1', name: '候选 A', code: null, peptide_sequence: null },
             location: 'compound'
@@ -138,5 +155,36 @@ describe('CandidateSetDetail removal confirmation and provenance', () => {
     await wrapper.get('[data-testid="popconfirm-confirm"]').trigger('click')
     await flushPromises()
     expect(removeCandidateSetItemMock).toHaveBeenCalledWith('set-1', 'item-1')
+  })
+
+  it('勾选成员后可直接记录推进决策并写入候选集与评分快照', async () => {
+    createProjectDecisionMock.mockResolvedValue({ data: { id: 'dec-1' } })
+    const wrapper = mount(CandidateSetDetail, { global: { stubs } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="select-first-item"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="set-decision-open"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="set-decision-reason"]').setValue('结合能优且无毒性警报')
+    await wrapper.get('[data-testid="set-decision-modal"] [data-testid="modal-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(createProjectDecisionMock).toHaveBeenCalledWith('p1', {
+      decision_point: 'DP3',
+      subject_type: 'CANDIDATE_SET',
+      subject_id: 'set-1',
+      selected_ids: ['c1'],
+      excluded_ids: [],
+      basis_task_ids: [],
+      basis_metrics: {
+        set_version: 1,
+        set_name: '活性候选集',
+        decision_point_label: 'decisions.points.DP3'
+      },
+      reason: '结合能优且无毒性警报',
+      snapshot: [{ candidate_id: 'c1', score: null, rank: 1 }]
+    })
+    expect(listCandidateSetItemsMock).toHaveBeenCalledTimes(2)
   })
 })
