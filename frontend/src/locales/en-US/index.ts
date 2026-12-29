@@ -105,6 +105,7 @@ export default {
     workspace: 'Workspace',
     tools: 'Tools',
     tasks: 'Tasks',
+    structureViewer: 'Structure Analysis',
     workflow: 'Workflow',
     designFlow: 'Design flow',
     achievements: 'Achievements',
@@ -5129,6 +5130,97 @@ export default {
       invalidProjectHint: 'Project {projectId} does not exist, is archived, or your account cannot access it. Pick an accessible project above or return to the workspace.',
       retryProjects: 'Retry project list',
       projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.'
+    }
+  },
+
+  viewer: {
+    kicker: 'Macromolecular Superposition',
+    title: '3D Structure Superposition & Analysis',
+    importFromProject: 'Import from Project',
+    openLocalFile: 'Open Local File',
+    collapsePanel: 'Collapse Panel',
+    expandPanel: 'Expand Panel',
+    resetCamera: 'Reset View',
+    spin: 'Rotate',
+    lightBg: 'Light Background',
+    darkBg: 'Dark Background',
+    localSource: 'Local file',
+    unsupportedFormat: 'Unsupported file format: {name} (PDB / mmCIF / SDF / MOL2)',
+    importedCount: 'Imported {count} structure(s)',
+    types: {
+      protein: 'Protein',
+      pocket: 'Binding Pocket',
+      ligand: 'Ligand'
+    },
+    representations: {
+      cartoon: 'Cartoon',
+      stick: 'Ball & Stick',
+      surface: 'Molecular Surface'
+    },
+    colorModes: {
+      uniform: 'Solid',
+      chain: 'By Chain',
+      element: 'By Element'
+    },
+    align: {
+      title: 'Structural Superposition',
+      referencePlaceholder: 'Select reference (fixed coordinates)',
+      mobilePlaceholder: 'Select mobile (rigid-body fit)',
+      run: 'Superpose',
+      reset: 'Reset Coordinates',
+      hint: 'Load at least 2 structures for rigid-body superposition',
+      success: 'Superposed (RMSD {rmsd} Å, {aligned}/{total} Cα)',
+      resetDone: 'Original coordinates restored'
+    },
+    objects: {
+      title: 'Structures ({count})',
+      clearAll: 'Clear',
+      empty: 'No structures loaded',
+      pickColor: 'Custom color',
+      hide: 'Hide',
+      show: 'Show',
+      focus: 'Focus',
+      opacity: 'Opacity',
+      alignedTag: 'Superposed · RMSD {rmsd} Å ({aligned}/{total} Cα)',
+      ligandsLabel: 'Ligands',
+      proteinOnly: 'Protein Only',
+      pocketTitle: 'Binding Pocket ({radius} Å · {count})',
+      pocketLabels: 'Labels',
+      pocketClear: 'Close',
+      pinnedLabel: 'Key Residues',
+      saveToProject: 'Save to Project',
+      exported: 'Exported: {filename}',
+      savedToProject: 'Saved to project: {filename}'
+    },
+    selection: {
+      ligandTag: 'Ligand',
+      residueTag: 'Residue',
+      atomCount: '{count} atoms',
+      alignedCoords: 'Superposed coords',
+      showPocket: 'Pocket {radius} Å',
+      hidePocket: 'Hide Pocket',
+      pinResidue: 'Highlight',
+      unpinResidue: 'Unhighlight',
+      exportLigandPdb: 'Export Ligand PDB',
+      exportLigandCif: 'Export Ligand mmCIF',
+      exportResiduePdb: 'Export Residue PDB',
+      exportResidueCif: 'Export Residue mmCIF',
+      exportProteinPdb: 'Export Protein PDB',
+      saveLigand: 'Save Ligand',
+      clear: 'Deselect',
+      clickHint: 'Tip: Select a ligand to inspect pocket residues or export coordinates; select a residue to highlight or export'
+    },
+    importModal: {
+      title: 'Import Project Structures',
+      selectProject: 'Select project',
+      searchPlaceholder: 'Search artifact name or filename',
+      empty: 'No PDB / mmCIF / SDF / MOL2 structure files in this project',
+      confirm: 'Import Selected ({count})',
+      emptyFileSkipped: 'Skipped empty file: {name}'
+    },
+    empty: {
+      title: '3D Structure Superposition & Binding Mode Analysis',
+      description: 'Import protein and small-molecule structures from projects or local files for rigid-body superposition, pocket inspection, representation styling, and component export.'
     }
   },
 

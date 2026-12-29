@@ -185,6 +185,7 @@ import {
   HomeOutlined,
   AppstoreOutlined,
   ExperimentOutlined,
+  BlockOutlined,
   DashboardOutlined,
   LogoutOutlined,
   BulbOutlined,
@@ -266,6 +267,13 @@ const mainNav: NavItem[] = [
     icon: ExperimentOutlined,
     labelKey: 'nav.tasks',
     active: ['/tasks'],
+  },
+  {
+    key: 'structure-viewer',
+    to: '/viewer',
+    icon: BlockOutlined,
+    labelKey: 'nav.structureViewer',
+    active: ['/viewer'],
   },
 ]
 
