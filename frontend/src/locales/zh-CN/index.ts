@@ -480,37 +480,17 @@ export default {
         generate3d: '生成 3D 构象'
       },
       presets: {
-        fullPipeline: {
-          name: '完整 AIDD 流程',
-          description: '从蛋白结构输入开始，串联口袋识别、分子生成、对接、性质预测与先导优化。'
+        deNovoDesign: {
+          name: '从头设计与成药性评估',
+          description: '从靶点蛋白出发，串联蛋白准备、口袋预测、分子生成，并并行开展对接评估与 RDKit 理化筛选 / MolP-PC ADMET。'
         },
-        proteinToPocket: {
-          name: 'Protein PDB 到口袋预测',
-          description: '从蛋白结构出发，快速识别潜在口袋并输出后续可用的口袋结构。'
+        fragmentTemplateDocking: {
+          name: '片段衍生与模板对接',
+          description: '蛋白准备自动拆出共晶母核后驱动片段衍生生成，并用 GNINA 模板对接约束母核结合模式（默认 RMSD ≤ 2.0 Å），同步做理化筛选与 ADMET 评估。'
         },
-        pocketToGeneration: {
-          name: 'Pocket PDB 到分子生成',
-          description: '基于已有口袋结构生成候选分子，用于后续筛选或对接。'
-        },
-        proteinLigandToDocking: {
-          name: 'Protein + ligand 到对接与亲和力',
-          description: '使用蛋白与候选分子直接评估结合姿态与亲和力结果。'
-        },
-        generationToProperty: {
-          name: '分子生成结果到性质预测',
-          description: '对已有候选分子进行理化性质与 ADMET 相关评估。'
-        },
-        ligandToAdmet: {
-          name: '配体结构到基础 ADMET',
-          description: '从上传的配体结构开始，串联配体处理、SMILES 转换、RDKit 属性和 MolP-PC 基础 ADMET。'
-        },
-        targetPreparation: {
-          name: '靶点结构准备',
-          description: '上传靶点结构后先做补链、加氢与能量最小化，产出可对接的制备结构。'
-        },
-        mdFreeEnergy: {
-          name: '分子动力学与结合自由能',
-          description: '制备结构后并行跑 GROMACS 短程 MD 与 gmx_MMPBSA 结合自由能评估，结果一页可看。'
+        libraryAdmetScreening: {
+          name: '分子库 ADMET 筛选与对接',
+          description: '面向已有候选分子库，先用 RDKit 理化阈值筛选与 MolP-PC ADMET 评价过滤，再对达标分子执行分子对接与汇总。'
         }
       }
     },
@@ -933,7 +913,7 @@ export default {
       },
       inputMoleculeTable: {
         title: '分子表输入',
-        description: '上传或复用 SMILES / CSV 分子表，用于性质与 ADMET 预测。'
+        description: '在左侧「运行输入」中选择项目内已有 SMILES / CSV 分子表产物，或直接上传本地文件，用于理化筛选与 ADMET 预测。'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',
@@ -944,8 +924,16 @@ export default {
         description: '把配体结构转换为 MolP-PC 和 RDKit 可复用的 molecule_table{\'@\'}1。'
       },
       rdkitProperties: {
-        title: 'RDKit Properties',
-        description: '计算基础理化描述符，作为 ADMET 前的独立性质步骤。'
+        title: 'RDKit 理化筛选',
+        description: '计算基础理化描述符，可按 MW、LogP、TPSA、HBD/HBA、QED 与 Lipinski 违规数手动配置筛选阈值。'
+      },
+      fragmentGeneration: {
+        title: '片段衍生分子生成',
+        description: '基于准备后的蛋白与共晶母核（或参考配体）进行片段生长与衍生生成。'
+      },
+      templateDocking: {
+        title: 'GNINA 模板约束对接',
+        description: '默认启用 template_dock 模式并绑定共晶母核，约束核心 RMSD（可调）以保留结合模式。'
       },
       molpPcAdmet: {
         title: 'MolP-PC 基础 ADMET',

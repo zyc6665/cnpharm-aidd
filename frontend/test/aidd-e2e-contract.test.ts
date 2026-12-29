@@ -30,6 +30,7 @@ test('AIDD e2e specs cover the production critical user flows', () => {
   const workflowPreset = readProjectFile('e2e/workflow-preset-offline.spec.ts')
 
   assert.equal(workflowPreset.includes('workflow-preset-select'), true)
-  assert.equal(workflowPreset.includes('配体结构到基础 ADMET'), true)
+  assert.equal(workflowPreset.includes('分子库 ADMET 筛选与对接'), true)
+  assert.equal(workflowPreset.includes('片段衍生与模板对接'), true)
   assert.equal(workflowPreset.includes('builtin-fetch-ligand'), false)
 })

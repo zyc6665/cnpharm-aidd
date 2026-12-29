@@ -481,37 +481,17 @@ export default {
         generate3d: 'Generate 3D conformer'
       },
       presets: {
-        fullPipeline: {
-          name: 'Full AIDD Pipeline',
-          description: 'Start from a protein structure and chain pocket discovery, generation, docking, property prediction, and lead optimization.'
+        deNovoDesign: {
+          name: 'De Novo Design & ADMET',
+          description: 'Start from a target protein, run protein preparation, pocket prediction, and molecule generation, followed by docking plus RDKit filtering and MolP-PC ADMET.'
         },
-        proteinToPocket: {
-          name: 'Protein PDB to Pocket Prediction',
-          description: 'Start from a protein structure and identify candidate pockets for downstream design work.'
+        fragmentTemplateDocking: {
+          name: 'Fragment Design & Template Docking',
+          description: 'Extract the co-crystallized ligand during protein preparation, generate derivatives around it, constrain poses with GNINA template_dock (default RMSD ≤ 2.0 Å), and evaluate RDKit / ADMET.'
         },
-        pocketToGeneration: {
-          name: 'Pocket PDB to Molecule Generation',
-          description: 'Generate candidate molecules from an existing pocket structure for later screening or docking.'
-        },
-        proteinLigandToDocking: {
-          name: 'Protein + Ligand to Docking and Affinity',
-          description: 'Use a protein and candidate ligand directly to evaluate poses and affinity-related outputs.'
-        },
-        generationToProperty: {
-          name: 'Molecule Generation to Property Prediction',
-          description: 'Evaluate physicochemical and ADMET-related properties for existing candidate molecules.'
-        },
-        ligandToAdmet: {
-          name: 'Ligand Structure to Basic ADMET',
-          description: 'Start from an uploaded ligand structure and chain ligand preparation, SMILES conversion, RDKit properties, and MolP-PC Basic ADMET.'
-        },
-        targetPreparation: {
-          name: 'Target Structure Preparation',
-          description: 'Upload a target structure, fill missing chains, add hydrogens and minimise energy to produce a docking-ready structure.'
-        },
-        mdFreeEnergy: {
-          name: 'Molecular Dynamics and Binding Free Energy',
-          description: 'Run short GROMACS MD and gmx_MMPBSA binding free energy on the prepared structure, with results on one page.'
+        libraryAdmetScreening: {
+          name: 'Library ADMET Screening & Docking',
+          description: 'Filter an existing candidate table with configurable RDKit physicochemical thresholds and MolP-PC ADMET before docking passing molecules.'
         }
       }
     },
@@ -935,7 +915,7 @@ export default {
       },
       inputMoleculeTable: {
         title: 'Molecule Table Input',
-        description: 'Upload or reuse a SMILES / CSV molecule table for property and ADMET prediction.'
+        description: 'Select an existing SMILES / CSV molecule table artifact from the project in Run Inputs, or upload a local file for property filtering and ADMET prediction.'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',
@@ -946,8 +926,16 @@ export default {
         description: 'Convert ligand structures into molecule_table{\'@\'}1 for RDKit and MolP-PC reuse.'
       },
       rdkitProperties: {
-        title: 'RDKit Properties',
-        description: 'Calculate basic physicochemical descriptors before the ADMET prediction step.'
+        title: 'RDKit Property Filter',
+        description: 'Compute physicochemical descriptors and optionally filter candidates by MW, LogP, TPSA, HBD/HBA, QED, and Lipinski violations.'
+      },
+      fragmentGeneration: {
+        title: 'Fragment-Based Generation',
+        description: 'Generate derivatives around the co-crystallized ligand or reference scaffold on the prepared receptor.'
+      },
+      templateDocking: {
+        title: 'GNINA Template Docking',
+        description: 'Defaults to template_dock mode with the extracted reference ligand to preserve binding mode within an editable RMSD cutoff.'
       },
       molpPcAdmet: {
         title: 'MolP-PC Basic ADMET',

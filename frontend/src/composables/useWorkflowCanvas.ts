@@ -334,6 +334,33 @@ export function useWorkflowCanvas(input: {
     targetNodeTitle: formatKey(action.targetNodeTitle)
   })))
 
+  function cloneDefaultParameters(params: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(params).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? [...value] : value
+      ])
+    )
+  }
+
+  function seedPresetDefaultParameters(preset: ReturnType<typeof getWorkflowCanvasPresetById>) {
+    if (!preset) {
+      return
+    }
+    for (const node of preset.nodes) {
+      if (!node.defaultParameters) {
+        continue
+      }
+      const existingDraft = workflowStore.nodeFormDrafts[node.id]
+      if (existingDraft && Object.keys(existingDraft).length > 0) {
+        continue
+      }
+      workflowStore.setNodeFormDraft(node.id, cloneDefaultParameters(node.defaultParameters))
+    }
+  }
+
+  watch(activeCanvasPreset, preset => seedPresetDefaultParameters(preset), { immediate: true })
+
   function handleCanvasPresetChange(canvasPresetId: unknown) {
     if (typeof canvasPresetId !== 'string') {
       return
@@ -552,6 +579,7 @@ export function useWorkflowCanvas(input: {
       target: edge.target,
       source_output: edge.artifactType,
       target_input: edge.artifactType,
+      ...(edge.targetSlot ? { target_slot: edge.targetSlot } : {}),
       ...(edge.branch ? { branch: edge.branch } : {})
     }))
 
@@ -617,7 +645,9 @@ export function useWorkflowCanvas(input: {
       artifact_input_slots: node.inputArtifactSlots ?? [],
       artifact_inputs: buildArtifactInputsForNode(node.id),
       artifact_outputs: node.outputArtifactSlots ?? [],
-      params: workflowStore.nodeFormDrafts[node.id] ?? {},
+      params:
+        workflowStore.nodeFormDrafts[node.id] ??
+        (node.defaultParameters ? cloneDefaultParameters(node.defaultParameters) : {}),
       position: node.position
     }
   }
@@ -676,11 +706,16 @@ export function useWorkflowCanvas(input: {
     const incomingEdges = editableCanvasPreset.value.edges.filter(edge => edge.target === nodeId)
     for (const slot of node.inputArtifactSlots) {
       const normalizedSlotType = normalizeWorkflowSemanticType(slot.type)
-      const edge = incomingEdges.find(
-        item =>
-          item.artifactType &&
-          normalizeWorkflowSemanticType(item.artifactType) === normalizedSlotType
-      )
+      // 优先按 targetSlot 精确匹配（解决同类型多槽，如 ligand_sdf 与 template_ligand），
+      // 仅在未指定 targetSlot 的历史/自由连线里回退到按语义类型匹配。
+      const edge =
+        incomingEdges.find(item => item.targetSlot === slot.name) ??
+        incomingEdges.find(
+          item =>
+            !item.targetSlot &&
+            item.artifactType &&
+            normalizeWorkflowSemanticType(item.artifactType) === normalizedSlotType
+        )
       if (!edge?.artifactType) {
         // 可选槽没有连入边时不自动绑定为 workflow_input，保持可留空。
         if (slot.required !== false) {

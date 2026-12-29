@@ -196,19 +196,19 @@ describe('free workflow workbench', () => {
     expect(wrapper.text()).not.toContain('模板图谱')
   })
 
-  it('可以切换到配体结构到基础 ADMET 流程模式', async () => {
+  it('可以切换到分子库 ADMET 筛选与对接流程模式', async () => {
     const wrapper = renderWorkflow()
     await flushPromises()
 
     const admetPreset = wrapper.findAll('.select-option')
-      .find(option => option.text() === '配体结构到基础 ADMET')
+      .find(option => option.text() === '分子库 ADMET 筛选与对接')
     expect(admetPreset).toBeDefined()
 
     await admetPreset!.trigger('click')
     await flushPromises()
 
+    expect(wrapper.text()).toContain('RDKit 理化筛选')
     expect(wrapper.text()).toContain('MolP-PC 基础 ADMET')
-    expect(wrapper.text()).toContain('基础 ADMET 结果')
   })
 
   it('不再提供联网抓取配体的流程模式', async () => {

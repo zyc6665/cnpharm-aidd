@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-import { WORKFLOW_CANVAS_PRESETS } from './canvas-presets'
+import { getWorkflowCanvasPresetById, WORKFLOW_CANVAS_PRESETS } from './canvas-presets'
 
 const workflowDir = dirname(fileURLToPath(import.meta.url))
 
@@ -65,10 +65,99 @@ describe('workflow canvas presets reference deployed tools', () => {
     expect(dangling).toEqual([])
   })
 
-  it('靶点制备与 MD/自由能模板已登记', () => {
+  it('仅保留 3 条主预置模板并带可编辑默认参数', () => {
     const ids = WORKFLOW_CANVAS_PRESETS.map((preset) => preset.id)
-    expect(ids).toContain('target-preparation-template')
-    expect(ids).toContain('md-free-energy-template')
+    expect(ids).toEqual([
+      'aidd-template',
+      'fragment-template-docking-template',
+      'library-admet-screening-template',
+    ])
+
+    const fragmentPreset = WORKFLOW_CANVAS_PRESETS[1]!
+    const templateDockingNode = fragmentPreset.nodes.find((n) => n.id === 'tool-template-docking')
+    expect(templateDockingNode?.recommendedToolSlug).toBe('gnina-docking')
+    expect(templateDockingNode?.defaultParameters).toMatchObject({
+      mode: 'template_dock',
+      max_core_rmsd: 2.0,
+      template_num_confs: 10,
+    })
+
+    const libraryPreset = WORKFLOW_CANVAS_PRESETS[2]!
+    const rdkitNode = libraryPreset.nodes.find((n) => n.id === 'tool-rdkit-properties')
+    expect(rdkitNode?.defaultParameters).toMatchObject({
+      enable_filter: true,
+      max_mw: 500,
+      max_logp: 5,
+    })
+  })
+
+  it('预设节点默认参数键都存在于后端工具契约中', () => {
+    const backendRoot = resolve(process.cwd(), '..', 'backend', 'app')
+    const gninaYaml = readFileSync(
+      resolve(backendRoot, 'tool_templates', 'drug_discovery', 'gnina-docking.yaml'),
+      'utf8'
+    )
+    const inputSchemaBlock = /input_schema:\s*[\s\S]*?properties:\n([\s\S]*?)\n  required:/.exec(gninaYaml)?.[1] ?? ''
+    const gninaKeys = new Set(
+      [...inputSchemaBlock.matchAll(/^    ([a-z0-9_]+):$/gm)].map((match) => match[1] ?? '')
+    )
+
+    const toolchainPy = readFileSync(
+      resolve(backendRoot, 'services', 'toolchain_tool_definitions.py'),
+      'utf8'
+    )
+    const readToolchainKeys = (slug: string): Set<string> => {
+      const idx = toolchainPy.indexOf(`'slug': '${slug}'`)
+      const schemaStart = idx >= 0 ? toolchainPy.indexOf("'parameters_schema':", idx) : -1
+      const propsStart = schemaStart >= 0 ? toolchainPy.indexOf("'properties': {", schemaStart) : -1
+      const slice = propsStart >= 0 ? toolchainPy.slice(propsStart, propsStart + 8000) : ''
+      const endMatch = /\n\s*'(?:required|additionalProperties)':/.exec(slice)
+      const propsBody = endMatch ? slice.slice(0, endMatch.index) : slice
+      return new Set([...propsBody.matchAll(/'([a-z0-9_]+)': \{'type':/g)].map((item) => item[1] ?? ''))
+    }
+
+    const legacyPy = readFileSync(
+      resolve(backendRoot, 'tasks', 'legacy_standardization.py'),
+      'utf8'
+    )
+    const schemaBySlug: Record<string, Set<string>> = {
+      'gnina-docking': gninaKeys,
+      'protein-preparation': readToolchainKeys('protein-preparation'),
+      'rdkit-properties': readToolchainKeys('rdkit-properties'),
+      'molp-pc-property-prediction': new Set(
+        legacyPy.includes('"task_groups"') ? ['task_groups'] : []
+      ),
+    }
+
+    const unknownParams: string[] = []
+    for (const preset of WORKFLOW_CANVAS_PRESETS) {
+      for (const node of preset.nodes) {
+        if (!node.defaultParameters || !node.recommendedToolSlug) continue
+        const allowedKeys = schemaBySlug[node.recommendedToolSlug]
+        if (!allowedKeys || allowedKeys.size === 0) {
+          unknownParams.push(`${preset.id}/${node.id}: missing schema for ${node.recommendedToolSlug}`)
+          continue
+        }
+        for (const key of Object.keys(node.defaultParameters)) {
+          if (!allowedKeys.has(key)) {
+            unknownParams.push(`${preset.id}/${node.id} (${node.recommendedToolSlug}): ${key}`)
+          }
+        }
+      }
+    }
+
+    expect(unknownParams).toEqual([])
+  })
+
+  it('旧版预设 ID 通过映射兼容解析，不直接跌落到自由画布', () => {
+    expect(WORKFLOW_CANVAS_PRESETS).toHaveLength(3)
+    expect(getWorkflowCanvasPresetById('target-preparation-template')?.id).toBe('aidd-template')
+    expect(getWorkflowCanvasPresetById('protein-pocket-template')?.id).toBe('aidd-template')
+    expect(getWorkflowCanvasPresetById('pocket-generation-template')?.id).toBe('aidd-template')
+    expect(getWorkflowCanvasPresetById('generation-property-template')?.id).toBe('aidd-template')
+    expect(getWorkflowCanvasPresetById('protein-ligand-docking-template')?.id).toBe('fragment-template-docking-template')
+    expect(getWorkflowCanvasPresetById('ligand-admet-template')?.id).toBe('library-admet-screening-template')
+    expect(getWorkflowCanvasPresetById('non-existent-preset')).toBeNull()
   })
 
   it('每个预置模板的节点卡片（420x340）互不重叠', () => {
