@@ -96,13 +96,25 @@
       <section class="set-section">
         <div class="set-toolbar">
           <h3 class="section-title">{{ t('candidates.set.info') }}</h3>
-          <a-button
-            type="primary"
-            data-testid="set-add-open"
-            @click="openAddModal"
-          >
-            {{ t('candidates.set.actions.addItems') }}
-          </a-button>
+          <a-space>
+            <span v-if="selectedItemIds.length" class="set-selected-count" data-testid="set-selected-count">
+              {{ t('candidates.set.decision.selectedCount', { count: selectedItemIds.length }) }}
+            </span>
+            <a-button
+              :disabled="selectedItemIds.length === 0"
+              data-testid="set-decision-open"
+              @click="openDecisionModal"
+            >
+              {{ t('candidates.set.decision.open') }}
+            </a-button>
+            <a-button
+              type="primary"
+              data-testid="set-add-open"
+              @click="openAddModal"
+            >
+              {{ t('candidates.set.actions.addItems') }}
+            </a-button>
+          </a-space>
         </div>
 
         <a-alert
@@ -133,6 +145,7 @@
           :columns="itemColumns"
           :data-source="items"
           :pagination="false"
+          :row-selection="itemRowSelection"
           :locale="{ emptyText: t('candidates.set.empty') }"
           row-key="id"
           size="middle"
@@ -237,6 +250,64 @@
         {{ t('candidates.set.errors.loadCandidates') }}
       </p>
     </a-modal>
+
+    <a-modal
+      v-model:open="decisionVisible"
+      :title="t('candidates.set.decision.title')"
+      :ok-text="t('candidates.set.decision.submit')"
+      :confirm-loading="submittingDecision"
+      data-testid="set-decision-modal"
+      @ok="submitQuickDecision"
+    >
+      <p class="decision-hint">{{ t('candidates.set.decision.hint') }}</p>
+      <a-form layout="vertical">
+        <a-form-item :label="t('candidates.set.decision.point')">
+          <a-select
+            v-model:value="decisionPoint"
+            :options="decisionPointOptions"
+            data-testid="set-decision-point"
+          />
+        </a-form-item>
+        <a-form-item :label="t('candidates.set.decision.verdict')">
+          <div class="decision-bulk-actions">
+            <a-button size="small" data-testid="set-decision-promote-all" @click="setAllVerdicts('promote')">
+              {{ t('candidates.set.decision.promoteAll') }}
+            </a-button>
+            <a-button size="small" data-testid="set-decision-exclude-all" @click="setAllVerdicts('exclude')">
+              {{ t('candidates.set.decision.excludeAll') }}
+            </a-button>
+          </div>
+          <div class="decision-member-list">
+            <div v-for="item in selectedSetItems" :key="item.id" class="decision-member-row">
+              <span class="decision-member-name">
+                {{ item.candidate ? candidateTitle(item.candidate) : item.candidate_id }}
+              </span>
+              <a-radio-group
+                v-model:value="verdictByCandidateId[item.candidate_id]"
+                size="small"
+                button-style="solid"
+              >
+                <a-radio-button value="promote">{{ t('candidates.set.decision.promote') }}</a-radio-button>
+                <a-radio-button value="exclude">{{ t('candidates.set.decision.exclude') }}</a-radio-button>
+              </a-radio-group>
+            </div>
+          </div>
+        </a-form-item>
+        <a-form-item :label="t('candidates.set.decision.reason')" required>
+          <a-textarea
+            v-model:value="decisionReason"
+            :rows="3"
+            :placeholder="t('candidates.set.decision.reasonPlaceholder')"
+            data-testid="set-decision-reason"
+          />
+        </a-form-item>
+      </a-form>
+      <div v-if="lastDecisionSaved && candidateSet?.project_id" class="decision-saved-link">
+        <router-link :to="`/projects/${candidateSet.project_id}/decisions`">
+          {{ t('candidates.set.decision.viewDecisions') }}
+        </router-link>
+      </div>
+    </a-modal>
   </main>
 </template>
 
@@ -258,7 +329,10 @@
     removeCandidateSetItem,
     updateCandidateSet
   } from '@/api/compounds'
+  import { createProjectDecision } from '@/api/decisions'
   import { candidateLocationLabel } from '@/domain/compounds'
+  import { DECISION_POINT_OPTIONS } from '@/domain/decisions'
+  import type { DecisionPoint } from '@/types/decisions'
   import type { Candidate, CandidateSet as CandidateSetModel, CandidateSetItem } from '@/types/compounds'
   import AppBackLink from '@/components/common/AppBackLink.vue'
 
@@ -295,6 +369,111 @@
   const saving = ref(false)
   const editName = ref('')
   const editDescription = ref('')
+
+  const selectedItemIds = ref<string[]>([])
+  const decisionVisible = ref(false)
+  const submittingDecision = ref(false)
+  const decisionPoint = ref<DecisionPoint>('DP3')
+  const decisionReason = ref('')
+  const verdictByCandidateId = ref<Record<string, 'promote' | 'exclude'>>({})
+  const lastDecisionSaved = ref(false)
+
+  const decisionPointOptions = computed(() =>
+    DECISION_POINT_OPTIONS.map(option => ({ value: option.value, label: t(option.labelKey) }))
+  )
+
+  const selectedSetItems = computed(() =>
+    items.value.filter(item => selectedItemIds.value.includes(item.id))
+  )
+
+  const itemRowSelection = computed(() => ({
+    selectedRowKeys: selectedItemIds.value,
+    onChange: (keys: Array<string | number>) => {
+      selectedItemIds.value = keys.map(String)
+    }
+  }))
+
+  function openDecisionModal(): void {
+    if (selectedSetItems.value.length === 0) {
+      message.warning(t('candidates.set.decision.noSelection'))
+      return
+    }
+    const nextVerdicts: Record<string, 'promote' | 'exclude'> = {}
+    for (const item of selectedSetItems.value) {
+      nextVerdicts[item.candidate_id] = verdictByCandidateId.value[item.candidate_id] ?? 'promote'
+    }
+    verdictByCandidateId.value = nextVerdicts
+    decisionReason.value = ''
+    lastDecisionSaved.value = false
+    decisionVisible.value = true
+  }
+
+  function setAllVerdicts(verdict: 'promote' | 'exclude'): void {
+    const next: Record<string, 'promote' | 'exclude'> = {}
+    for (const item of selectedSetItems.value) {
+      next[item.candidate_id] = verdict
+    }
+    verdictByCandidateId.value = next
+  }
+
+  async function submitQuickDecision(): Promise<void> {
+    const current = candidateSet.value
+    if (!current || !current.project_id) return
+    if (selectedSetItems.value.length === 0) {
+      message.warning(t('candidates.set.decision.noSelection'))
+      return
+    }
+    const reason = decisionReason.value.trim()
+    if (!reason) {
+      message.warning(t('candidates.set.decision.reasonRequired'))
+      return
+    }
+
+    const selectedIds: string[] = []
+    const excludedIds: string[] = []
+    const snapshot = selectedSetItems.value.map(item => {
+      const verdict = verdictByCandidateId.value[item.candidate_id] ?? 'promote'
+      if (verdict === 'exclude') {
+        excludedIds.push(item.candidate_id)
+      } else {
+        selectedIds.push(item.candidate_id)
+      }
+      const rawScore = item.snapshot_score ?? item.candidate?.design_score ?? null
+      return {
+        candidate_id: item.candidate_id,
+        score: typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null,
+        rank: item.ordinal
+      }
+    })
+
+    submittingDecision.value = true
+    try {
+      await createProjectDecision(current.project_id, {
+        decision_point: decisionPoint.value,
+        subject_type: 'CANDIDATE_SET',
+        subject_id: current.id,
+        selected_ids: selectedIds,
+        excluded_ids: excludedIds,
+        basis_task_ids: current.source_task_id ? [current.source_task_id] : [],
+        basis_metrics: { set_version: current.version, set_name: current.name },
+        reason,
+        snapshot
+      })
+      message.success(
+        t('candidates.set.decision.success', {
+          selected: selectedIds.length,
+          excluded: excludedIds.length
+        })
+      )
+      lastDecisionSaved.value = true
+      selectedItemIds.value = []
+      decisionVisible.value = false
+    } catch {
+      message.error(t('candidates.set.decision.failed'))
+    } finally {
+      submittingDecision.value = false
+    }
+  }
 
   const setTitle = computed(() => candidateSet.value?.name || t('candidates.set.title'))
 
@@ -575,5 +754,51 @@
     margin-top: @spacing-sm;
     color: @error-color;
     font-size: @font-size-xs;
+  }
+
+  .set-selected-count {
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .decision-hint {
+    margin: 0 0 @spacing-md;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .decision-bulk-actions {
+    display: flex;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-sm;
+  }
+
+  .decision-member-list {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-xs;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: @spacing-xs;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-sm;
+  }
+
+  .decision-member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+  }
+
+  .decision-member-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .decision-saved-link {
+    margin-top: @spacing-sm;
+    text-align: right;
   }
 </style>
