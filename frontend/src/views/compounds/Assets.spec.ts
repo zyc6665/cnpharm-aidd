@@ -144,8 +144,9 @@ const stubs = {
   SkeletonList: true,
   RouterLink: { props: ['to'], template: '<a :href="String(to)"><slot /></a>' },
   AButton: {
+    props: ['disabled'],
     emits: ['click'],
-    template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
+    template: '<button type="button" :disabled="disabled" @click="!disabled && $emit(\'click\')"><slot /></button>',
   },
 }
 
@@ -579,5 +580,95 @@ describe('Assets 数据空间产物重命名', () => {
       url: '/api/v1/artifacts/legacy-ligands/versions/legacy-v1/download',
       filename: 'ligands_v1.sdf',
     })
+  })
+
+  it('多角色文件产物支持展开全部角色并逐个下载，0 字节产物显式标空文件并禁用下载', async () => {
+    const trajArtifact = makeArtifact({
+      id: 'md-traj',
+      name: 'trajectory',
+      artifact_type: 'md_trajectory',
+      latest_version: {
+        id: 'traj-v1',
+        version: 1,
+        filename: 'topology.pdb',
+        size_bytes: 3_761_538,
+        sha256: 'a'.repeat(64),
+        status: 'available',
+        source_task_id: 'task-md',
+        created_at: '2026-12-08T06:40:00Z',
+        files: [
+          {
+            id: 'f-1',
+            role: 'topology_pdb',
+            file_id: 'file-1',
+            is_primary: true,
+            sort_order: 0,
+            filename: 'topology.pdb',
+            size_bytes: 3_761_538,
+            download_url: '/api/v1/artifacts/md-traj/versions/traj-v1/files/topology_pdb/download',
+          },
+          {
+            id: 'f-2',
+            role: 'trajectory_dcd',
+            file_id: 'file-2',
+            is_primary: false,
+            sort_order: 1,
+            filename: 'trajectory.dcd',
+            size_bytes: 3_428_820,
+            download_url: '/api/v1/artifacts/md-traj/versions/traj-v1/files/trajectory_dcd/download',
+          },
+        ],
+      },
+    })
+    const emptyDockArtifact = makeArtifact({
+      id: 'empty-dock',
+      name: 'docked_poses',
+      artifact_type: 'ligand_structure',
+      latest_version: {
+        id: 'dock-v1',
+        version: 1,
+        filename: 'docked_poses.sdf',
+        size_bytes: 0,
+        sha256: 'e'.repeat(64),
+        status: 'available',
+        source_task_id: 'task-vina',
+        created_at: '2026-11-11T05:03:00Z',
+      },
+    })
+    api.getAllProjectArtifacts.mockResolvedValue({
+      data: { items: [trajArtifact, emptyDockArtifact], total: 2 },
+    })
+    api.getTaskList.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'task-md', name: 'MD 模拟', tool_name: 'GROMACS', created_at: '2026-12-08T06:40:00Z' },
+          { id: 'task-vina', name: 'Vina 对接', tool_name: 'AutoDock Vina', created_at: '2026-11-11T05:03:00Z' },
+        ],
+      },
+    })
+
+    const wrapper = await mountLoadedAssets()
+    // 1) 多角色文件产物展示文件数与体积，并可展开下载 trajectory.dcd
+    expect(wrapper.text()).toContain('3.59 MB')
+    const toggleBtn = wrapper.find('[data-testid="assets-files-toggle-md-traj:traj-v1"]')
+    expect(toggleBtn.exists()).toBe(true)
+    await toggleBtn.trigger('click')
+    expect(wrapper.find('[data-testid="assets-files-list-md-traj:traj-v1"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="assets-file-download-md-traj:traj-v1-trajectory_dcd"]').trigger('click')
+    expect(downloadSpy).toHaveBeenCalledWith({
+      url: '/api/v1/artifacts/md-traj/versions/traj-v1/files/trajectory_dcd/download',
+      filename: 'trajectory.dcd',
+    })
+
+    // 2) 0 字节产物显式标空文件并禁用主下载按钮
+    const emptyTag = wrapper.find('[data-testid="assets-empty-file-tag"]')
+    expect(emptyTag.exists()).toBe(true)
+    const vinaSection = wrapper.find('[data-testid="assets-subsection-task-vina"]')
+    const vinaDownloadBtn = vinaSection.findAll('button').find(btn => btn.text().includes('common.download'))
+    expect(vinaDownloadBtn).toBeDefined()
+    expect(vinaDownloadBtn!.attributes('disabled')).toBeDefined()
+    downloadSpy.mockClear()
+    await vinaDownloadBtn!.trigger('click')
+    expect(downloadSpy).not.toHaveBeenCalled()
   })
 })
