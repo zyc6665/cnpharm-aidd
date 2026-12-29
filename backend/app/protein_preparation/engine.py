@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -25,6 +27,9 @@ BUFFER_RESIDUES = {
     "MES", "BME", "FMT", "CIT", "TAR", "EPE", "HEPES", "IMD", "ACE", "NME",
     "NH2", "UNK", "DOD", "SOL", "TIP", "TIP3",
 }
+CCD_INDEX_ENV_VAR = "AIDD_CCD_INDEX_PATH"
+DEFAULT_CCD_INDEX_PATH = Path(__file__).resolve().parent / "data" / "ccd_smiles.tsv.gz"
+_CCD_INDEX_CACHE: tuple[str, int, dict[str, str]] | None = None
 
 
 class ProteinPreparationError(RuntimeError):
@@ -72,7 +77,9 @@ def prepare_protein(
     extracted_files: dict[str, PreparedProteinFile] = {}
     if options.extract_ligands:
         extracted_ligands, extracted_files, extract_warnings = extract_ligands_from_pdb(
-            source_path, output_dir
+            source_path,
+            output_dir,
+            reference_smiles=options.ligand_reference_smiles,
         )
         warnings.extend(extract_warnings)
 
@@ -395,17 +402,190 @@ def _try_convert_ligand_pdb_to_sdf(pdb_path: Path, sdf_path: Path) -> tuple[bool
     return False, "未安装 obabel，无法可靠恢复配体键级，已跳过 SDF 生成（已保留无损 PDB）"
 
 
+def _resolve_ccd_index_path() -> Path:
+    override = os.environ.get(CCD_INDEX_ENV_VAR, "").strip()
+    if override:
+        return Path(override)
+    return DEFAULT_CCD_INDEX_PATH
+
+
+def _lookup_ccd_smiles(res_name: str | None) -> str | None:
+    """从本地离线 CCD SMILES 索引读取规范 SMILES；运行时绝不联网。"""
+    global _CCD_INDEX_CACHE
+    code = (res_name or "").strip().upper()
+    if not code:
+        return None
+    index_path = _resolve_ccd_index_path()
+    try:
+        stat = index_path.stat()
+    except OSError:
+        return None
+    cache_key = (str(index_path.resolve()), stat.st_mtime_ns)
+    if _CCD_INDEX_CACHE is None or _CCD_INDEX_CACHE[:2] != cache_key:
+        entries: dict[str, str] = {}
+        try:
+            opener = gzip.open if index_path.suffix.lower() == ".gz" else open
+            with opener(index_path, "rt", encoding="utf-8", errors="ignore") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    parts = line.split("\t")
+                    if len(parts) < 2:
+                        continue
+                    comp_id = parts[0].strip().upper()
+                    smiles = parts[1].strip()
+                    if comp_id and smiles:
+                        entries[comp_id] = smiles
+        except OSError:
+            return None
+        _CCD_INDEX_CACHE = (*cache_key, entries)
+    return _CCD_INDEX_CACHE[2].get(code)
+
+
+def _try_assign_bond_orders_from_smiles(
+    pdb_path: Path,
+    sdf_path: Path,
+    smiles: str,
+) -> tuple[bool, str | None]:
+    """用参考 SMILES 模板（用户传入或离线 CCD）回填配体 PDB 的真实键级并写出 SDF。"""
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+
+        tmpl = Chem.MolFromSmiles(smiles.strip())
+        if tmpl is None or tmpl.GetNumAtoms() == 0:
+            return False, "参考 SMILES 无法解析"
+        pdb_mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=True, sanitize=False)
+        if pdb_mol is None or pdb_mol.GetNumAtoms() == 0:
+            return False, "配体 PDB 无法读取"
+        fixed = AllChem.AssignBondOrdersFromTemplate(tmpl, pdb_mol)
+        Chem.SanitizeMol(fixed)
+        writer = Chem.SDWriter(str(sdf_path))
+        try:
+            writer.write(fixed)
+        finally:
+            writer.close()
+        if sdf_path.exists() and sdf_path.stat().st_size > 0:
+            return True, None
+        return False, "SDF 写入为空"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _convert_ligand_pdb_to_sdf_with_source(
+    pdb_path: Path,
+    sdf_path: Path,
+    *,
+    res_name: str | None = None,
+    reference_smiles: str | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """按四级顺序恢复共晶配体键级：用户参考 SMILES → 离线 CCD → Open Babel → RDKit 回退。"""
+    ref_warning: str | None = None
+    cleaned_ref = (reference_smiles or "").strip()
+    if cleaned_ref:
+        created, err = _try_assign_bond_orders_from_smiles(pdb_path, sdf_path, cleaned_ref)
+        if created:
+            return True, "reference_smiles", None
+        ref_warning = f"用户参考 SMILES 模板匹配失败（{err}），已自动回退到离线 CCD / Open Babel"
+
+    ccd_smiles = _lookup_ccd_smiles(res_name)
+    if ccd_smiles:
+        created, _err = _try_assign_bond_orders_from_smiles(pdb_path, sdf_path, ccd_smiles)
+        if created:
+            return True, "ccd_template", ref_warning
+
+    created, warning = _try_convert_ligand_pdb_to_sdf(pdb_path, sdf_path)
+    merged_warning = "；".join(part for part in (ref_warning, warning) if part) or None
+    source = None
+    if created:
+        source = "openbabel" if shutil.which("obabel") else "rdkit_determine_bonds"
+    return created, source, merged_warning
+
+
+def _parse_covalent_links(
+    lines: list[str],
+    ligand_keys: set[tuple[str, str, str, str]],
+    atom_residues: set[tuple[str, str, str, str]],
+) -> dict[tuple[str, str, str, str], list[dict[str, Any]]]:
+    """解析 PDB LINK 记录，识别配体 HETATM 与蛋白 ATOM 残基之间的共价键。"""
+    links_by_ligand: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    seen: set[tuple[Any, ...]] = set()
+    for line in lines:
+        if not line.startswith("LINK") or len(line) < 57:
+            continue
+        atom1 = line[12:16].strip()
+        key1 = (
+            line[17:20].strip().upper(),
+            line[21:22].strip() or "A",
+            line[22:26].strip(),
+            line[26:27].strip(),
+        )
+        atom2 = line[42:46].strip()
+        key2 = (
+            line[47:50].strip().upper(),
+            line[51:52].strip() or "A",
+            line[52:56].strip(),
+            line[56:57].strip(),
+        )
+        distance_raw = line[73:78].strip() if len(line) >= 74 else ""
+        distance: float | None = None
+        if distance_raw:
+            try:
+                distance = round(float(distance_raw), 2)
+            except ValueError:
+                distance = None
+
+        if key1 in ligand_keys and key2 in atom_residues:
+            lig_key, lig_atom, prot_key, prot_atom = key1, atom1, key2, atom2
+        elif key2 in ligand_keys and key1 in atom_residues:
+            lig_key, lig_atom, prot_key, prot_atom = key2, atom2, key1, atom1
+        else:
+            continue
+
+        dedup_key = (lig_key, lig_atom, prot_key, prot_atom)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        p_res, p_chain, p_seq, p_ins = prot_key
+        links_by_ligand.setdefault(lig_key, []).append(
+            {
+                "protein_res_name": p_res,
+                "protein_chain_id": p_chain,
+                "protein_res_seq": p_seq,
+                "protein_ins_code": p_ins,
+                "protein_atom": prot_atom,
+                "ligand_atom": lig_atom,
+                "distance_angstrom": distance,
+            }
+        )
+    return links_by_ligand
+
+
 def extract_ligands_from_pdb(
     source_path: Path,
     output_dir: Path,
+    *,
+    reference_smiles: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, PreparedProteinFile], list[str]]:
     """在清理 HETATM 前拆出原始复合物中的共晶小分子配体并保留原始坐标与内部 CONECT 键。"""
     lines = source_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     grouped_lines: dict[tuple[str, str, str, str], list[str]] = {}
     grouped_coords: dict[tuple[str, str, str, str], list[tuple[float, float, float]]] = {}
     grouped_serials: dict[tuple[str, str, str, str], set[int]] = {}
+    atom_residues: set[tuple[str, str, str, str]] = set()
 
     for line in lines:
+        if line.startswith("ATOM") and len(line) >= 27:
+            atom_residues.add(
+                (
+                    line[17:20].strip().upper(),
+                    line[21:22].strip() or "A",
+                    line[22:26].strip(),
+                    line[26:27].strip(),
+                )
+            )
+            continue
         if not line.startswith("HETATM") or len(line) < 54:
             continue
         res_name = line[17:20].strip().upper()
@@ -430,6 +610,10 @@ def extract_ligands_from_pdb(
     if not grouped_lines:
         return [], {}, []
 
+    covalent_links_by_key = _parse_covalent_links(
+        lines, set(grouped_lines.keys()), atom_residues
+    )
+
     # 按重原子/原子数降序排列，主配体（最大有机分子）排第一。
     ordered_keys = sorted(
         grouped_lines.keys(),
@@ -443,6 +627,7 @@ def extract_ligands_from_pdb(
         cx = round(sum(p[0] for p in coords) / n, 3)
         cy = round(sum(p[1] for p in coords) / n, 3)
         cz = round(sum(p[2] for p in coords) / n, 3)
+        links = covalent_links_by_key.get(key, [])
         metadata_list.append(
             {
                 "res_name": res_name,
@@ -452,6 +637,8 @@ def extract_ligands_from_pdb(
                 "atom_count": n,
                 "center": {"x": cx, "y": cy, "z": cz},
                 "is_primary": key == ordered_keys[0],
+                "covalent": bool(links),
+                "covalent_links": links,
             }
         )
 
@@ -499,8 +686,26 @@ def extract_ligands_from_pdb(
         )
     }
     warnings: list[str] = []
+    primary_links = covalent_links_by_key.get(primary_key, [])
+    if primary_links:
+        link_descs = "、".join(
+            f"{item['protein_res_name']} {item['protein_chain_id']} {item['protein_res_seq']} {item['protein_atom']}"
+            + (f"（{item['distance_angstrom']:.2f} Å）" if item["distance_angstrom"] is not None else "")
+            for item in primary_links
+        )
+        warnings.append(
+            f"检测到共价配体 {p_res} 与蛋白 {link_descs} 成键；已按原坐标拆出（弹头处于结合态），"
+            "用于常规对接或筛选前请人工复核"
+        )
+
     ligand_sdf = output_dir / "extracted_ligand.sdf"
-    sdf_created, sdf_warning = _try_convert_ligand_pdb_to_sdf(ligand_pdb, ligand_sdf)
+    sdf_created, bond_order_source, sdf_warning = _convert_ligand_pdb_to_sdf_with_source(
+        ligand_pdb,
+        ligand_sdf,
+        res_name=p_res,
+        reference_smiles=reference_smiles,
+    )
+    metadata_list[0]["bond_order_source"] = bond_order_source
     if sdf_created and ligand_sdf.exists() and ligand_sdf.stat().st_size > 0:
         extracted_files["ligand_sdf"] = PreparedProteinFile(
             role="ligand_sdf",

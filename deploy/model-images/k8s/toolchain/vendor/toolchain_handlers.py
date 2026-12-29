@@ -798,6 +798,7 @@ def _run_protein_preparation_tool(
             "keep_cofactors",
             "remove_non_target_ligands",
             "extract_ligands",
+            "ligand_reference_smiles",
             "output_formats",
         }
         option_payload = {key: params[key] for key in option_keys if key in params}
@@ -966,6 +967,8 @@ def _run_protein_preparation_tool(
                     "atom_count": primary_meta.get("atom_count"),
                     "center": primary_meta.get("center"),
                     "ligand_count": len(extracted_list),
+                    "covalent": bool(primary_meta.get("covalent", False)),
+                    "bond_order_source": primary_meta.get("bond_order_source"),
                 },
             }
             summary_map["extracted_ligand"] = primary_res

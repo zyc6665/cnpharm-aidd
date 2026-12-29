@@ -283,7 +283,7 @@ def test_prepare_protein_keeps_ligand_pdb_when_sdf_conversion_fails(tmp_path, mo
     source = tmp_path / "complex.pdb"
     source.write_text(
         "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C  \n"
-        "HETATM    2  C1  AQ4 A 999      10.000   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    2  C1  ZZZ A 999      10.000   0.000   0.000  1.00 15.00           C  \n"
         "END\n",
         encoding="utf-8",
     )
@@ -294,6 +294,7 @@ def test_prepare_protein_keeps_ligand_pdb_when_sdf_conversion_fails(tmp_path, mo
             engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
         ),
     )
+    monkeypatch.setattr(engine, "_lookup_ccd_smiles", lambda res_name: None)
     monkeypatch.setattr(
         engine,
         "_try_convert_ligand_pdb_to_sdf",
@@ -309,3 +310,112 @@ def test_prepare_protein_keeps_ligand_pdb_when_sdf_conversion_fails(tmp_path, mo
     assert "ligand_pdb" in result.files
     assert "ligand_sdf" not in result.files
     assert any("SDF 转换失败" in w for w in result.warnings)
+
+
+def test_prepare_protein_detects_covalent_link_and_warns(tmp_path, monkeypatch):
+    source = tmp_path / "covalent.pdb"
+    source.write_text(
+        "ATOM      1  SG  CYS A 797       0.000   0.000   0.000  1.00 20.00           S  \n"
+        "HETATM    2  C31 ZZZ A9001       1.800   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    3  C32 ZZZ A9001       3.300   0.000   0.000  1.00 15.00           C  \n"
+        "LINK         SG  CYS A 797                 C31 ZZZ A9001     1555   1555  1.80  \n"
+        "CONECT    2    3\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        engine,
+        "_run_open_source_preparation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
+        ),
+    )
+    monkeypatch.setattr(engine, "_lookup_ccd_smiles", lambda res_name: None)
+    monkeypatch.setattr(
+        engine,
+        "_try_convert_ligand_pdb_to_sdf",
+        lambda pdb_path, sdf_path: (False, None),
+    )
+
+    result = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(output_formats=["prepared_pdb"]),
+        output_dir=tmp_path / "out",
+    )
+
+    assert "ligand_pdb" in result.files
+    meta = result.report["extracted_ligands"][0]
+    assert meta["covalent"] is True
+    assert meta["covalent_links"] == [
+        {
+            "protein_res_name": "CYS",
+            "protein_chain_id": "A",
+            "protein_res_seq": "797",
+            "protein_ins_code": "",
+            "protein_atom": "SG",
+            "ligand_atom": "C31",
+            "distance_angstrom": 1.8,
+        }
+    ]
+    assert any("共价配体 ZZZ" in w and "CYS A 797 SG" in w for w in result.warnings)
+
+
+def test_prepare_protein_uses_ccd_index_override_and_reference_smiles_priority(
+    tmp_path,
+    monkeypatch,
+):
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    source = tmp_path / "benzene.pdb"
+    source.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C  \n"
+        "HETATM    2  C1  MYL A 901       1.390   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    3  C2  MYL A 901       0.695   1.204   0.000  1.00 15.00           C  \n"
+        "HETATM    4  C3  MYL A 901      -0.695   1.204   0.000  1.00 15.00           C  \n"
+        "HETATM    5  C4  MYL A 901      -1.390   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    6  C5  MYL A 901      -0.695  -1.204   0.000  1.00 15.00           C  \n"
+        "HETATM    7  C6  MYL A 901       0.695  -1.204   0.000  1.00 15.00           C  \n"
+        "CONECT    2    3    7\n"
+        "CONECT    3    2    4\n"
+        "CONECT    4    3    5\n"
+        "CONECT    5    4    6\n"
+        "CONECT    6    5    7\n"
+        "CONECT    7    6    2\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    custom_ccd = tmp_path / "custom_ccd.tsv"
+    custom_ccd.write_text("MYL\tc1ccccc1\n", encoding="utf-8")
+    monkeypatch.setenv(engine.CCD_INDEX_ENV_VAR, str(custom_ccd))
+    monkeypatch.setattr(
+        engine,
+        "_run_open_source_preparation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
+        ),
+    )
+
+    ccd_res = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(output_formats=["prepared_pdb"]),
+        output_dir=tmp_path / "out_ccd",
+    )
+    assert ccd_res.report["extracted_ligands"][0]["bond_order_source"] == "ccd_template"
+    mol = Chem.MolFromMolFile(str(ccd_res.files["ligand_sdf"].path), sanitize=True)
+    assert mol is not None
+    assert Chem.MolToSmiles(mol) == "c1ccccc1"
+
+    ref_res = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(
+            output_formats=["prepared_pdb"],
+            ligand_reference_smiles="C1CCCCC1",
+        ),
+        output_dir=tmp_path / "out_ref",
+    )
+    assert ref_res.report["extracted_ligands"][0]["bond_order_source"] == "reference_smiles"
+    ref_mol = Chem.MolFromMolFile(str(ref_res.files["ligand_sdf"].path), sanitize=True)
+    assert ref_mol is not None
+    assert Chem.MolToSmiles(ref_mol) == "C1CCCCC1"
+

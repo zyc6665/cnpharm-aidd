@@ -28,6 +28,7 @@ class ProteinPreparationOptions(BaseModel):
     keep_cofactors: bool = True
     remove_non_target_ligands: bool = True
     extract_ligands: bool = True
+    ligand_reference_smiles: str | None = Field(default=None, max_length=2000)
     output_formats: list[ProteinPreparationOutputFormat] = Field(
         default_factory=lambda: ["prepared_pdb", "receptor_pdbqt"]
     )

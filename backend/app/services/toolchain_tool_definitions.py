@@ -290,6 +290,11 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                                                          'co-crystallized '
                                                                                                          'ligands',
                                                                                                 'default': True},
+                                                                            'ligand_reference_smiles': {'type': 'string',
+                                                                                                        'title': 'Reference '
+                                                                                                                 'ligand '
+                                                                                                                 'SMILES '
+                                                                                                                 '(optional)'},
                                                                             'energy_minimization': {'type': 'boolean',
                                                                                                     'title': 'Energy '
                                                                                                              'minimization',
@@ -360,6 +365,11 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                                'co-crystallized '
                                                                                'ligands',
                                                                       'default': True},
+                                                  'ligand_reference_smiles': {'type': 'string',
+                                                                              'title': 'Reference '
+                                                                                       'ligand '
+                                                                                       'SMILES '
+                                                                                       '(optional)'},
                                                   'energy_minimization': {'type': 'boolean',
                                                                           'title': 'Energy '
                                                                                    'minimization',
