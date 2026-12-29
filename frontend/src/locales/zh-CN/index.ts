@@ -2087,7 +2087,8 @@ export default {
         workflowNodes: 'Workflow 节点',
         derivedFrom: '直接派生关系（derived_from）',
         totalEdges: '全部关系边',
-        edgeBreakdown: '含 has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+        edgeBreakdown: '含 has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}',
+        otherEdges: '其他关系 {count}'
       },
       anomaly: {
         dangling: '存在 {count} 条悬空关系边（端点节点缺失）',
