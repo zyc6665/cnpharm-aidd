@@ -13,6 +13,7 @@ export function buildWorkflowPreflightLabels(t: WorkflowPreflightTranslate): Wor
     primary: {
       runnableNodes: count => t('workflow.preflight.primary.runnableNodes', { count }),
       missingWorkflowInput: t('workflow.preflight.primary.missingWorkflowInput'),
+      missingRequiredParams: t('workflow.preflight.primary.missingRequiredParams'),
       invalidToolContract: t('workflow.preflight.primary.invalidToolContract'),
       invalidSemanticEdge: t('workflow.preflight.primary.invalidSemanticEdge'),
       needsPreparationOrConversion: t('workflow.preflight.primary.needsPreparationOrConversion'),
@@ -27,6 +28,10 @@ export function buildWorkflowPreflightLabels(t: WorkflowPreflightTranslate): Wor
       missing_workflow_input: {
         title: t('workflow.preflight.issues.missingWorkflowInput.title'),
         detail: ({ semanticType }) => t('workflow.preflight.issues.missingWorkflowInput.detail', { semanticType }),
+      },
+      missing_required_params: {
+        title: t('workflow.preflight.issues.missingRequiredParams.title'),
+        detail: ({ semanticType }) => t('workflow.preflight.issues.missingRequiredParams.detail', { semanticType }),
       },
       waiting_upstream: {
         title: t('workflow.preflight.issues.waitingUpstream.title'),

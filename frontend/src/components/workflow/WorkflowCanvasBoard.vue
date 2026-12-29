@@ -141,11 +141,13 @@
 
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+  import { message } from 'ant-design-vue'
   import { FullscreenOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons-vue'
   import { useCanvasViewport } from '@/composables/useCanvasViewport'
   import { useI18n } from 'vue-i18n'
   import type { ArtifactFile } from '@/types/models'
   import type { WorkflowArtifactSemanticType, WorkflowStepStatus, WorkflowTaskRef } from '@/workflow/artifact-types'
+  import { normalizeWorkflowSemanticType } from '@/workflow/semantic-types'
   import { resolveWorkflowLabel } from '@/workflow/i18n-utils'
   import type { WorkflowCanvasNode as WorkflowCanvasNodeModel, WorkflowCanvasPreset } from '@/workflow/canvas-types'
   import WorkflowCanvasEdge from './WorkflowCanvasEdge.vue'
@@ -282,8 +284,12 @@
       return branchLabel || undefined
     }
 
-    const outputSlot = sourceNode.outputArtifactSlots?.find(slot => slot.type === artifactType)
-    const inputSlot = targetNode.inputArtifactSlots?.find(slot => slot.type === artifactType)
+    const outputSlot = sourceNode.outputArtifactSlots?.find(
+      slot => normalizeWorkflowSemanticType(slot.type) === normalizeWorkflowSemanticType(artifactType)
+    )
+    const inputSlot = targetNode.inputArtifactSlots?.find(
+      slot => normalizeWorkflowSemanticType(slot.type) === normalizeWorkflowSemanticType(artifactType)
+    )
     if (outputSlot?.name && inputSlot?.name) {
       return [branchLabel, `${outputSlot.name} -> ${inputSlot.name} · ${artifactType}`]
         .filter(Boolean)
@@ -319,10 +325,20 @@
       return
     }
 
+    const compatible = resolveCompatibleArtifactType(sourceNode, targetNode)
+    const sourceHasIo = (sourceNode.producedOutputTypes?.length ?? 0) > 0
+      || (sourceNode.outputArtifactSlots?.length ?? 0) > 0
+    const targetHasIo = (targetNode.requiredInputTypes?.length ?? 0) > 0
+      || (targetNode.inputArtifactSlots?.length ?? 0) > 0
+    if (!compatible && sourceHasIo && targetHasIo) {
+      message.warning(t('workflow.canvas.incompatibleEdge'))
+      return
+    }
+
     emit('add-edge', {
       source: sourceNodeId,
       target: targetNodeId,
-      artifactType: resolveCompatibleArtifactType(sourceNode, targetNode),
+      artifactType: compatible,
     })
   }
 
@@ -512,11 +528,19 @@
     sourceNode: WorkflowCanvasNodeModel,
     targetNode: WorkflowCanvasNodeModel,
   ): WorkflowArtifactSemanticType | undefined {
-    const sourceOutputs = sourceNode.producedOutputTypes ?? []
-    const targetInputs = targetNode.requiredInputTypes ?? []
-    return targetInputs.find((semanticType) => sourceOutputs.includes(semanticType))
-      ?? sourceOutputs[0]
-      ?? targetInputs[0]
+    const sourceOutputs = Array.from(new Set([
+      ...(sourceNode.producedOutputTypes ?? []),
+      ...(sourceNode.outputArtifactSlots?.map(slot => slot.type) ?? []),
+    ])).map(normalizeWorkflowSemanticType)
+    const targetInputs = Array.from(new Set([
+      ...(targetNode.requiredInputTypes ?? []),
+      ...(targetNode.inputArtifactSlots?.map(slot => slot.type) ?? []),
+    ])).map(normalizeWorkflowSemanticType)
+
+    if (sourceOutputs.length > 0 && targetInputs.length > 0) {
+      return targetInputs.find((semanticType) => sourceOutputs.includes(semanticType))
+    }
+    return sourceOutputs[0] ?? targetInputs[0]
   }
 
 </script>
