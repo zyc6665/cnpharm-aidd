@@ -120,6 +120,7 @@
                 {{
                   t('compounds.candidatesPage.filters.filteredCount', {
                     shown: filteredCandidates.length,
+                    pageCount: candidates.length,
                     total: candidateTotal
                   })
                 }}
@@ -407,6 +408,30 @@
     return haystack.includes(keyword)
   }
 
+  const SCORE_ATTR_FALLBACK_KEYS = [
+    'docking_score',
+    'vina_score',
+    'minimized_affinity',
+    'gen_score'
+  ] as const
+
+  function resolveCandidateNumericScore(candidate: Candidate): number | null {
+    if (typeof candidate.design_score === 'number' && Number.isFinite(candidate.design_score)) {
+      return candidate.design_score
+    }
+    const attrs = candidate.attrs
+    if (!attrs || typeof attrs !== 'object') return null
+    for (const key of SCORE_ATTR_FALLBACK_KEYS) {
+      const raw = attrs[key]
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+      if (typeof raw === 'string' && raw.trim() !== '') {
+        const parsed = Number(raw)
+        if (Number.isFinite(parsed)) return parsed
+      }
+    }
+    return null
+  }
+
   const filteredCandidates = computed(() => {
     const keyword = candidateKeyword.value.trim().toLowerCase()
     const filtered = candidates.value.filter(candidate => {
@@ -424,8 +449,8 @@
     }
     const direction = candidateSort.value === 'score_asc' ? 1 : -1
     return [...filtered].sort((a, b) => {
-      const aVal = typeof a.design_score === 'number' ? a.design_score : null
-      const bVal = typeof b.design_score === 'number' ? b.design_score : null
+      const aVal = resolveCandidateNumericScore(a)
+      const bVal = resolveCandidateNumericScore(b)
       if (aVal === null && bVal === null) return 0
       if (aVal === null) return 1
       if (bVal === null) return -1

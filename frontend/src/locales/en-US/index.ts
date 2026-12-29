@@ -1931,15 +1931,15 @@ export default {
       tabCandidates: 'Candidates ({count})',
       tabCandidateSets: 'Candidate Sets ({count})',
       filters: {
-        keywordPlaceholder: 'Search by name / code / SMILES / sequence',
-        setKeywordPlaceholder: 'Search set name or description',
+        keywordPlaceholder: 'Filter this page by name / code / SMILES',
+        setKeywordPlaceholder: 'Filter this page by set name or description',
         typePlaceholder: 'All types',
         sourcePlaceholder: 'All sources',
         sortNewest: 'Newest first',
         sortScoreAsc: 'Score asc (docking)',
         sortScoreDesc: 'Score desc (higher)',
         reset: 'Reset filters',
-        filteredCount: 'Showing {shown} / {total}'
+        filteredCount: 'This page: {shown} / {pageCount} (total {total})'
       }
     }
   },
