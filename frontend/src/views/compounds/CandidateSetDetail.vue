@@ -336,6 +336,8 @@
     updateCandidateSet
   } from '@/api/compounds'
   import { createProjectDecision } from '@/api/decisions'
+  import { buildErrorDisplayMessage } from '@/api/request'
+  import type { ApiError } from '@/types/api'
   import { candidateLocationLabel } from '@/domain/compounds'
   import { DECISION_POINT_OPTIONS } from '@/domain/decisions'
   import type { DecisionPoint } from '@/types/decisions'
@@ -406,7 +408,7 @@
     }
     const nextVerdicts: Record<string, 'promote' | 'exclude'> = {}
     for (const item of selectedSetItems.value) {
-      nextVerdicts[item.candidate_id] = verdictByCandidateId.value[item.candidate_id] ?? 'promote'
+      nextVerdicts[item.candidate_id] = 'promote'
     }
     verdictByCandidateId.value = nextVerdicts
     decisionReason.value = ''
@@ -458,6 +460,7 @@
 
     submittingDecision.value = true
     try {
+      const pointOption = DECISION_POINT_OPTIONS.find(option => option.value === decisionPoint.value)
       await createProjectDecision(current.project_id, {
         decision_point: decisionPoint.value,
         subject_type: 'CANDIDATE_SET',
@@ -465,7 +468,11 @@
         selected_ids: selectedIds,
         excluded_ids: excludedIds,
         basis_task_ids: current.source_task_id ? [current.source_task_id] : [],
-        basis_metrics: { set_version: current.version, set_name: current.name },
+        basis_metrics: {
+          set_version: current.version,
+          set_name: current.name,
+          ...(pointOption ? { decision_point_label: t(pointOption.labelKey) } : {})
+        },
         reason,
         snapshot
       })
@@ -478,8 +485,13 @@
       lastDecisionSaved.value = true
       selectedItemIds.value = []
       decisionVisible.value = false
-    } catch {
-      message.error(t('candidates.set.decision.failed'))
+      await loadItems()
+    } catch (error) {
+      message.error(
+        isAxiosError<ApiError>(error)
+          ? buildErrorDisplayMessage(error)
+          : t('candidates.set.decision.failed')
+      )
     } finally {
       submittingDecision.value = false
     }

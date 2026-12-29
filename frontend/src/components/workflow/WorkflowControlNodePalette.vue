@@ -41,7 +41,7 @@ const controlNodes = computed(() => ADDABLE_WORKFLOW_CONTROL_NODE_TYPES.map((typ
 <style scoped lang="less">
 @import '@/assets/styles/variables.less';
 
-.workflow-control-library { display: grid; gap: @spacing-xs; padding: @spacing-sm; border-top: 1px solid @border-color-light; }
+.workflow-control-library { flex-shrink: 0; display: grid; gap: @spacing-xs; padding: @spacing-sm; border-top: 1px solid @border-color-light; }
 .rail-kicker { display: block; margin-bottom: @spacing-xs; color: @text-color-light-tertiary; font-size: @font-size-xs; font-weight: 800; letter-spacing: 0; text-transform: uppercase; }
 .control-node-actions { display: grid; gap: @spacing-xs; }
 .control-node-button { display: grid; gap: 2px; padding: @spacing-sm; border: 1px solid @border-color-hover; border-left: 4px solid @warning-color; border-radius: @border-radius-sm; background: @bg-elevated; color: @text-color-light-primary; text-align: left; cursor: pointer; }

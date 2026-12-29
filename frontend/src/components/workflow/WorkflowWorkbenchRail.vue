@@ -142,6 +142,7 @@
   }
 
   .canvas-preset-selector {
+    flex-shrink: 0;
     padding: @spacing-md;
     border-bottom: 1px solid @border-color-light;
   }
@@ -161,11 +162,14 @@
   }
 
   .canvas-node-list {
+    flex: 0 0 auto;
     display: grid;
     gap: @spacing-xs;
+    min-height: 120px;
     max-height: 260px;
     padding: @spacing-sm;
-    overflow: auto;
+    overflow-y: auto;
+    border-bottom: 1px solid @border-color-light;
   }
 
   .canvas-node-item {
@@ -207,6 +211,7 @@
   }
 
   .workflow-status-summary {
+    flex-shrink: 0;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: @spacing-xs;

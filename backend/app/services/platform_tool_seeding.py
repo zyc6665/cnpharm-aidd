@@ -1113,26 +1113,27 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
                 continue
             existing.append(spec.slug)
             continue
-        if (
-            spec.slug in TOOLCHAIN_SLUGS
-            and spec.status == "draft"
-            and row[2] == "draft"
-        ):
-            # 无已验证镜像时不改写已有 draft 版本，避免每次启动都新建 placeholder 版本。
-            existing.append(spec.slug)
-            continue
         if _is_up_to_date(bind, spec, row):
             existing.append(spec.slug)
             continue
+        is_draft_toolchain_refresh = (
+            spec.slug in TOOLCHAIN_SLUGS
+            and spec.status == "draft"
+            and row[2] == "draft"
+        )
         # 已存在但版本/契约落后：原地更新，不重复建行。
+        # 无已验证镜像的 draft toolchain 仅原地刷新 config/契约，不新建 placeholder 版本行。
         _update_tool(
             bind,
             spec,
             tool_id=str(row[0]),
-            # 版本号变化（镜像摘要变化）时新建版本，旧版本行保持不可变。
             version_id=(
                 str(row[1])
-                if row[1] and (existing_version_number == spec.version or spec.slug not in TOOLCHAIN_SLUGS)
+                if row[1] and (
+                    is_draft_toolchain_refresh
+                    or existing_version_number == spec.version
+                    or spec.slug not in TOOLCHAIN_SLUGS
+                )
                 else None
             ),
             owner_id=resolved_owner,

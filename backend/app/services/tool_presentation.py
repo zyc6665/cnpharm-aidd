@@ -352,12 +352,24 @@ def build_validated_tool_contract(tool: Tool) -> dict:
         if config.get("type") == "builtin":
             pass
         else:
+            tool_config_for_validation = dict(config)
+            manifest = tool_config_for_validation.get("tool_package_manifest")
+            if isinstance(manifest, dict):
+                if not isinstance(tool_config_for_validation.get("input_schema"), dict):
+                    params_schema = manifest.get("parameters_schema")
+                    if isinstance(params_schema, dict):
+                        tool_config_for_validation["input_schema"] = params_schema
+                if not isinstance(tool_config_for_validation.get("output_schema"), dict):
+                    out_schema = manifest.get("output_schema")
+                    tool_config_for_validation["output_schema"] = (
+                        out_schema if isinstance(out_schema, dict) else {"type": "object"}
+                    )
             validation_payload = {
                 "name": tool.name,
                 "slug": tool.slug,
                 "description": tool.description or "",
                 "version": current_version.version,
-                "tool_config": config,
+                "tool_config": tool_config_for_validation,
             }
             try:
                 validate_tool_import_config(validation_payload)

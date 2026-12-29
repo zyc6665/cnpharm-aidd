@@ -1071,3 +1071,55 @@ async def test_existing_k8s_gpu_lddm_is_preserved_and_not_overwritten(
     assert refreshed.config["resource_profile"] == "gpu-large"
     assert refreshed.config["runtime"]["entrypoint"] == existing_config["runtime"]["entrypoint"]
     assert refreshed.config["tool_package_source"] == existing_config["tool_package_source"]
+
+
+@pytest.mark.asyncio
+async def test_draft_toolchain_refreshes_schema_in_place_without_creating_new_version(
+    seed_db, monkeypatch
+) -> None:
+    """draft 状态的 toolchain 工具在代码契约更新后应原地刷新 schema，且不新建版本行。"""
+    db, _ = seed_db
+    admin = await _add_admin(db)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+
+    tool = Tool(
+        slug="rdkit-properties",
+        name="RDKit 描述符计算",
+        status="draft",
+        is_public=False,
+        owner_id=admin.id,
+    )
+    db.add(tool)
+    await db.flush()
+    stale_ver = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0+oldstale",
+        changelog="stale draft",
+        config={"type": "k8s_job", "seed_managed": True, "tool_package_manifest": {"parameters_schema": {"type": "object", "properties": {}}}},
+        is_active=True,
+    )
+    db.add(stale_ver)
+    await db.flush()
+    tool.current_version_id = stale_ver.id
+    await db.commit()
+
+    tool_id = tool.id
+    stale_ver_id = stale_ver.id
+    await seed_platform_tools(db)
+    await db.commit()
+    db.expire_all()
+
+    versions = list(
+        (await db.execute(select(ToolVersion).where(ToolVersion.tool_id == tool_id))).scalars().all()
+    )
+    assert len(versions) == 1
+    assert versions[0].id == stale_ver_id
+    refreshed_props = (
+        versions[0].config.get("tool_package_manifest", {}).get("parameters_schema", {}).get("properties", {})
+    )
+    assert "enable_filter" in refreshed_props
+    assert "max_mw" in refreshed_props
+    refreshed_tool = (await db.execute(select(Tool).where(Tool.id == tool_id))).scalar_one()
+    assert refreshed_tool.status == "draft"
+    assert refreshed_tool.is_public is False

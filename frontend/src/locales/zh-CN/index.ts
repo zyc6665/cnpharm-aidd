@@ -1915,15 +1915,15 @@ export default {
       tabCandidates: '候选分子（{count}）',
       tabCandidateSets: '候选集批次（{count}）',
       filters: {
-        keywordPlaceholder: '按名称 / 编号 / SMILES / 序列搜索',
-        setKeywordPlaceholder: '搜索候选集名称或说明',
+        keywordPlaceholder: '当前页按名称 / 编号 / SMILES 搜索',
+        setKeywordPlaceholder: '当前页搜索候选集名称或说明',
         typePlaceholder: '全部分子类型',
         sourcePlaceholder: '全部来源',
         sortNewest: '最新创建',
         sortScoreAsc: '得分升序（对接优）',
         sortScoreDesc: '得分降序（高分优）',
         reset: '重置筛选',
-        filteredCount: '当前展示 {shown} / {total} 条'
+        filteredCount: '本页筛选 {shown} / {pageCount}（总计 {total} 条）'
       }
     }
   },
