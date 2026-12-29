@@ -55,3 +55,10 @@ class ProjectMemberUpdate(BaseModel):
     role: Literal["editor", "runner", "viewer"]
 
     model_config = ConfigDict(extra="forbid")
+
+
+class ProjectOwnerTransfer(BaseModel):
+    target_membership_id: str = Field(min_length=1, max_length=64)
+    previous_owner_role: Literal["editor", "viewer"] = "editor"
+
+    model_config = ConfigDict(extra="forbid")

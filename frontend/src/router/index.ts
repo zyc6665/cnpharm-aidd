@@ -411,6 +411,13 @@ const routes: RouteRecordRaw[] = [
       }
     ]
   },
+  // 3D 结构对比工作台（侧栏独立入口）
+  {
+    path: '/viewer',
+    name: 'StructureViewer',
+    component: () => import('@/views/viewer/StructureWorkbench.vue'),
+    meta: { title: 'viewer.title', requiresAuth: true }
+  },
   // 错误页面
   {
     path: '/403',
