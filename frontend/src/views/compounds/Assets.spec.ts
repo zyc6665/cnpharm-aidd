@@ -652,7 +652,9 @@ describe('Assets 数据空间产物重命名', () => {
     expect(wrapper.text()).toContain('3.59 MB')
     const toggleBtn = wrapper.find('[data-testid="assets-files-toggle-md-traj:traj-v1"]')
     expect(toggleBtn.exists()).toBe(true)
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
     await toggleBtn.trigger('click')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('[data-testid="assets-files-list-md-traj:traj-v1"]').exists()).toBe(true)
     await wrapper.find('[data-testid="assets-file-download-md-traj:traj-v1-trajectory_dcd"]').trigger('click')
     expect(downloadSpy).toHaveBeenCalledWith({
@@ -670,5 +672,50 @@ describe('Assets 数据空间产物重命名', () => {
     downloadSpy.mockClear()
     await vinaDownloadBtn!.trigger('click')
     expect(downloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('大体积产物按 GB 展示，且 summary_json.empty_file=true 时亦禁用下载并显示空文件标签', async () => {
+    const bigTraj = makeArtifact({
+      id: 'big-traj',
+      name: 'long_trajectory',
+      artifact_type: 'md_trajectory',
+      latest_version: {
+        id: 'big-v1',
+        version: 1,
+        filename: 'long.dcd',
+        size_bytes: 1_610_612_736, // 1.50 GB
+        sha256: '1'.repeat(64),
+        status: 'available',
+        source_task_id: null,
+        created_at: '2026-12-10T00:00:00Z',
+      },
+    })
+    const flaggedEmpty = makeArtifact({
+      id: 'flagged-empty',
+      name: 'empty_by_summary',
+      artifact_type: 'ligand_structure',
+      latest_version: {
+        id: 'flagged-v1',
+        version: 1,
+        filename: 'empty.sdf',
+        size_bytes: 12,
+        summary_json: { empty_file: true },
+        sha256: '2'.repeat(64),
+        status: 'available',
+        source_task_id: null,
+        created_at: '2026-12-10T00:00:00Z',
+      },
+    })
+    api.getAllProjectArtifacts.mockResolvedValue({
+      data: { items: [bigTraj, flaggedEmpty], total: 2 },
+    })
+
+    const wrapper = await mountLoadedAssets()
+    expect(wrapper.text()).toContain('1.50 GB')
+    const emptySection = wrapper.find('[data-testid="assets-subsection-manual-small_molecule"]')
+    expect(emptySection.find('[data-testid="assets-empty-file-tag"]').exists()).toBe(true)
+    const downloadBtn = emptySection.findAll('button').find(btn => btn.text().includes('common.download'))
+    expect(downloadBtn).toBeDefined()
+    expect(downloadBtn!.attributes('disabled')).toBeDefined()
   })
 })
