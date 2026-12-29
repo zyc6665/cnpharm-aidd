@@ -518,4 +518,55 @@ describe('ProjectOverview', () => {
       wrapper.findAll('a').some(link => (link.attributes('href') ?? '').includes('version_id=ver-2'))
     ).toBe(false)
   })
+
+  it('真实后端 run_report（无 @1 后缀）复用链接跳转到结果详情而非来源工具', async () => {
+    const base = overview.artifacts[0]!
+    const reportVersion = {
+      ...base.latest_version,
+      id: 'ver-report',
+      version: 1,
+      filename: 'report.json',
+      source_task_id: 'task-gromacs',
+      files: [
+        {
+          id: 'file-report',
+          role: 'primary',
+          file_id: 'file-report',
+          is_primary: true,
+          sort_order: 0,
+          download_url: '/api/v1/artifacts/artifact-report/versions/ver-report/files/primary/download'
+        }
+      ]
+    }
+    const reportArtifact = {
+      ...base,
+      id: 'artifact-report',
+      artifact_type: 'run_report',
+      semantic_type: 'run_report',
+      standard_type: 'run_report',
+      standard_version: 1,
+      name: 'report',
+      source_task_id: 'task-gromacs',
+      latest_version: reportVersion,
+      latest_version_id: 'ver-report',
+      versions: [reportVersion]
+    }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, artifacts: 1 },
+        artifacts: [reportArtifact],
+        tasks: [{ ...overview.tasks[0]!, id: 'task-gromacs', tool_id: 'tool-md', tool_slug: 'gromacs-md' }]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [reportArtifact] }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const link = wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]')
+    expect(link.attributes('href')).toBe('/projects/project-1/results/task-gromacs')
+  })
 })

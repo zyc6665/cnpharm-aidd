@@ -555,6 +555,7 @@ export default {
       runCurrentNode: 'Run Current Node',
       reset: 'Reset',
       selectToolFirst: 'Select a real tool before configuring this node',
+      toolUnavailable: 'Tool "{slug}" is not published or currently unavailable; its parameter form cannot be loaded',
       standardArtifactDescription: 'Standard artifact type: {artifactType}',
       upstreamNodeFallback: 'Upstream node'
     },

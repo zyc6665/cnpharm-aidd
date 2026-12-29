@@ -79,7 +79,7 @@
 
       <a-empty
         v-else
-        :description="t('workflow.nodeRun.selectToolFirst')"
+        :description="emptyNodeDescription"
       />
     </a-spin>
   </section>
@@ -161,6 +161,13 @@
       getToolDetail: async toolId => (await getToolDetail(toolId)).data,
     },
     onMissingTool: clearNodeRunFormState,
+  })
+
+  const emptyNodeDescription = computed(() => {
+    if (props.selectedToolSlug && (props.availableTools?.length ?? 0) > 0 && !selectedTool.value) {
+      return t('workflow.nodeRun.toolUnavailable', { slug: props.selectedToolSlug })
+    }
+    return t('workflow.nodeRun.selectToolFirst')
   })
 
   const inputSurface = computed(() => resolveWorkflowNodeRunInputSurface({
