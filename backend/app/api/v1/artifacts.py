@@ -57,6 +57,7 @@ from app.services.molecule_standardization import (
 )
 from app.services.project_access import load_project_membership, require_project_role
 from app.services.domain_targets import sync_structures_from_artifact_rename
+from app.storage.base import is_missing_object_error
 from app.storage.factory import get_storage_backend
 
 
@@ -106,6 +107,61 @@ def _extension(filename: str | None) -> str:
     if not filename or "." not in filename:
         return ""
     return "." + filename.rsplit(".", 1)[-1].lower()
+
+
+def _validate_expected_sha256(
+    version: ArtifactVersion,
+    expected_sha256: str | None,
+) -> None:
+    if expected_sha256 is None:
+        return
+    actual = (getattr(version, "sha256", None) or "").strip().lower()
+    if actual != expected_sha256.strip().lower():
+        raise HTTPException(
+            status_code=409,
+            detail="下载校验和不匹配：expected_sha256 与版本 sha256 不一致",
+        )
+
+
+async def _ensure_storage_object_exists(storage, storage_key: str) -> None:
+    """在发送响应头之前确认主文件对象仍存在，避免流式阶段才炸 500。"""
+    get_info = getattr(storage, "get_info", None)
+    if callable(get_info):
+        try:
+            info = await get_info(storage_key)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Artifact 版本文件不存在") from exc
+        except Exception as exc:
+            if is_missing_object_error(exc):
+                raise HTTPException(
+                    status_code=404, detail="Artifact 版本文件不存在"
+                ) from exc
+            raise
+        if info is None:
+            raise HTTPException(status_code=404, detail="Artifact 版本文件不存在")
+        return
+    exists = getattr(storage, "exists", None)
+    if callable(exists):
+        try:
+            found = await exists(storage_key)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Artifact 版本文件不存在") from exc
+        except Exception as exc:
+            if is_missing_object_error(exc):
+                raise HTTPException(
+                    status_code=404, detail="Artifact 版本文件不存在"
+                ) from exc
+            raise
+        if not found:
+            raise HTTPException(status_code=404, detail="Artifact 版本文件不存在")
+
+
+def _download_response_headers(version: ArtifactVersion) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    sha256 = getattr(version, "sha256", None)
+    if sha256:
+        headers["X-Checksum-Sha256"] = str(sha256)
+    return headers
 
 
 def _audit_artifact_download(
@@ -649,6 +705,7 @@ async def update_artifact(
 async def download_artifact_version(
     artifact_id: str,
     version_id: str,
+    expected_sha256: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     storage=Depends(get_artifact_storage),
@@ -682,6 +739,8 @@ async def download_artifact_version(
     ):
         raise HTTPException(status_code=404, detail="Artifact 版本不存在")
 
+    _validate_expected_sha256(version, expected_sha256)
+    await _ensure_storage_object_exists(storage, version.storage_key)
     _audit_artifact_download(
         current_user=current_user,
         artifact=artifact,
@@ -691,21 +750,24 @@ async def download_artifact_version(
         file_size=version.size_bytes,
         role="primary",
     )
+    headers = _download_response_headers(version)
     if _should_presign(version.filename, version.size_bytes):
         url = await storage.get_url(
             version.storage_key, expires_in=PRESIGN_EXPIRES_SECONDS
         )
-        return RedirectResponse(url=url, status_code=302)
+        return RedirectResponse(url=url, status_code=302, headers=headers)
+    headers["Content-Disposition"] = content_disposition(version.filename)
     return StreamingResponse(
         storage.open_stream(version.storage_key),
         media_type=version.content_type or "application/octet-stream",
-        headers={"Content-Disposition": content_disposition(version.filename)},
+        headers=headers,
     )
 
 
 @router.get("/artifacts/versions/{version_id}/download")
 async def download_artifact_version_by_id(
     version_id: str,
+    expected_sha256: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     storage=Depends(get_artifact_storage),
@@ -744,6 +806,8 @@ async def download_artifact_version_by_id(
     ):
         raise HTTPException(status_code=404, detail="Artifact 版本不存在")
 
+    _validate_expected_sha256(version, expected_sha256)
+    await _ensure_storage_object_exists(storage, version.storage_key)
     _audit_artifact_download(
         current_user=current_user,
         artifact=artifact,
@@ -753,15 +817,17 @@ async def download_artifact_version_by_id(
         file_size=version.size_bytes,
         role="primary",
     )
+    headers = _download_response_headers(version)
     if _should_presign(version.filename, version.size_bytes):
         url = await storage.get_url(
             version.storage_key, expires_in=PRESIGN_EXPIRES_SECONDS
         )
-        return RedirectResponse(url=url, status_code=302)
+        return RedirectResponse(url=url, status_code=302, headers=headers)
+    headers["Content-Disposition"] = content_disposition(version.filename)
     return StreamingResponse(
         storage.open_stream(version.storage_key),
         media_type=version.content_type or "application/octet-stream",
-        headers={"Content-Disposition": content_disposition(version.filename)},
+        headers=headers,
     )
 
 

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from urllib.parse import quote
 from typing import Any
 
 from sqlalchemy import inspect
 
+from app.common.time import utcnow
 from app.files.file_records import is_file_usable
 from app.models.artifacts import Artifact, ArtifactVersionFile
 
@@ -16,6 +18,7 @@ def artifact_data(
     *,
     include_versions: bool = False,
 ) -> dict[str, Any]:
+    latest_version = getattr(artifact, "latest_version", None)
     data = {
         "id": artifact.id,
         "project_id": artifact.project_id,
@@ -25,10 +28,14 @@ def artifact_data(
         "standard_version": artifact.standard_version,
         "name": artifact.name,
         "description": artifact.description,
-        "latest_version": version_data(
-            artifact.latest_version,
-            artifact_id=artifact.id,
+        # latest_version_id 允许为空（历史/异常资产），不能假设指针一定有目标。
+        "latest_version": (
+            version_data(latest_version, artifact_id=artifact.id)
+            if latest_version is not None
+            else None
         ),
+        "source_task_id": getattr(artifact, "source_task_id", None),
+        "latest_version_id": getattr(artifact, "latest_version_id", None),
         "deduplicated": bool(getattr(artifact, "deduplicated", False)),
         "created_at": artifact.created_at,
         "updated_at": artifact.updated_at,
@@ -46,6 +53,14 @@ def version_data(
     *,
     artifact_id: str | None = None,
 ) -> dict[str, Any]:
+    files_state = _version_files_state(version)
+    files: list[dict] = []
+    if artifact_id:
+        files = _version_files_data(
+            artifact_id=artifact_id,
+            version=version,
+            available_links=files_state["available_links"],
+        )
     return {
         "id": version.id,
         "version": version.version,
@@ -65,9 +80,14 @@ def version_data(
         # 轻量版本对象；真实 ORM 实例恒有这两列。
         "source_task_id": getattr(version, "source_task_id", None),
         "source_attempt_id": getattr(version, "source_attempt_id", None),
-        "files": _version_files_data(artifact_id=artifact_id, version=version)
-        if artifact_id
-        else [],
+        "files": files,
+        # 不可用关联文件数 + 版本整体文件状态，避免前端把 files: [] 一律当成「没有文件」。
+        "missing_file_count": files_state["missing_file_count"],
+        "file_status": _version_file_status(
+            version,
+            available_count=len(files_state["available_links"]),
+            missing_file_count=files_state["missing_file_count"],
+        ),
     }
 
 
@@ -166,21 +186,97 @@ def _version_file_data(
     }
 
 
+def _is_relationship_unloaded(instance: Any, name: str) -> bool:
+    """Return whether ``instance.<name>`` is a pending async lazy load.
+
+    Accessing such a relationship raises ``MissingGreenlet``; response projection
+    must stay safe even if a caller did not eager-load it.
+    """
+    try:
+        state = inspect(instance)
+    except Exception:
+        return False
+    unloaded = getattr(state, "unloaded", None)
+    return bool(unloaded) and name in unloaded
+
+
+def _file_link_is_usable(file_link: Any) -> bool:
+    if _is_relationship_unloaded(file_link, "file"):
+        return False
+    file_record = getattr(file_link, "file", None)
+    return file_record is not None and is_file_usable(file_record)
+
+
+def _version_files_state(version: Any) -> dict[str, Any]:
+    """Collect usable/unusable file links without triggering lazy loads."""
+    if _is_relationship_unloaded(version, "files"):
+        return {
+            "loaded": False,
+            "available_links": [],
+            "missing_file_count": 0,
+        }
+    links = list(getattr(version, "files", None) or [])
+    available_links: list[Any] = []
+    missing_file_count = 0
+    for file_link in links:
+        if _file_link_is_usable(file_link):
+            available_links.append(file_link)
+        else:
+            missing_file_count += 1
+    return {
+        "loaded": True,
+        "available_links": available_links,
+        "missing_file_count": missing_file_count,
+    }
+
+
+def _version_file_status(
+    version: Any,
+    *,
+    available_count: int,
+    missing_file_count: int,
+) -> str:
+    if getattr(version, "status", None) != "available":
+        return "unavailable"
+    expires_at = getattr(version, "expires_at", None)
+    if expires_at is not None:
+        current = utcnow()
+        if getattr(expires_at, "tzinfo", None) is not None:
+            expires_at = expires_at.astimezone(UTC).replace(tzinfo=None)
+        if expires_at <= current:
+            return "expired"
+    if missing_file_count > 0 and available_count == 0:
+        # 有关联行但全部不可用：元数据在、角色文件不可读。
+        return "missing"
+    if (
+        available_count == 0
+        and missing_file_count == 0
+        and not str(getattr(version, "storage_key", "") or "").strip()
+    ):
+        # 既没有角色文件关联，也没有主文件 storage_key：确实没有任何可读文件。
+        return "missing"
+    # 主文件下载走 storage_key，不依赖 ArtifactVersionFile；只要 storage_key 仍在，
+    # 没有角色关联行的历史/直传版本依然是可用的。
+    return "available"
+
+
 def _version_files_data(
     *,
     artifact_id: str | None,
     version: Any,
+    available_links: list[Any] | None = None,
 ) -> list[dict]:
-    if not artifact_id or "files" in inspect(version).unloaded:
+    if not artifact_id:
         return []
+    if available_links is None:
+        available_links = _version_files_state(version)["available_links"]
     return [
         _version_file_data(
             artifact_id=artifact_id,
             version_id=version.id,
             file_link=file_link,
         )
-        for file_link in version.files
-        if file_link.file is not None and is_file_usable(file_link.file)
+        for file_link in available_links
     ]
 
 
