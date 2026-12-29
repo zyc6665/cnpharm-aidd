@@ -129,7 +129,9 @@ async def list_tools(
         query = query.join(ToolFavorite, ToolFavorite.tool_id == Tool.id).where(
             ToolFavorite.user_id == current_user.id
         )
-    if not is_admin:
+    if not is_admin or view == "public":
+        # 公开工具目录（含管理员查看「公开工具」页签）只暴露已发布的公开/平台工具，
+        # 避免混入已废弃的 builtin-* 旧行或尚未发布验证的 draft 工具。
         query = query.where(Tool.status == ToolStatus.PUBLISHED.value)
         query = query.where(
             or_(
@@ -139,6 +141,9 @@ async def list_tools(
         )
     elif status:
         query = query.where(Tool.status == status)
+    else:
+        # 管理员未指定 status/view 时默认隐藏已废弃工具，仍可通过 ?status=deprecated 显式查看。
+        query = query.where(Tool.status != ToolStatus.DEPRECATED.value)
     if category:
         query = query.where(
             or_(
