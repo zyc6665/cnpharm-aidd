@@ -246,9 +246,10 @@ def test_prepare_protein_extracts_ligand_skips_buffer_and_water_with_sdf(tmp_pat
     assert meta["is_primary"] is True
     assert meta["center"] == {"x": 11.333, "y": 0.333, "z": 0.0}
     assert result.report["steps"]["extract_ligands"] is True
-    # 本机安装了 RDKit 时会自动生成 extracted_ligand.sdf
-    assert "ligand_sdf" in result.files
-    assert result.files["ligand_sdf"].path.stat().st_size > 0
+    # 存在 obabel 时会自动生成保留真实键级的 extracted_ligand.sdf
+    if engine.shutil.which("obabel"):
+        assert "ligand_sdf" in result.files
+        assert result.files["ligand_sdf"].path.stat().st_size > 0
 
 
 def test_prepare_protein_can_disable_extract_ligands(tmp_path, monkeypatch):
@@ -296,7 +297,7 @@ def test_prepare_protein_keeps_ligand_pdb_when_sdf_conversion_fails(tmp_path, mo
     monkeypatch.setattr(
         engine,
         "_try_convert_ligand_pdb_to_sdf",
-        lambda pdb_path, sdf_path: "模拟 SDF 转换失败（已保留无损 PDB）",
+        lambda pdb_path, sdf_path: (False, "模拟 SDF 转换失败（已保留无损 PDB）"),
     )
 
     result = engine.prepare_protein(

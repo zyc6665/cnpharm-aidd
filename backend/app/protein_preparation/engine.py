@@ -341,25 +341,15 @@ def _is_extractable_ligand_resname(res_name: str) -> bool:
     return True
 
 
-def _try_convert_ligand_pdb_to_sdf(pdb_path: Path, sdf_path: Path) -> str | None:
-    """尝试将拆出的配体 PDB 转为 SDF；失败时返回原因，不影响主任务与无损 PDB。"""
-    try:
-        from rdkit import Chem
+def _try_convert_ligand_pdb_to_sdf(pdb_path: Path, sdf_path: Path) -> tuple[bool, str | None]:
+    """将拆出的配体 PDB 转为保留真实键级（芳香/双/三键）的 SDF。
 
-        mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=False, sanitize=True)
-        if mol is None:
-            mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=False, sanitize=False)
-        if mol is not None and mol.GetNumAtoms() > 0:
-            writer = Chem.SDWriter(str(sdf_path))
-            try:
-                writer.write(mol)
-            finally:
-                writer.close()
-            if sdf_path.exists() and sdf_path.stat().st_size > 0:
-                return None
-    except Exception:
-        pass
-
+    返回 ``(created, warning)``：
+    - 优先使用 Open Babel 根据 3D 几何推断键级（PDB CONECT 不含键级信息，直接用 RDKit
+      ``MolFromPDBFile`` 会把芳香环/炔基全降成单键，严重污染下游 ADMET/对接）；
+    - 无 ``obabel`` 时仅在 RDKit ``DetermineBondOrders`` 成功恢复键级后才写出 SDF；
+    - 若无法可靠恢复键级，则宁可跳过 SDF 并给出告警，绝不输出「全单键假分子」。
+    """
     obabel = shutil.which("obabel")
     if obabel:
         result = subprocess.run(
@@ -369,11 +359,40 @@ def _try_convert_ligand_pdb_to_sdf(pdb_path: Path, sdf_path: Path) -> str | None
             check=False,
         )
         if result.returncode == 0 and sdf_path.exists() and sdf_path.stat().st_size > 0:
-            return None
-        detail = (result.stderr or result.stdout or "obabel 转换失败").strip()
-        return f"共晶配体 SDF 转换失败（已保留无损 PDB）：{detail}"
+            try:
+                from rdkit import Chem
 
-    return "未安装 RDKit / obabel，未生成 extracted_ligand.sdf（已保留无损 PDB）"
+                check_mol = Chem.MolFromMolFile(str(sdf_path), removeHs=False, sanitize=True)
+                if check_mol is None:
+                    return True, "extracted_ligand.sdf 已由 Open Babel 生成，但 RDKit 价态校验未通过，建议复核"
+            except Exception:
+                pass
+            return True, None
+        detail = (result.stderr or result.stdout or "obabel 转换失败").strip()
+        return False, f"共晶配体 SDF 转换失败（已保留无损 PDB）：{detail}"
+
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdDetermineBonds
+
+        mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=False, sanitize=False)
+        if mol is not None and mol.GetNumAtoms() > 0:
+            Chem.SanitizeMol(
+                mol,
+                Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES,
+            )
+            rdDetermineBonds.DetermineBondOrders(mol, charge=0)
+            writer = Chem.SDWriter(str(sdf_path))
+            try:
+                writer.write(mol)
+            finally:
+                writer.close()
+            if sdf_path.exists() and sdf_path.stat().st_size > 0:
+                return True, None
+    except Exception as exc:
+        return False, f"未安装 obabel 且 RDKit 自动推断键级失败（已保留无损 PDB）：{exc}"
+
+    return False, "未安装 obabel，无法可靠恢复配体键级，已跳过 SDF 生成（已保留无损 PDB）"
 
 
 def extract_ligands_from_pdb(
@@ -481,14 +500,14 @@ def extract_ligands_from_pdb(
     }
     warnings: list[str] = []
     ligand_sdf = output_dir / "extracted_ligand.sdf"
-    sdf_warning = _try_convert_ligand_pdb_to_sdf(ligand_pdb, ligand_sdf)
-    if sdf_warning is None and ligand_sdf.exists() and ligand_sdf.stat().st_size > 0:
+    sdf_created, sdf_warning = _try_convert_ligand_pdb_to_sdf(ligand_pdb, ligand_sdf)
+    if sdf_created and ligand_sdf.exists() and ligand_sdf.stat().st_size > 0:
         extracted_files["ligand_sdf"] = PreparedProteinFile(
             role="ligand_sdf",
             path=ligand_sdf,
             content_type="chemical/x-mdl-sdfile",
         )
-    elif sdf_warning:
+    if sdf_warning:
         warnings.append(sdf_warning)
 
     return metadata_list, extracted_files, warnings
