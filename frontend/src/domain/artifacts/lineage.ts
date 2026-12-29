@@ -202,9 +202,9 @@ export function computeLineageSummary(graph: ArtifactLineageGraph): LineageSumma
       mismatches.push({ field, declared, actual })
     }
   }
-  // 旧 `lineage_edges` 语义是「lineage 行数」，正常情况下应等于 derived_from 边数；
-  // 若存在因端点缺失被丢弃的行，两者会不一致，需要显式暴露。
-  compare('lineage_edges', derivedFromEdges)
+  // `lineage_edges` 统计全部 ArtifactLineage 关系行（包含 derived_from 与 describes 等其他关系），
+  // 若存在因端点缺失被丢弃的行，两者仍会不一致，需要显式暴露。
+  compare('lineage_edges', derivedFromEdges + otherEdges)
   compare('derived_from_edges', derivedFromEdges)
   compare('produced_by_edges', producedByEdges)
   compare('has_version_edges', hasVersionEdges)

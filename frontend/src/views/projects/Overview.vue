@@ -528,14 +528,21 @@
 
   function buildReuseVersionLink(artifact: TypedArtifact, version: ArtifactVersion): string {
     const sourceTaskId = version.source_task_id?.trim()
-    const sourceTask = sourceTaskId
-      ? overview.value?.tasks.find(task => task.id === sourceTaskId)
-      : undefined
-    const toolTarget = sourceTask?.tool_slug?.trim() || sourceTask?.tool_id?.trim()
     const params = new URLSearchParams()
     params.set('project_id', projectId.value)
     params.set('artifact_id', artifact.id)
     params.set('version_id', version.id)
+    // 报告产物（如 report.json）不可作为计算工具输入，直接跳转对应结果详情页，避免误跳回来源工具（如 gromacs-md）。
+    if (artifact.semantic_type === 'run_report@1') {
+      if (sourceTaskId) {
+        return `/projects/${encodeURIComponent(projectId.value)}/results/${encodeURIComponent(sourceTaskId)}`
+      }
+      return `/projects/${encodeURIComponent(projectId.value)}/assets?${params.toString()}`
+    }
+    const sourceTask = sourceTaskId
+      ? overview.value?.tasks.find(task => task.id === sourceTaskId)
+      : undefined
+    const toolTarget = sourceTask?.tool_slug?.trim() || sourceTask?.tool_id?.trim()
     if (toolTarget) {
       return `/tools/${encodeURIComponent(toolTarget)}?${params.toString()}`
     }

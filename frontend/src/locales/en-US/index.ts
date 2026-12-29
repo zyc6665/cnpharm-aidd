@@ -2104,7 +2104,8 @@ export default {
         workflowNodes: 'Workflow nodes',
         derivedFrom: 'Direct derivations (derived_from)',
         totalEdges: 'All relation edges',
-        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}',
+        otherEdges: 'other {count}'
       },
       anomaly: {
         dangling: '{count} dangling relation edges (missing endpoint node)',

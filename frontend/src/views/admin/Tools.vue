@@ -281,10 +281,28 @@ function isLegacyTool(tool: Tool): boolean {
   return !config.k8s_image && !config.image
 }
 
+function formatResourceProfileObject(obj: Record<string, unknown>): string {
+  const parts: string[] = []
+  if (typeof obj.tier === 'string' && obj.tier) parts.push(obj.tier)
+  if (obj.cpu != null && obj.cpu !== '') parts.push(`${obj.cpu} vCPU`)
+  if (obj.memory_gb != null && obj.memory_gb !== '') parts.push(`${obj.memory_gb} GB`)
+  if (obj.gpu_required) parts.push('GPU')
+  return parts.join(' · ')
+}
+
 function resourceProfile(tool: Tool): string {
   const config = configOf(tool)
-  const profile = config.k8s_resource_profile ?? config.resource_profile
-  if (typeof profile === 'string' && profile) return profile
+  const manifest = config.tool_package_manifest as Record<string, unknown> | undefined
+  const rawProfile =
+    config.k8s_resource_profile ??
+    config.resource_profile ??
+    manifest?.resource_profile ??
+    tool.contract?.resource_profile
+  if (typeof rawProfile === 'string' && rawProfile) return rawProfile
+  if (rawProfile && typeof rawProfile === 'object' && !Array.isArray(rawProfile)) {
+    const formatted = formatResourceProfileObject(rawProfile as Record<string, unknown>)
+    if (formatted) return formatted
+  }
   const parts: string[] = []
   if (config.cpu_limit != null && config.cpu_limit !== '') parts.push(`${config.cpu_limit} vCPU`)
   if (typeof config.memory_limit === 'string' && config.memory_limit) parts.push(config.memory_limit)

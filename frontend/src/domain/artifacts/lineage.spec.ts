@@ -198,6 +198,37 @@ describe('computeLineageSummary', () => {
     expect(summary.danglingEdges).toBe(1)
     expect(summary.hasAnomaly).toBe(true)
   })
+
+  it('lineage_edges 包含 describes 等非 derived_from 关系边时不应误报 mismatch', () => {
+    const base = makeGraph()
+    const versionIds = base.nodes.filter(n => n.kind === 'version').map(n => n.id)
+    const graph = makeGraph({
+      edges: [
+        ...base.edges,
+        { id: 'e-desc-1', source: versionIds[0]!, target: versionIds[1]!, kind: 'describes' },
+      ],
+      summary: {
+        artifacts: 1,
+        versions: 3,
+        tasks: 3,
+        workflow_nodes: 1,
+        lineage_edges: 3,
+        derived_from_edges: 2,
+        produced_by_edges: 3,
+        has_version_edges: 3,
+        runs_task_edges: 1,
+        total_edges: 10,
+        dangling_edges: 0,
+      },
+    })
+
+    const summary = computeLineageSummary(graph)
+
+    expect(summary.derivedFromEdges).toBe(2)
+    expect(summary.otherEdges).toBe(1)
+    expect(summary.mismatches).toEqual([])
+    expect(summary.hasAnomaly).toBe(false)
+  })
 })
 
 describe('resolveVersionProvenance', () => {
