@@ -65,10 +65,29 @@ describe('workflow canvas presets reference deployed tools', () => {
     expect(dangling).toEqual([])
   })
 
-  it('靶点制备与 MD/自由能模板已登记', () => {
+  it('仅保留 3 条主预置模板并带可编辑默认参数', () => {
     const ids = WORKFLOW_CANVAS_PRESETS.map((preset) => preset.id)
-    expect(ids).toContain('target-preparation-template')
-    expect(ids).toContain('md-free-energy-template')
+    expect(ids).toEqual([
+      'aidd-template',
+      'fragment-template-docking-template',
+      'library-admet-screening-template',
+    ])
+
+    const fragmentPreset = WORKFLOW_CANVAS_PRESETS[1]!
+    const templateDockingNode = fragmentPreset.nodes.find((n) => n.id === 'tool-template-docking')
+    expect(templateDockingNode?.recommendedToolSlug).toBe('gnina-docking')
+    expect(templateDockingNode?.defaultParameters).toMatchObject({
+      mode: 'template_dock',
+      core_rmsd_cutoff: 2.0,
+    })
+
+    const libraryPreset = WORKFLOW_CANVAS_PRESETS[2]!
+    const rdkitNode = libraryPreset.nodes.find((n) => n.id === 'tool-rdkit-properties')
+    expect(rdkitNode?.defaultParameters).toMatchObject({
+      enable_filter: true,
+      max_mw: 500,
+      max_logp: 5,
+    })
   })
 
   it('每个预置模板的节点卡片（420x340）互不重叠', () => {

@@ -32,6 +32,7 @@ export interface WorkflowCanvasNode {
   producedOutputTypes?: WorkflowArtifactSemanticType[]
   inputArtifactSlots?: ArtifactInputSlot[]
   outputArtifactSlots?: ArtifactOutputSlot[]
+  defaultParameters?: Record<string, unknown>
   expression?: WorkflowConditionExpression
   over?: string
   max_parallelism?: number

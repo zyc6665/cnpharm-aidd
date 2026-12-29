@@ -334,12 +334,39 @@ export function useWorkflowCanvas(input: {
     targetNodeTitle: formatKey(action.targetNodeTitle)
   })))
 
+  function cloneDefaultParameters(params: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(params).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? [...value] : value
+      ])
+    )
+  }
+
+  function seedPresetDefaultParameters(preset: ReturnType<typeof getWorkflowCanvasPresetById>) {
+    if (!preset) {
+      return
+    }
+    for (const node of preset.nodes) {
+      if (!node.defaultParameters) {
+        continue
+      }
+      if (node.id in workflowStore.nodeFormDrafts) {
+        continue
+      }
+      workflowStore.setNodeFormDraft(node.id, cloneDefaultParameters(node.defaultParameters))
+    }
+  }
+
+  watch(activeCanvasPreset, preset => seedPresetDefaultParameters(preset), { immediate: true })
+
   function handleCanvasPresetChange(canvasPresetId: unknown) {
     if (typeof canvasPresetId !== 'string') {
       return
     }
 
     workflowStore.setCanvasPreset(canvasPresetId)
+    seedPresetDefaultParameters(getWorkflowCanvasPresetById(canvasPresetId))
   }
 
   function countNodesByStatus(status: ReturnType<typeof resolveWorkflowCanvasNodeStatus>) {
@@ -617,7 +644,9 @@ export function useWorkflowCanvas(input: {
       artifact_input_slots: node.inputArtifactSlots ?? [],
       artifact_inputs: buildArtifactInputsForNode(node.id),
       artifact_outputs: node.outputArtifactSlots ?? [],
-      params: workflowStore.nodeFormDrafts[node.id] ?? {},
+      params:
+        workflowStore.nodeFormDrafts[node.id] ??
+        (node.defaultParameters ? cloneDefaultParameters(node.defaultParameters) : {}),
       position: node.position
     }
   }

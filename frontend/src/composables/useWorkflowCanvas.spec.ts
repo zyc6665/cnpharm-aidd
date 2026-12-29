@@ -337,30 +337,27 @@ describe('useWorkflowCanvas', () => {
     ])
   })
 
-  it('配体链路预设保存时应保留标准 Artifact slot 绑定', () => {
+  it('分子库 ADMET 筛选预设保存时应保留标准 Artifact slot 绑定与默认筛选参数', () => {
     const canvas = mountCanvasHarness()
-    canvas.workflowStore.setCanvasPreset('ligand-admet-template')
+    canvas.handleCanvasPresetChange('library-admet-screening-template')
 
     const definition = canvas.buildCurrentWorkflowDefinition()
     const nodesById = new Map(definition.nodes.map(node => [node.id, node]))
 
-    expect(nodesById.get('input-ligand')).toMatchObject({ kind: 'input', type: 'input' })
-    expect(nodesById.get('input-ligand')?.tool_slug).toBeUndefined()
-    expect(nodesById.get('tool-sdf-to-smiles')).toMatchObject({
-      tool_slug: 'sdf-to-smiles-csv',
-      artifact_input_slots: [{ name: 'ligand', type: 'ligand_structure@1', required: true }],
-      artifact_inputs: { ligand: 'node:tool-ligand-preparation:ligand' },
-      artifact_outputs: [
-        { name: 'molecules', type: 'molecule_table@1', cardinality: 'one', required: true },
-      ],
-    })
+    expect(nodesById.get('input-molecule-table')).toMatchObject({ kind: 'input', type: 'input' })
+    expect(nodesById.get('input-molecule-table')?.tool_slug).toBeUndefined()
     expect(nodesById.get('tool-rdkit-properties')).toMatchObject({
       tool_slug: 'rdkit-properties',
-      artifact_inputs: { molecules: 'node:tool-sdf-to-smiles:molecules' },
+      artifact_inputs: { molecules: 'workflow_input:molecule_table@1' },
       artifact_outputs: [
         { name: 'properties', type: 'molecule_table@1', cardinality: 'one', required: true },
         { name: 'report', type: 'run_report@1', cardinality: 'one', required: false },
       ],
+      params: expect.objectContaining({
+        enable_filter: true,
+        max_mw: 500,
+        max_logp: 5,
+      }),
     })
     expect(nodesById.get('tool-molp-pc-admet')).toMatchObject({
       tool_slug: 'molp-pc-property-prediction',
@@ -369,9 +366,51 @@ describe('useWorkflowCanvas', () => {
         { name: 'properties', type: 'molecule_table@1', cardinality: 'one', required: true },
         { name: 'report', type: 'run_report@1', cardinality: 'one', required: true },
       ],
+      params: expect.objectContaining({
+        task_groups: ['Absorption', 'Distribution', 'Metabolism', 'Excretion', 'Toxicology'],
+      }),
     })
-    expect(nodesById.get('result-admet')).toMatchObject({ kind: 'result', type: 'result' })
-    expect(nodesById.get('result-admet')?.tool_slug).toBeUndefined()
+    expect(nodesById.get('tool-docking')).toMatchObject({
+      tool_slug: 'autodock-vina-docking',
+      artifact_inputs: expect.objectContaining({
+        protein_pdb: 'node:tool-protein-preparation:prepared_protein',
+        ligand_smiles: 'node:tool-molp-pc-admet:properties',
+      }),
+    })
+    expect(nodesById.get('result-summary')).toMatchObject({ kind: 'result', type: 'result' })
+    expect(nodesById.get('result-summary')?.tool_slug).toBeUndefined()
+
+    // 验证用户覆盖默认参数后不会被重新写回
+    canvas.workflowStore.setNodeFormDraft('tool-rdkit-properties', {
+      enable_filter: true,
+      max_mw: 420,
+    })
+    const updated = new Map(
+      canvas.buildCurrentWorkflowDefinition().nodes.map(node => [node.id, node])
+    )
+    expect(updated.get('tool-rdkit-properties')?.params).toMatchObject({
+      enable_filter: true,
+      max_mw: 420,
+    })
+  })
+
+  it('片段衍生与模板对接预设应默认启用 GNINA template_dock 并绑定共晶母核', () => {
+    const canvas = mountCanvasHarness()
+    canvas.handleCanvasPresetChange('fragment-template-docking-template')
+
+    const definition = canvas.buildCurrentWorkflowDefinition()
+    const nodesById = new Map(definition.nodes.map(node => [node.id, node]))
+
+    expect(nodesById.get('tool-template-docking')).toMatchObject({
+      tool_slug: 'gnina-docking',
+      params: expect.objectContaining({
+        mode: 'template_dock',
+        core_rmsd_cutoff: 2.0,
+      }),
+      artifact_inputs: expect.objectContaining({
+        protein_pdb: 'node:tool-protein-preparation:prepared_protein',
+      }),
+    })
   })
 
   it('可选输入槽没有连入边时不应强制生成 workflow_input 必填要求', () => {

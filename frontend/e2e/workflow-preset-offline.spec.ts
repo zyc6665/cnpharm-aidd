@@ -63,25 +63,36 @@ async function installWorkflowMocks(page: Page) {
   })
 }
 
-test('工作流页面可切换到配体结构到基础 ADMET 预设', async ({ page }) => {
+test('工作流预设严格保留 3 条主预设并可正常切换', async ({ page }) => {
   await installWorkflowMocks(page)
 
   await page.goto(`/projects/${projectId}/workflow`)
   await page.getByTestId('workflow-preset-select').click()
-  await page.getByTitle('配体结构到基础 ADMET').click()
 
-  await expect(page.getByRole('heading', { name: '配体结构到基础 ADMET' })).toBeVisible()
-  await expect(page.getByText('配体结构输入').first()).toBeVisible()
-  await expect(page.getByText('RDKit Properties').first()).toBeVisible()
+  await expect(page.getByTitle('自由画布')).toBeVisible()
+  await expect(page.getByTitle('从头设计与成药性评估')).toBeVisible()
+  await expect(page.getByTitle('片段衍生与模板对接')).toBeVisible()
+  await expect(page.getByTitle('分子库 ADMET 筛选与对接')).toBeVisible()
+
+  await expect(page.getByTitle('配体结构到基础 ADMET')).toHaveCount(0)
+  await expect(page.getByTitle('Protein PDB 到口袋预测')).toHaveCount(0)
+  await expect(page.getByTitle('PubChem 到基础 ADMET')).toHaveCount(0)
+
+  await page.getByTitle('分子库 ADMET 筛选与对接').click()
+  await expect(page.getByRole('heading', { name: '分子库 ADMET 筛选与对接' })).toBeVisible()
+  await expect(page.getByText('分子表输入').first()).toBeVisible()
+  await expect(page.getByText('RDKit 理化筛选').first()).toBeVisible()
   await expect(page.getByText('MolP-PC 基础 ADMET').first()).toBeVisible()
-  await expect(page.getByText('基础 ADMET 结果').first()).toBeVisible()
 })
 
-test('工作流预设不再包含联网抓取配体的流程', async ({ page }) => {
+test('片段衍生与模板对接预设包含 GNINA 模板约束对接节点', async ({ page }) => {
   await installWorkflowMocks(page)
 
   await page.goto(`/projects/${projectId}/workflow`)
   await page.getByTestId('workflow-preset-select').click()
+  await page.getByTitle('片段衍生与模板对接').click()
 
-  await expect(page.getByTitle('PubChem 到基础 ADMET')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '片段衍生与模板对接' })).toBeVisible()
+  await expect(page.getByText('片段衍生分子生成').first()).toBeVisible()
+  await expect(page.getByText('GNINA 模板约束对接').first()).toBeVisible()
 })
