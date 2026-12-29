@@ -6,6 +6,10 @@
     python scripts/split_mixed_artifacts.py --project-id <uuid> # 仅检查单个项目
     python scripts/split_mixed_artifacts.py --apply             # 单事务执行拆分与清洗
 
+执行前建议：
+- 生产或共享联调库执行 ``--apply`` 前，请先执行 ``pg_dump`` 备份（Windows Git Bash 请走 stdout
+  重定向，如 ``pg_dump ... > backup.dump``），并先用默认 ``--dry-run`` 核对输出。
+
 安全不变量：
 - 仅调整 ``artifact_versions.artifact_id`` 与连续 ``version`` 序号，**不改变任何
   ``artifact_versions.id``**，因此 ``artifact_lineage``、``artifact_version_files``
@@ -320,6 +324,8 @@ async def repair_mixed_artifacts(
                     await db.flush()
 
     if normalize_builtin_tool_names:
+        # 仅清洗已下架（deprecated）的历史内置工具：在役/已发布工具的展示名由平台播种或管理员维护，
+        # 可能包含人工定制名称，脚本不主动覆盖。
         tool_rows = list(
             (
                 await db.execute(
@@ -360,6 +366,10 @@ async def repair_mixed_artifacts(
 
 def _print_report(report: RepairReport, *, applied: bool) -> None:
     mode = "APPLIED" if applied else "DRY-RUN"
+    affected_projects = sorted(
+        {item.project_id for item in report.splits}
+        | {item.project_id for item in report.compacts}
+    )
     print(f"[{mode}] 扫描产物: {report.scanned_artifacts}")
     print(
         f"[{mode}] 发现串台产物: {report.mixed_artifacts}，"
@@ -368,6 +378,11 @@ def _print_report(report: RepairReport, *, applied: bool) -> None:
         f"重排跳号产物: {report.compacted_artifacts}，"
         f"规范化旧内置工具名: {report.renamed_tools}"
     )
+    if affected_projects:
+        summary_ids = ", ".join(pid[:8] for pid in affected_projects)
+        print(f"[{mode}] 受影响项目: {len(affected_projects)} ({summary_ids})")
+    else:
+        print(f"[{mode}] 受影响项目: 0")
     for item in report.splits:
         print(
             f"  [SPLIT] proj={item.project_id[:8]} src={item.original_artifact_id[:8]} "
@@ -410,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="实际写库（不传此参数则只做只读 dry-run 演练）",
+        help="实际写库（建议先执行 pg_dump 备份；不传此参数则只做只读 dry-run 演练）",
     )
     parser.add_argument(
         "--skip-compact-versions",
