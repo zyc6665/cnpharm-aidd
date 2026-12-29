@@ -6,7 +6,7 @@
 
     <AppPageHeader
       title="Artifact 谱系"
-      subtitle="追踪标准产物、版本、来源任务和 Workflow 节点关系"
+      subtitle="以选中版本为中心追溯直接上游、直接下游与来源任务归属"
     >
       <template #actions>
         <a-button :loading="loading" @click="load">刷新谱系</a-button>
@@ -24,12 +24,12 @@
     </a-alert>
 
     <a-skeleton v-if="loading && !graph" active :paragraph="{ rows: 8 }" />
-    <ArtifactLineageGraph v-else-if="graph" :graph="graph" />
+    <ArtifactLineageGraph v-else-if="graph" :graph="graph" :focus="focusQuery" />
   </main>
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, onMounted, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { getProjectArtifactLineage } from '@/api/artifacts'
   import ArtifactLineageGraph from '@/components/artifacts/ArtifactLineageGraph.vue'
@@ -37,6 +37,7 @@
   import ProjectViewSwitcher from '@/components/projects/ProjectViewSwitcher.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import { buildProjectDataViewTabs } from '@/domain/projects'
+  import type { LineageFocusQuery } from '@/domain/artifacts/lineage'
   import type { ArtifactLineageGraph as ArtifactLineageGraphData } from '@/types/artifacts'
 
   const route = useRoute()
@@ -45,6 +46,22 @@
   const graph = ref<ArtifactLineageGraphData | null>(null)
   const loading = ref(false)
   const lineageLoadError = ref(false)
+
+  function queryString(value: unknown): string | null {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (Array.isArray(value)) {
+      const first = value.find(item => typeof item === 'string' && item.trim())
+      return typeof first === 'string' ? first.trim() : null
+    }
+    return null
+  }
+
+  // 深链接：?taskId=&artifactId=&versionId=，由 ArtifactLineageGraph 自动定位版本。
+  const focusQuery = computed<LineageFocusQuery>(() => ({
+    taskId: queryString(route.query.taskId),
+    artifactId: queryString(route.query.artifactId),
+    versionId: queryString(route.query.versionId)
+  }))
 
   async function load() {
     if (!projectId.value) return
@@ -58,6 +75,12 @@
       loading.value = false
     }
   }
+
+  watch(projectId, (nextId, prevId) => {
+    if (!nextId || nextId === prevId) return
+    graph.value = null
+    void load()
+  })
 
   onMounted(() => {
     void load()

@@ -577,7 +577,7 @@ describe('ToolDetail run preparation preview', () => {
 
     await flushPromises()
 
-    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1')
+    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1', { include_versions: true })
     expect(wrapper.find('[data-testid="standard-artifact-select"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="standard-artifact-project-hint"]').exists()).toBe(false)
   })

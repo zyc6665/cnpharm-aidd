@@ -539,6 +539,7 @@ export default {
       resetZoom: '复位',
       fitView: '适配全部节点',
       connecting: '正在连接',
+      incompatibleEdge: '上游输出与目标节点输入类型不兼容，无法建立连线',
       freeFlowName: '未命名流程',
       freeFlowDescription: '从空白画布开始，自由组合工具节点与连线',
       freePresetName: '自由画布'
@@ -642,6 +643,7 @@ export default {
       primary: {
         runnableNodes: '有 {count} 个节点可运行',
         missingWorkflowInput: '请先补齐工作流输入',
+        missingRequiredParams: '请先填写节点必填参数',
         invalidToolContract: '部分工具契约不可执行，请先修复节点工具配置',
         invalidSemanticEdge: '部分连线无效，请先修复节点依赖关系',
         needsPreparationOrConversion: '存在标准产物需要准备或转换',
@@ -656,6 +658,10 @@ export default {
         missingWorkflowInput: {
           title: '缺少工作流输入',
           detail: '请先为 {semanticType} 选择可用文件。'
+        },
+        missingRequiredParams: {
+          title: '缺少必填参数',
+          detail: '请先在节点配置中填写必填参数：{semanticType}。'
         },
         waitingUpstream: {
           title: '等待上游产物',
@@ -920,6 +926,10 @@ export default {
       inputGeneratedLigand: {
         title: '候选分子输入',
         description: '复用历史生成分子或上传候选分子文件，用于下游评估。'
+      },
+      inputMoleculeTable: {
+        title: '分子表输入',
+        description: '上传或复用 SMILES / CSV 分子表，用于性质与 ADMET 预测。'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',
@@ -1565,6 +1575,36 @@ export default {
     artifactSummaryFocused: '右侧已定位到来源路径',
     artifactSummaryPending: '当前路径',
     noCompatibleArtifacts: '没有匹配当前输入格式的任务产物',
+    versionAvailability: {
+      selectVersion: '选择历史版本',
+      versionLabel: 'v{version}',
+      latest: '最新',
+      selectedVersion: '已选版本',
+      created: '创建 {time}',
+      expires: '过期 {time}',
+      noExpiry: '长期有效',
+      sourceTask: '任务 {id}',
+      sourceTaskMissing: '来源任务缺失',
+      available: '可用',
+      unavailable: '不可用',
+      prefillBlocked: '链接指定的产物版本当前不可用，已阻断绑定（不会自动改用其他版本）。',
+      versionBlocked: '该版本当前不可用，已阻断绑定：{reasons}',
+      reasonsSeparator: '；',
+      reasons: {
+        status_unavailable: '版本状态不是可用',
+        expired: '版本已过期',
+        file_missing: '版本文件缺失',
+        file_expired: '版本文件已过期',
+        file_unavailable: '版本文件不可用',
+        files_missing: '存在缺失文件',
+        no_readable_files: '没有可读文件',
+        missing_source_task: '来源任务为空',
+        type_mismatch: '产物类型与输入槽位不匹配',
+        artifact_not_found: '产物不存在或当前账号无权访问',
+        version_not_found: '指定版本不存在',
+        input_slot_not_found: '输入槽位不存在或不匹配'
+      }
+    },
     // 工具详情
     free: '免费',
     introduction: '工具介绍',
@@ -2000,6 +2040,94 @@ export default {
       runReport: '运行报告',
       dataset: '数据集',
       unknown: '其他产物'
+    },
+    lineage: {
+      summary: {
+        artifacts: '标准产物',
+        versions: '版本',
+        sourceTasks: '实际来源任务',
+        workflowNodes: 'Workflow 节点',
+        derivedFrom: '直接派生关系（derived_from）',
+        totalEdges: '全部关系边',
+        edgeBreakdown: '含 has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+      },
+      anomaly: {
+        dangling: '存在 {count} 条悬空关系边（端点节点缺失）',
+        mismatch: '摘要计数与实际关系边不一致（{count} 项）',
+        danglingTag: '悬空'
+      },
+      versionList: {
+        title: '版本选择',
+        searchPlaceholder: '搜索产物、版本或文件名',
+        empty: '没有匹配的版本',
+        latest: '最新',
+        noVersions: '暂无版本节点'
+      },
+      badges: {
+        fallback: '实体级来源回退',
+        unknown: '来源未知',
+        downloadBlocked: '不可下载'
+      },
+      detail: {
+        title: '当前版本详情',
+        latest: '最新版本',
+        artifact: '所属产物',
+        versionId: '版本 ID',
+        version: '版本号',
+        filename: '文件名',
+        type: '标准类型',
+        size: '大小',
+        createdAt: '创建时间',
+        expiresAt: '过期时间',
+        missingFiles: '缺失文件数',
+        download: '下载版本',
+        fallbackSource: '实体级来源回退：该版本没有版本级来源，沿用产物实体的来源任务，不能区分同产物的多任务产出。',
+        noSource: '来源未知（上传产物或历史数据）',
+        versionSource: '版本级来源：该版本记录了产出它的任务。'
+      },
+      upstream: {
+        title: '直接上游',
+        empty: '没有直接上游派生关系',
+        inputNote: '任务输入文件仅作为输入说明，不视为产物上游；不会按文件名、时间或项目推断来源。'
+      },
+      downstream: {
+        title: '直接下游',
+        empty: '没有直接下游派生关系'
+      },
+      provenance: {
+        title: '来源任务与工作流归属',
+        workflow: '工作流归属',
+        none: '未记录来源任务',
+        viewTask: '查看任务',
+        viewRun: '查看运行',
+        danglingTask: '来源任务节点缺失（task: {taskId}）'
+      },
+      downloadBlocked: {
+        missing: '文件缺失，无法下载',
+        expired: '版本已过期，无法下载',
+        unavailable: '文件不可用，无法下载'
+      },
+      expand: '展开全部（{count}）',
+      collapse: '收起',
+      fullGraph: {
+        toggle: '展开完整原始图与全部关系边（{nodes} 节点 / {edges} 边）',
+        hide: '收起完整原始图',
+        title: '完整原始图',
+        edgesTitle: '全部关系边（{count}）',
+        empty: '暂无 Artifact 谱系数据',
+        nodeGroups: {
+          artifact: '标准产物',
+          version: '版本',
+          task: '来源任务',
+          workflow_node: 'Workflow 节点'
+        }
+      },
+      edgeKinds: {
+        derived_from: '派生',
+        produced_by: '产出',
+        has_version: '版本归属',
+        runs_task: '运行任务'
+      }
     }
   },
   results: {
@@ -4890,7 +5018,15 @@ export default {
       workflow: '打开工作流画布',
       workflowHint: '用画布把多个工具串成自定义流程。',
       guided: '按流程引导',
-      guidedHint: '可从任意一步开始，也可以随时退出。'
+      guidedHint: '可从任意一步开始，也可以随时退出。',
+      reuseArtifactsTitle: '继续使用历史产物',
+      reuseArtifactsHint: '选择具体历史产物与版本继续使用工具，跳转时保留项目、产物与版本上下文。',
+      reuseLatest: '最新',
+      reuseOpenTool: '继续使用',
+      reuseOpenAssets: '在数据资产中查看',
+      reuseBlocked: '不可用：{reasons}',
+      reuseNoVersions: '暂无可继续使用的版本',
+      reuseVersionEntry: 'v{version} · {filename}'
     },
     pipeline: {
       shortcutsTitle: '直接使用工具',

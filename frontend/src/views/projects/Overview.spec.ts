@@ -206,7 +206,8 @@ describe('ProjectOverview', () => {
     expect(getProjectArtifacts).toHaveBeenCalledWith('project-1', {
       metadata_model_name: 'MolP-PC',
       page: 1,
-      page_size: 20
+      page_size: 20,
+      include_versions: true
     })
     expect(wrapper.text()).toContain('MolP-PC ADMET table')
     expect(wrapper.text()).not.toContain('EGFR pocket')
@@ -234,7 +235,8 @@ describe('ProjectOverview', () => {
     expect(getProjectArtifacts).toHaveBeenCalledWith('project-1', {
       standard_type: 'molecule_table',
       page: 1,
-      page_size: 20
+      page_size: 20,
+      include_versions: true
     })
   })
 
@@ -299,6 +301,7 @@ describe('ProjectOverview', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="project-continue-entry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="project-reusable-artifacts"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('从哪里开始')
     expect(wrapper.find('[data-testid="project-start-hint"]').text()).toContain('直接选工具')
     expect(wrapper.findAll('[data-testid^="project-tool-"]').length).toBe(7)
@@ -345,7 +348,8 @@ describe('ProjectOverview', () => {
     expect(wrapper.text()).toContain('EGFR structure B')
     expect(getProjectArtifacts).toHaveBeenCalledWith('project-1', {
       page: 1,
-      page_size: 20
+      page_size: 20,
+      include_versions: true
     })
   })
 
@@ -375,5 +379,143 @@ describe('ProjectOverview', () => {
     expect(artifactsLink.attributes('href')).toBe(
       '/projects/project-1?artifact_filter=recent#project-artifacts'
     )
+  })
+
+  it('U44 历史产物区按 latest 指针标记版本，并携带 project_id/artifact_id/version_id 跳转工具', async () => {
+    const base = overview.artifacts[0]!
+    const v1 = {
+      ...base.latest_version,
+      id: 'ver-1',
+      version: 1,
+      filename: 'egfr-pocket.pdb',
+      source_task_id: 'task-A',
+      files: [
+        {
+          id: 'file-1',
+          role: 'primary',
+          file_id: 'file-1',
+          is_primary: true,
+          sort_order: 0,
+          download_url: '/api/v1/artifacts/artifact-1/versions/ver-1/files/primary/download'
+        }
+      ]
+    }
+    const v2 = {
+      ...base.latest_version,
+      id: 'ver-2',
+      version: 2,
+      filename: 'egfr-pocket-v2.pdb',
+      source_task_id: 'task-B',
+      files: [
+        {
+          id: 'file-2',
+          role: 'primary',
+          file_id: 'file-2',
+          is_primary: true,
+          sort_order: 0,
+          download_url: '/api/v1/artifacts/artifact-1/versions/ver-2/files/primary/download'
+        }
+      ]
+    }
+    const multiArtifact = {
+      ...base,
+      latest_version: v1,
+      latest_version_id: 'ver-1',
+      versions: [v2, v1]
+    }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, artifacts: 1 },
+        artifacts: [multiArtifact],
+        tasks: [
+          { ...overview.tasks[0]!, id: 'task-A', tool_id: 'tool-1', tool_slug: 'lvpocket' },
+          { ...overview.tasks[0]!, id: 'task-B', tool_id: 'tool-2', tool_slug: 'boltz2' }
+        ]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [multiArtifact] }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="project-reusable-artifacts"]').exists()).toBe(true)
+    const v1Link = wrapper.find('[data-testid="project-reuse-version-artifact-1-ver-1"]')
+    const v2Link = wrapper.find('[data-testid="project-reuse-version-artifact-1-ver-2"]')
+    expect(v1Link.attributes('href')).toBe(
+      '/tools/lvpocket?project_id=project-1&artifact_id=artifact-1&version_id=ver-1'
+    )
+    expect(v2Link.attributes('href')).toBe(
+      '/tools/boltz2?project_id=project-1&artifact_id=artifact-1&version_id=ver-2'
+    )
+    // 最新标记只认 latest 指针（v1），不能按 max(version) 标到 v2。
+    expect(v1Link.text()).toContain('最新')
+    expect(v2Link.text()).not.toContain('最新')
+    // 产物列表下载同样指向 latest 指针版本。
+    expect(wrapper.find('a[href="/api/v1/artifacts/artifact-1/versions/ver-1/download"]').exists()).toBe(true)
+  })
+
+  it('U44 无来源任务工具线索时回退数据资产链接，不可用版本展示原因且不静默回退', async () => {
+    const base = overview.artifacts[0]!
+    const v1 = {
+      ...base.latest_version,
+      id: 'ver-1',
+      version: 1,
+      source_task_id: 'task-unknown',
+      files: [
+        {
+          id: 'file-1',
+          role: 'primary',
+          file_id: 'file-1',
+          is_primary: true,
+          sort_order: 0,
+          download_url: '/api/v1/artifacts/artifact-1/versions/ver-1/files/primary/download'
+        }
+      ]
+    }
+    const expiredV2 = {
+      ...base.latest_version,
+      id: 'ver-2',
+      version: 2,
+      source_task_id: 'task-unknown',
+      expires_at: '2020-01-01T00:00:00Z',
+      files: []
+    }
+    const multiArtifact = {
+      ...base,
+      latest_version: v1,
+      latest_version_id: 'ver-1',
+      versions: [expiredV2, v1]
+    }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, artifacts: 1 },
+        artifacts: [multiArtifact],
+        tasks: []
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [multiArtifact] }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const v1Link = wrapper.find('[data-testid="project-reuse-version-artifact-1-ver-1"]')
+    expect(v1Link.attributes('href')).toBe(
+      '/projects/project-1/assets?project_id=project-1&artifact_id=artifact-1&version_id=ver-1'
+    )
+    expect(v1Link.text()).toContain('最新')
+
+    const blocked = wrapper.find('[data-testid="project-reuse-version-artifact-1-ver-2-blocked"]')
+    expect(blocked.exists()).toBe(true)
+    expect(blocked.text()).toContain('版本已过期')
+    expect(wrapper.find('[data-testid="project-reuse-version-artifact-1-ver-2"]').exists()).toBe(false)
+    expect(
+      wrapper.findAll('a').some(link => (link.attributes('href') ?? '').includes('version_id=ver-2'))
+    ).toBe(false)
   })
 })

@@ -1,6 +1,7 @@
 import { get, patch, post } from './request'
 import type { ApiResponse } from '@/types/api'
 import type {
+  ArtifactCompatibleToolsResponse,
   ArtifactLineageGraph,
   ArtifactListResponse,
   ArtifactUploadInput,
@@ -154,4 +155,19 @@ export const buildArtifactVersionDownloadUrl = (
   versionId: string
 ): string => {
   return `/api/v1/artifacts/${artifactId}/versions/${versionId}/download`
+}
+
+/**
+ * G18：查询某个产物版本可被哪些下游工具消费（反向查询）。
+ * 不传 `versionId` 时后端取 `latest_version`；空版本会返回 404。
+ */
+export const getCompatibleToolsForArtifact = (
+  artifactId: string,
+  versionId?: string
+): Promise<ApiResponse<ArtifactCompatibleToolsResponse>> => {
+  const params = versionId ? { version_id: versionId } : undefined
+  return get<ArtifactCompatibleToolsResponse, { version_id?: string }>(
+    `/artifacts/${encodeURIComponent(artifactId)}/compatible-tools`,
+    params
+  )
 }

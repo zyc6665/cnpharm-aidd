@@ -540,6 +540,7 @@ export default {
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
       connecting: 'Connecting',
+      incompatibleEdge: 'Incompatible output and input artifact types',
       freeFlowName: 'Untitled Flow',
       freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
       freePresetName: 'Free Canvas'
@@ -643,6 +644,7 @@ export default {
       primary: {
         runnableNodes: '{count} node(s) ready to run',
         missingWorkflowInput: 'Complete workflow inputs first',
+        missingRequiredParams: 'Fill in required node parameters first',
         invalidToolContract: 'Some tool contracts are not executable; fix node tools first',
         invalidSemanticEdge: 'Some links are invalid; fix node dependencies first',
         needsPreparationOrConversion: 'Some standard artifacts need preparation or conversion',
@@ -657,6 +659,10 @@ export default {
         missingWorkflowInput: {
           title: 'Missing workflow input',
           detail: 'Select an available file for semantic input {semanticType} before continuing.'
+        },
+        missingRequiredParams: {
+          title: 'Missing required parameters',
+          detail: 'Fill in the required node parameters before running: {semanticType}.'
         },
         waitingUpstream: {
           title: 'Waiting for upstream artifact',
@@ -922,6 +928,10 @@ export default {
       inputGeneratedLigand: {
         title: 'Generated Molecule Input',
         description: 'Reuse historical generated molecules or upload candidate molecules for downstream evaluation.'
+      },
+      inputMoleculeTable: {
+        title: 'Molecule Table Input',
+        description: 'Upload or reuse a SMILES / CSV molecule table for property and ADMET prediction.'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',
@@ -1576,6 +1586,37 @@ export default {
     artifactSummaryFocused: 'Path Focused from Panel',
     artifactSummaryPending: 'Current Path',
     noCompatibleArtifacts: 'No task artifact matches this input format',
+    versionAvailability: {
+      selectVersion: 'Select historical version',
+      versionLabel: 'v{version}',
+      latest: 'Latest',
+      selectedVersion: 'Selected version',
+      created: 'Created {time}',
+      expires: 'Expires {time}',
+      noExpiry: 'No expiry',
+      sourceTask: 'Task {id}',
+      sourceTaskMissing: 'Source task missing',
+      available: 'Available',
+      unavailable: 'Unavailable',
+      prefillBlocked:
+        'The artifact version specified in the link is unavailable. Binding has been blocked (no automatic fallback to another version).',
+      versionBlocked: 'This version is unavailable and has been blocked: {reasons}',
+      reasonsSeparator: '; ',
+      reasons: {
+        status_unavailable: 'Version status is not available',
+        expired: 'Version has expired',
+        file_missing: 'Version file is missing',
+        file_expired: 'Version file has expired',
+        file_unavailable: 'Version file is unavailable',
+        files_missing: 'Some files are missing',
+        no_readable_files: 'No readable file',
+        missing_source_task: 'Source task is empty',
+        type_mismatch: 'Artifact type does not match the input slot',
+        artifact_not_found: 'Artifact does not exist or is not accessible',
+        version_not_found: 'The specified version does not exist',
+        input_slot_not_found: 'Input slot does not exist or does not match'
+      }
+    },
     // Tool detail
     free: 'Free',
     introduction: 'Introduction',
@@ -2016,6 +2057,94 @@ export default {
       runReport: 'Run report',
       dataset: 'Dataset',
       unknown: 'Other artifact'
+    },
+    lineage: {
+      summary: {
+        artifacts: 'Standard artifacts',
+        versions: 'Versions',
+        sourceTasks: 'Actual source tasks',
+        workflowNodes: 'Workflow nodes',
+        derivedFrom: 'Direct derivations (derived_from)',
+        totalEdges: 'All relation edges',
+        edgeBreakdown: 'has_version {hasVersion} · produced_by {producedBy} · runs_task {runsTask} · derived_from {derivedFrom}'
+      },
+      anomaly: {
+        dangling: '{count} dangling relation edges (missing endpoint node)',
+        mismatch: 'Summary counts disagree with actual relation edges ({count} items)',
+        danglingTag: 'dangling'
+      },
+      versionList: {
+        title: 'Versions',
+        searchPlaceholder: 'Search artifact, version or filename',
+        empty: 'No matching versions',
+        latest: 'Latest',
+        noVersions: 'No version nodes'
+      },
+      badges: {
+        fallback: 'Entity-level source fallback',
+        unknown: 'Unknown source',
+        downloadBlocked: 'Download unavailable'
+      },
+      detail: {
+        title: 'Selected version',
+        latest: 'Latest version',
+        artifact: 'Artifact',
+        versionId: 'Version ID',
+        version: 'Version',
+        filename: 'Filename',
+        type: 'Standard type',
+        size: 'Size',
+        createdAt: 'Created at',
+        expiresAt: 'Expires at',
+        missingFiles: 'Missing files',
+        download: 'Download version',
+        fallbackSource: 'Entity-level source fallback: this version has no version-level source and falls back to the artifact source task, so multiple producing tasks cannot be distinguished.',
+        noSource: 'Unknown source (uploaded artifact or legacy data)',
+        versionSource: 'Version-level source: this version records the task that produced it.'
+      },
+      upstream: {
+        title: 'Direct upstream',
+        empty: 'No direct upstream derivation',
+        inputNote: 'Task input files are shown as inputs only and are never treated as artifact upstream; source is never guessed from filename, time or project.'
+      },
+      downstream: {
+        title: 'Direct downstream',
+        empty: 'No direct downstream derivation'
+      },
+      provenance: {
+        title: 'Source task & workflow attribution',
+        workflow: 'Workflow attribution',
+        none: 'No source task recorded',
+        viewTask: 'View task',
+        viewRun: 'View run',
+        danglingTask: 'Source task node missing (task: {taskId})'
+      },
+      downloadBlocked: {
+        missing: 'File missing — download unavailable',
+        expired: 'Version expired — download unavailable',
+        unavailable: 'File unavailable — download unavailable'
+      },
+      expand: 'Show all ({count})',
+      collapse: 'Collapse',
+      fullGraph: {
+        toggle: 'Show full raw graph and all relation edges ({nodes} nodes / {edges} edges)',
+        hide: 'Hide full raw graph',
+        title: 'Full raw graph',
+        edgesTitle: 'All relation edges ({count})',
+        empty: 'No artifact lineage data',
+        nodeGroups: {
+          artifact: 'Standard artifacts',
+          version: 'Versions',
+          task: 'Source tasks',
+          workflow_node: 'Workflow nodes'
+        }
+      },
+      edgeKinds: {
+        derived_from: 'derived_from',
+        produced_by: 'produced_by',
+        has_version: 'has_version',
+        runs_task: 'runs_task'
+      }
     }
   },
   results: {
@@ -4925,7 +5054,16 @@ export default {
       workflow: 'Open workflow canvas',
       workflowHint: 'Chain multiple tools into a custom workflow on the canvas.',
       guided: 'Guided flow',
-      guidedHint: 'Start from any step and exit at any time.'
+      guidedHint: 'Start from any step and exit at any time.',
+      reuseArtifactsTitle: 'Continue with historical artifacts',
+      reuseArtifactsHint:
+        'Pick a specific historical artifact version to continue with a tool; links keep project, artifact, and version context.',
+      reuseLatest: 'Latest',
+      reuseOpenTool: 'Continue',
+      reuseOpenAssets: 'Open in data assets',
+      reuseBlocked: 'Unavailable: {reasons}',
+      reuseNoVersions: 'No version is currently reusable',
+      reuseVersionEntry: 'v{version} · {filename}'
     },
     pipeline: {
       shortcutsTitle: 'Use a tool directly',

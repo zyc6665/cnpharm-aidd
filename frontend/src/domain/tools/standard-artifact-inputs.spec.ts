@@ -5,11 +5,21 @@ import {
   buildStandardInputBindings,
   buildStandardInputBindingsFromFileFields,
   buildStandardInputUploadsFromFileFields,
+  evaluateArtifactVersionEligibility,
   filterCompatibleProjectArtifacts,
+  findArtifactVersion,
+  formatSourceTaskShortId,
+  getArtifactLatestVersion,
+  getArtifactVersions,
   getStandardInputAccept,
   hasConcreteStandardInputUploadSelection,
   hasStandardInputFileFieldBindings,
+  isArtifactVersionLatest,
+  listArtifactVersionEligibility,
   missingRequiredStandardInputSlots,
+  parseArtifactVersionQuery,
+  resolveArtifactLatestVersionId,
+  resolveArtifactVersionPrefill,
   resolveStandardInputFileFieldBindings,
   resolveStandardInputRunState,
   resolveToolPackageParameterSchema,
@@ -445,5 +455,211 @@ describe('standard artifact tool inputs', () => {
         threshold: { type: 'number', title: 'Threshold', default: 0.5 },
       },
     })
+  })
+
+  it('U44 resolves the latest version by pointer instead of max(version)', () => {
+    const v1 = {
+      ...makeArtifact().latest_version,
+      id: 'version-1',
+      version: 1,
+      files: [{ id: 'f1', role: 'primary', file_id: 'file-1', is_primary: true, sort_order: 0, download_url: '/download/1' }],
+    }
+    const v2 = {
+      ...makeArtifact().latest_version,
+      id: 'version-2',
+      version: 2,
+      files: [{ id: 'f2', role: 'primary', file_id: 'file-2', is_primary: true, sort_order: 0, download_url: '/download/2' }],
+    }
+    const artifact = makeArtifact({
+      latest_version: v1,
+      versions: [v1, v2],
+    }) as TypedArtifact & { latest_version_id: string }
+    artifact.latest_version_id = 'version-1'
+
+    expect(resolveArtifactLatestVersionId(artifact)).toBe('version-1')
+    expect(getArtifactLatestVersion(artifact)?.id).toBe('version-1')
+    expect(isArtifactVersionLatest(artifact, v1)).toBe(true)
+    expect(isArtifactVersionLatest(artifact, v2)).toBe(false)
+    // 展示顺序可以按版本号倒序，但「最新」标记只认指针。
+    expect(getArtifactVersions(artifact).map(version => version.id)).toEqual(['version-2', 'version-1'])
+    expect(
+      listArtifactVersionEligibility({ artifact }).filter(entry => entry.eligibility.isLatest)
+    ).toEqual([expect.objectContaining({ version: v1 })])
+  })
+
+  it('U44 evaluates strict version eligibility reasons', () => {
+    const base = makeArtifact()
+    const expired = {
+      ...base.latest_version,
+      id: 'version-expired',
+      expires_at: '2020-01-01T00:00:00Z',
+    }
+    const missingFileStatus = {
+      ...base.latest_version,
+      id: 'version-missing',
+      file_status: 'missing' as const,
+    }
+    const emptyFiles = {
+      ...base.latest_version,
+      id: 'version-empty',
+      files: [],
+    }
+    const primaryFlag = {
+      ...base.latest_version,
+      id: 'version-primary',
+      files: [],
+      has_primary_file: true,
+    }
+    const missingCount = {
+      ...base.latest_version,
+      id: 'version-count',
+      missing_file_count: 1,
+    }
+    const partialFiles = {
+      ...base.latest_version,
+      id: 'version-partial',
+      files: [
+        { id: 'f1', role: 'primary', file_id: 'file-1', is_primary: true, sort_order: 0, download_url: '/download/1', file_status: 'missing' },
+        { id: 'f2', role: 'report', file_id: 'file-2', is_primary: false, sort_order: 1, download_url: '/download/2' },
+      ],
+    }
+
+    expect(
+      evaluateArtifactVersionEligibility({ version: { ...base.latest_version, status: 'processing' } })
+    ).toMatchObject({ available: false, reasons: ['status_unavailable'] })
+    expect(evaluateArtifactVersionEligibility({ version: expired }).reasons).toEqual(['expired'])
+    expect(evaluateArtifactVersionEligibility({ version: missingFileStatus }).reasons).toEqual(['file_missing'])
+    expect(evaluateArtifactVersionEligibility({ version: emptyFiles }).reasons).toEqual(['no_readable_files'])
+    // 有主文件可用标志时，空 files 不视为缺失。
+    expect(evaluateArtifactVersionEligibility({ version: primaryFlag }).available).toBe(true)
+    expect(evaluateArtifactVersionEligibility({ version: missingCount }).reasons).toEqual(['files_missing'])
+    expect(evaluateArtifactVersionEligibility({ version: partialFiles }).available).toBe(true)
+    // 上传类产物（没有任何来源任务版本）不因 source_task_id 缺失被阻断。
+    expect(evaluateArtifactVersionEligibility({ version: base.latest_version }).available).toBe(true)
+    expect(
+      evaluateArtifactVersionEligibility({ version: base.latest_version, requireSourceTask: true }).reasons
+    ).toEqual(['missing_source_task'])
+  })
+
+  it('U44 filters artifacts by any eligible version and keeps task-provenance gaps blocked', () => {
+    const slot = { name: 'protein', type: 'protein_structure@1', required: true } as const
+    const v1 = {
+      ...makeArtifact().latest_version,
+      id: 'version-1',
+      version: 1,
+      source_task_id: 'task-A',
+      files: [{ id: 'f1', role: 'primary', file_id: 'file-1', is_primary: true, sort_order: 0, download_url: '/download/1' }],
+    }
+    const v2Missing = {
+      ...makeArtifact().latest_version,
+      id: 'version-2',
+      version: 2,
+      source_task_id: null,
+      files: [],
+    }
+    const artifact = makeArtifact({
+      latest_version: v2Missing,
+      versions: [v1, v2Missing],
+    })
+
+    expect(filterCompatibleProjectArtifacts(slot, [artifact]).map(item => item.id)).toEqual(['artifact-1'])
+    expect(
+      evaluateArtifactVersionEligibility({ artifact, version: v2Missing }).reasons
+    ).toEqual(['no_readable_files', 'missing_source_task'])
+    expect(evaluateArtifactVersionEligibility({ artifact, version: v1 }).available).toBe(true)
+  })
+
+  it('U44 binds an explicitly selected historical version id into task input bindings', () => {
+    const artifact = makeArtifact({
+      versions: [
+        { ...makeArtifact().latest_version, id: 'version-1', version: 1 },
+        { ...makeArtifact().latest_version, id: 'version-2', version: 2 },
+      ],
+    })
+    expect(buildStandardInputBindings({ protein: artifact }, { protein: 'version-2' })).toEqual({
+      protein: 'version-2',
+    })
+    expect(buildStandardInputBindings({ protein: artifact })).toEqual({ protein: 'version-1' })
+    expect(
+      resolveStandardInputRunState({
+        slots: [{ name: 'protein', type: 'protein_structure@1', required: true }],
+        fileFieldBindings: {},
+        selectedArtifacts: {},
+        selectedStandardArtifacts: { protein: artifact },
+        selectedStandardVersionIds: { protein: 'version-2' },
+        hasUpload: () => false,
+      }).inputBindings
+    ).toEqual({ protein: 'version-2' })
+  })
+
+  it('U44 resolves URL prefill without silently falling back to another version', () => {
+    const v1 = {
+      ...makeArtifact().latest_version,
+      id: 'version-1',
+      version: 1,
+      source_task_id: 'task-A',
+      files: [{ id: 'f1', role: 'primary', file_id: 'file-1', is_primary: true, sort_order: 0, download_url: '/download/1' }],
+    }
+    const v2 = {
+      ...makeArtifact().latest_version,
+      id: 'version-2',
+      version: 2,
+      source_task_id: 'task-B',
+      expires_at: '2020-01-01T00:00:00Z',
+    }
+    const artifact = makeArtifact({ latest_version: v1, versions: [v1, v2] })
+    const slots = [{ name: 'protein', type: 'protein_structure@1', required: true }] as const
+
+    expect(parseArtifactVersionQuery({
+      artifact_id: 'artifact-1',
+      versionId: 'version-2',
+      inputSlot: 'protein',
+    })).toEqual({ artifactId: 'artifact-1', versionId: 'version-2', inputSlot: 'protein' })
+
+    const eligible = resolveArtifactVersionPrefill({
+      query: { artifactId: 'artifact-1', versionId: 'version-1', inputSlot: 'protein' },
+      artifacts: [artifact],
+      slots,
+    })
+    expect(eligible.status).toBe('eligible')
+    expect(eligible.version?.id).toBe('version-1')
+    expect(eligible.eligibility?.isLatest).toBe(true)
+
+    const blocked = resolveArtifactVersionPrefill({
+      query: { artifactId: 'artifact-1', versionId: 'version-2', inputSlot: 'protein' },
+      artifacts: [artifact],
+      slots,
+    })
+    expect(blocked.status).toBe('blocked')
+    expect(blocked.version?.id).toBe('version-2')
+    expect(blocked.reasons).toEqual(['expired'])
+
+    const missingVersion = resolveArtifactVersionPrefill({
+      query: { artifactId: 'artifact-1', versionId: 'version-404', inputSlot: 'protein' },
+      artifacts: [artifact],
+      slots,
+    })
+    expect(missingVersion.status).toBe('blocked')
+    expect(missingVersion.version).toBeUndefined()
+    expect(missingVersion.reasons).toEqual(['version_not_found'])
+
+    const missingArtifact = resolveArtifactVersionPrefill({
+      query: { artifactId: 'artifact-404', versionId: 'version-1' },
+      artifacts: [artifact],
+      slots,
+    })
+    expect(missingArtifact.status).toBe('blocked')
+    expect(missingArtifact.reasons).toEqual(['artifact_not_found'])
+
+    const mismatch = resolveArtifactVersionPrefill({
+      query: { artifactId: 'artifact-1', versionId: 'version-1' },
+      artifacts: [artifact],
+      slots: [{ name: 'ligand', type: 'ligand_structure@1', required: true }],
+    })
+    expect(mismatch.status).toBe('blocked')
+    expect(mismatch.reasons).toEqual(['type_mismatch'])
+
+    expect(findArtifactVersion(artifact, 'version-2')?.id).toBe('version-2')
+    expect(formatSourceTaskShortId('task-ABCDEFGH')).toBe('task-ABC')
   })
 })

@@ -143,7 +143,7 @@
               :node-statuses="nodeStatuses"
               :node-positions="workflowStore.nodePositionById"
               :task-by-node="workflowStore.taskByNode"
-              :artifacts="artifactsStore.items"
+              :artifacts="effectiveArtifacts"
               @select-node="workflowStore.setActiveNode"
               @configure-node="handleConfigureWorkflowNode"
               @move-node="workflowStore.moveNode"
@@ -155,14 +155,14 @@
             </template>
 
             <template #right>
-              <WorkflowResultsSidebar>
+              <WorkflowResultsSidebar v-model:active-tab="rightSidebarActiveTab">
                 <template #node>
                   <WorkflowNodeInspector
                     ref="workflowNodeInspector"
                     :node="activeNode"
                     :project-id="routeProjectId"
                     :template="editableCanvasPreset"
-                    :artifacts="artifactsStore.items"
+                    :artifacts="effectiveArtifacts"
                     :task-by-node="workflowStore.taskByNode"
                     :available-tools="availableWorkflowTools"
                     :status="activeNode ? nodeStatuses[activeNode.id] : 'idle'"
@@ -258,9 +258,11 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useRoute, useRouter } from 'vue-router'
+  import type { ArtifactFile } from '@/types/models'
+  import { buildArtifactVersionDownloadUrl } from '@/api/artifacts'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import WorkflowArtifactPanel from '@/components/workflow/WorkflowArtifactPanel.vue'
@@ -302,6 +304,8 @@
   const workflowStore = useWorkflowStore()
   const workflowDefinitionsStore = useWorkflowDefinitionsStore()
   const workflowNodeInspector = ref<{ focusConfiguration: () => void } | null>(null)
+  const rightSidebarActiveTab = ref('node')
+  const projectScopedArtifacts = ref<ArtifactFile[]>([])
 
   workflowStore.normalizeSessionShape()
 
@@ -352,7 +356,10 @@
   } = useWorkflowCanvas({
     workflowStore,
     toolsStore,
-    artifactsStore
+    artifactsStore,
+    scopedArtifacts: computed(() =>
+      routeProjectId.value ? projectScopedArtifacts.value : artifactsStore.items
+    ),
   })
 
   const workflowToolsBySlug = computed(() => availableWorkflowTools.value.reduce<
@@ -400,6 +407,7 @@
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    projectWorkflowArtifacts,
     savedWorkflowOptions,
     selectedWorkflowInputFiles,
     artifactOptionsBySemanticType,
@@ -440,6 +448,44 @@
     labels: workflowPersistenceLabels
   })
 
+  // 项目路由下预览、推荐、预检与报告统一基于项目级资产列表，避免混入跨项目全局文件。
+  const effectiveArtifacts = computed<ArtifactFile[]>(() => {
+    if (!routeProjectId.value) {
+      return artifactsStore.items
+    }
+    return projectWorkflowArtifacts.value
+      .filter(artifact => artifact.latest_version?.id)
+      .map(artifact => {
+        const latest = artifact.latest_version
+        const semanticType = artifact.standard_type && artifact.standard_version
+          ? `${artifact.standard_type}@${artifact.standard_version}`
+          : artifact.semantic_type
+        return {
+          id: latest.id,
+          artifact_id: artifact.id,
+          artifact_version_id: latest.id,
+          filename: latest.filename || artifact.name,
+          size_bytes: latest.size_bytes ?? 0,
+          source_type: 'artifact',
+          download_url: buildArtifactVersionDownloadUrl(artifact.id, latest.id),
+          task_id: latest.source_task_id ?? '',
+          tool_id: '',
+          tool_name: '',
+          tool_slug: '',
+          semantic_type: semanticType,
+          created_at: latest.created_at || artifact.updated_at || artifact.created_at,
+        }
+      })
+  })
+
+  watch(
+    effectiveArtifacts,
+    (items) => {
+      projectScopedArtifacts.value = items
+    },
+    { immediate: true }
+  )
+
   const workflowPreflight = computed(() => {
     return buildWorkflowPreflight({
       template: editableCanvasPreset.value,
@@ -447,12 +493,13 @@
       readyNodeIds: readyToolNodeIds.value,
       requiredWorkflowInputs: workflowInputRequirements.value,
       selectedWorkflowInputFiles: selectedWorkflowInputFiles.value,
-      artifacts: artifactsStore.items,
+      artifacts: effectiveArtifacts.value,
       artifactBindingsByNode: workflowStore.artifactBindingsByNode,
       taskByNode: workflowStore.taskByNode,
       workflowRunNodeStates: workflowStore.activeWorkflowRun?.node_states,
       selectedToolByNode: workflowStore.selectedToolByNode,
       toolsBySlug: workflowToolsBySlug.value,
+      nodeFormDrafts: workflowStore.nodeFormDrafts,
       labels: workflowPreflightLabels.value
     })
   })
@@ -469,8 +516,11 @@
     setCanvasPreset(canvasPresetId)
   }
 
-  function handleConfigureWorkflowNode(nodeId: string) {
+  async function handleConfigureWorkflowNode(nodeId: string) {
     workflowStore.setActiveNode(nodeId)
+    rightWorkbenchCollapsed.value = false
+    rightSidebarActiveTab.value = 'node'
+    await nextTick()
     workflowNodeInspector.value?.focusConfiguration()
   }
 
@@ -505,7 +555,7 @@
       }
 
       await Promise.allSettled([
-        artifactsStore.fetchArtifacts({ page: 1, page_size: 100 }),
+        ...(projectId ? [] : [artifactsStore.fetchArtifacts({ page: 1, page_size: 100 })]),
         workflowDefinitionsStore.fetchWorkflowDefinitions(
           buildWorkflowDefinitionListParams(projectId)
         ),
