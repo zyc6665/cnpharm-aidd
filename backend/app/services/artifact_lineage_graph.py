@@ -35,17 +35,30 @@ def artifact_lineage_graph_data(
             task=task,
         )
 
+    dropped_lineage_rows = 0
     for lineage in lineages:
-        _add_lineage_edge(
+        dropped_lineage_rows += _add_lineage_edge(
             edges=edges,
             version_ids=version_ids,
             lineage=lineage,
         )
 
+    node_ids = {str(node_id) for node_id in nodes}
+    edge_list = list(edges.values())
+    dangling_edges = dropped_lineage_rows + sum(
+        1
+        for edge in edge_list
+        if str(edge["source"]) not in node_ids or str(edge["target"]) not in node_ids
+    )
+    edge_kind_counts: dict[str, int] = {}
+    for edge in edge_list:
+        kind = str(edge.get("kind") or "")
+        edge_kind_counts[kind] = edge_kind_counts.get(kind, 0) + 1
+
     return {
         "project_id": project_id,
         "nodes": list(nodes.values()),
-        "edges": list(edges.values()),
+        "edges": edge_list,
         "summary": {
             "artifacts": len(artifacts),
             "versions": len(version_ids),
@@ -54,6 +67,12 @@ def artifact_lineage_graph_data(
                 1 for node in nodes.values() if node["kind"] == "workflow_node"
             ),
             "lineage_edges": len(lineages),
+            "derived_from_edges": edge_kind_counts.get("derived_from", 0),
+            "produced_by_edges": edge_kind_counts.get("produced_by", 0),
+            "has_version_edges": edge_kind_counts.get("has_version", 0),
+            "runs_task_edges": edge_kind_counts.get("runs_task", 0),
+            "total_edges": len(edge_list),
+            "dangling_edges": dangling_edges,
         },
     }
 
@@ -111,6 +130,13 @@ def _add_artifact_version_node_and_edges(
     # 也把版本级真值原样带出，供前端/追溯包区分「该版本到底有没有版本级来源」。
     version_source_task_id = getattr(version, "source_task_id", None)
     version_source_attempt_id = getattr(version, "source_attempt_id", None)
+    if version_source_task_id:
+        source_scope = "version"
+    elif getattr(artifact, "source_task_id", None):
+        source_scope = "artifact_fallback"
+    else:
+        source_scope = "unknown"
+    latest_version_id = getattr(artifact, "latest_version_id", None)
     _add_graph_node(
         nodes,
         {
@@ -128,6 +154,12 @@ def _add_artifact_version_node_and_edges(
             "validation_status": version.validation_status,
             "source_task_id": version_source_task_id,
             "source_attempt_id": version_source_attempt_id,
+            "is_latest": (
+                latest_version_id is not None
+                and str(version.id) == str(latest_version_id)
+            ),
+            "expires_at": getattr(version, "expires_at", None),
+            "source_scope": source_scope,
             "created_at": version.created_at,
         },
     )
@@ -146,6 +178,9 @@ def _add_artifact_version_node_and_edges(
     # 因此优先取版本级 source_task_id；迁移前的历史行该列为空时，回退到 artifact
     # 级字段——这是 best-effort 的旧口径，只能退化到实体级、不能区分多任务。
     producer_task_id = version_source_task_id or artifact.source_task_id
+    produced_by_source_scope = (
+        "version" if version_source_task_id else "artifact_fallback"
+    )
     if version_source_task_id is None and artifact.source_task_id is not None:
         # 可观测性：回退到 artifact 级说明该版本没有版本级来源（历史数据 / 未回填），
         # 线上可据此统计「还有多少版本在吃回退」、验证回填是否生效。
@@ -164,6 +199,7 @@ def _add_artifact_version_node_and_edges(
                 "kind": "produced_by",
                 "source": task_node_id,
                 "target": version_node_id,
+                "source_scope": produced_by_source_scope,
             },
         )
 
@@ -231,14 +267,14 @@ def _add_lineage_edge(
     edges: dict[tuple[str, str, str], dict[str, Any]],
     version_ids: set[str],
     lineage: Any,
-) -> None:
+) -> int:
     source = f"version:{lineage.input_version_id}"
     target = f"version:{lineage.output_version_id}"
     if (
         str(lineage.input_version_id) not in version_ids
         or str(lineage.output_version_id) not in version_ids
     ):
-        return
+        return 1
     relation_type = lineage.relation_type or "derived_from"
     _add_graph_edge(
         edges,
@@ -253,6 +289,7 @@ def _add_lineage_edge(
             "created_at": lineage.created_at,
         },
     )
+    return 0
 
 
 def _add_graph_node(

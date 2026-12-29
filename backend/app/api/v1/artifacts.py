@@ -176,11 +176,20 @@ async def get_project_artifact_lineage(
         .scalars()
         .all()
     )
+    # 来源任务既可能在实体上（首建者），也可能只在版本上：同一 Artifact 的
+    # 后续版本可能由其他任务产出（PRD M7「还原到那次执行」），所以两处都要收。
     source_task_ids = sorted(
         {
-            str(artifact.source_task_id)
+            str(task_id)
             for artifact in artifacts
-            if artifact.source_task_id
+            for task_id in (
+                [artifact.source_task_id]
+                + [
+                    getattr(version, "source_task_id", None)
+                    for version in (artifact.versions or [])
+                ]
+            )
+            if task_id
         }
     )
     tasks_by_id: dict[str, Task] = {}
@@ -327,7 +336,17 @@ async def list_artifacts(
     if standard_type:
         filters.append(Artifact.standard_type == standard_type)
     if source_task_id:
-        filters.append(Artifact.source_task_id == source_task_id)
+        # 版本级来源同样命中：非首建任务追加的版本也必须能在项目资产页按任务筛到。
+        filters.append(
+            or_(
+                Artifact.source_task_id == source_task_id,
+                Artifact.id.in_(
+                    select(ArtifactVersion.artifact_id).where(
+                        ArtifactVersion.source_task_id == source_task_id
+                    )
+                ),
+            )
+        )
     if file_role:
         filters.append(
             Artifact.latest_version_id.in_(
