@@ -446,6 +446,9 @@ export default {
       cancelRun: '取消运行',
       retryNode: '重试节点',
       viewNodeTasks: '查看节点记录',
+      saveCandidatesLink: '查看结果并存候选集',
+      runCandidatesHint: '工作流已生成候选分子结果：可进入对应节点结果页筛选 Top 分子并一键「保存为候选集」，避免把大批量原始表直接混入精选库。',
+      goCandidates: '前往候选库',
       runSynced: '工作流运行状态已同步',
       restoreRunFailed: '最近一次工作流运行已不可访问',
       emptyRunDetail: '未找到工作流运行详情',
@@ -1905,9 +1908,23 @@ export default {
       loadAssets: '数据资产加载失败'
     },
     candidatesPage: {
-      title: '候选物',
-      subtitle: '项目内候选物与候选集管理',
-      backToAssets: '返回数据资产'
+      title: '候选物与候选集',
+      subtitle: '管理从生成、筛选或导入中挑出的精选短名单（原始过程文件保留在「数据与产物」）',
+      backToAssets: '返回数据资产',
+      guide: '流转说明：「数据与产物」存放全量原始文件；本页维护重点跟进的候选分子与批次候选集（支持多指标对比）；在候选集详情中勾选分子即可直接记录「推进 / 淘汰」决策。',
+      tabCandidates: '候选分子（{count}）',
+      tabCandidateSets: '候选集批次（{count}）',
+      filters: {
+        keywordPlaceholder: '按名称 / 编号 / SMILES / 序列搜索',
+        setKeywordPlaceholder: '搜索候选集名称或说明',
+        typePlaceholder: '全部分子类型',
+        sourcePlaceholder: '全部来源',
+        sortNewest: '最新创建',
+        sortScoreAsc: '得分升序（对接优）',
+        sortScoreDesc: '得分降序（高分优）',
+        reset: '重置筛选',
+        filteredCount: '当前展示 {shown} / {total} 条'
+      }
     }
   },
 
@@ -2016,6 +2033,26 @@ export default {
       removeConfirm: '确认从集合中移除该候选物？',
       removeSuccess: '已移除',
       exportSuccess: '候选集已导出',
+      decision: {
+        open: '推进 / 淘汰留痕',
+        selectedCount: '已选 {count} 个',
+        title: '记录候选集推进 / 淘汰决策',
+        hint: '系统会自动带入当前候选集与成员当时评分作为快照，写入「决策记录」便于追溯。',
+        point: '决策节点',
+        verdict: '结论',
+        promote: '推进',
+        exclude: '淘汰',
+        promoteAll: '全部推进',
+        excludeAll: '全部淘汰',
+        reason: '决策理由',
+        reasonPlaceholder: '简述筛选依据（例如结合能优于 -8.0 kcal/mol、无 PAINS 警报、ADMET 达标）',
+        reasonRequired: '请填写决策理由',
+        noSelection: '请先在表格中勾选至少 1 个候选分子',
+        submit: '提交决策记录',
+        success: '已记录 {selected} 个推进、{excluded} 个淘汰',
+        viewDecisions: '查看决策记录 →',
+        failed: '提交决策记录失败，请确认填写完整'
+      },
       conflictTitle: '候选集已被他人修改',
       conflictDescription: '当前服务端版本为 v{version}，请刷新后重试',
       conflictRefresh: '刷新数据',

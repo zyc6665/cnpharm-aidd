@@ -38,6 +38,14 @@
       </template>
     </AppPageHeader>
 
+    <a-alert
+      class="candidates-guide"
+      type="info"
+      show-icon
+      data-testid="candidates-guide"
+      :message="t('compounds.candidatesPage.guide')"
+    />
+
     <AppInlineError
       v-if="loadError"
       class="candidates-alert"
@@ -51,7 +59,7 @@
     <SkeletonList v-if="loading && !hasAnyRecord" :count="5" />
 
     <AppEmptyState
-      v-else-if="!loadError && !hasAnyRecord"
+      v-else-if="!loadError && !hasAnyRecord && !hasActiveFilters"
       :title="t('compounds.empty.candidates')"
       :description="t('compounds.emptyHint.candidates')"
     >
@@ -64,98 +72,174 @@
     </AppEmptyState>
 
     <template v-else>
-      <section class="candidates-section">
-        <h3 class="candidates-section-title">{{ t('compounds.tabs.candidates') }}</h3>
-        <a-table
-          :scroll="{ x: 'max-content' }"
-          :columns="candidateColumns"
-          :data-source="candidates"
-          :pagination="false"
-          :row-selection="candidateRowSelection"
-          :locale="{ emptyText: t('compounds.empty.candidates') }"
-          row-key="id"
-          size="middle"
-          data-testid="candidates-table"
+      <a-tabs v-model:activeKey="activeTab" class="candidates-tabs" data-testid="candidates-tabs">
+        <a-tab-pane
+          key="candidates"
+          :tab="t('compounds.candidatesPage.tabCandidates', { count: candidateTotal })"
         >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">
-              <router-link :to="candidateRoute(record.id)">
-                {{ candidateTitle(record) }}
-              </router-link>
-            </template>
-            <template v-else-if="column.key === 'type'">
-              <a-tag>{{ t(candidateLocationLabel(record)) }}</a-tag>
-            </template>
-            <template v-else-if="column.key === 'source'">
-              {{ t(`candidates.source.${record.source}`) }}
-            </template>
-            <template v-else-if="column.key === 'design_score'">
-              {{ record.design_score ?? '-' }}
-            </template>
-            <template v-else-if="column.key === 'created_at'">
-              {{ formatDateTimeOrDash(record.created_at) }}
-            </template>
-          </template>
-        </a-table>
+          <section class="candidates-section">
+            <div class="candidates-filter-bar" data-testid="candidates-filter-bar">
+              <a-input
+                v-model:value="candidateKeyword"
+                allow-clear
+                class="candidates-filter-search"
+                :placeholder="t('compounds.candidatesPage.filters.keywordPlaceholder')"
+                data-testid="candidates-filter-keyword"
+              />
+              <a-select
+                v-model:value="candidateTypeFilter"
+                allow-clear
+                class="candidates-filter-select"
+                :placeholder="t('compounds.candidatesPage.filters.typePlaceholder')"
+                :options="candidateTypeOptions"
+                data-testid="candidates-filter-type"
+                @change="handleTypeFilterChange"
+              />
+              <a-select
+                v-model:value="candidateSourceFilter"
+                allow-clear
+                class="candidates-filter-select"
+                :placeholder="t('compounds.candidatesPage.filters.sourcePlaceholder')"
+                :options="candidateSourceOptions"
+                data-testid="candidates-filter-source"
+              />
+              <a-select
+                v-model:value="candidateSort"
+                class="candidates-filter-sort"
+                :options="candidateSortOptions"
+                data-testid="candidates-filter-sort"
+              />
+              <a-button
+                v-if="hasActiveFilters"
+                data-testid="candidates-filter-reset"
+                @click="resetFilters"
+              >
+                {{ t('compounds.candidatesPage.filters.reset') }}
+              </a-button>
+              <span class="candidates-filter-summary" data-testid="candidates-filter-summary">
+                {{
+                  t('compounds.candidatesPage.filters.filteredCount', {
+                    shown: filteredCandidates.length,
+                    total: candidateTotal
+                  })
+                }}
+              </span>
+            </div>
 
-        <div v-if="candidateTotal > pageSize" class="candidates-pagination">
-          <a-pagination
-            v-model:current="candidatePage"
-            :total="candidateTotal"
-            :page-size="pageSize"
-            :show-total="(total: number) => t('common.totalItems', { total })"
-            @change="loadCandidates"
-          />
-        </div>
-      </section>
+            <a-table
+              :scroll="{ x: 'max-content' }"
+              :columns="candidateColumns"
+              :data-source="filteredCandidates"
+              :pagination="false"
+              :row-selection="candidateRowSelection"
+              :locale="{ emptyText: t('compounds.empty.candidates') }"
+              row-key="id"
+              size="middle"
+              data-testid="candidates-table"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'name'">
+                  <div class="candidate-name-cell">
+                    <router-link :to="candidateRoute(record.id)">
+                      {{ candidateTitle(record) }}
+                    </router-link>
+                    <span
+                      v-if="candidateSmiles(record)"
+                      class="candidate-smiles-sub"
+                      :title="candidateSmiles(record)"
+                    >
+                      {{ truncateSmiles(candidateSmiles(record)) }}
+                    </span>
+                  </div>
+                </template>
+                <template v-else-if="column.key === 'type'">
+                  <a-tag>{{ t(candidateLocationLabel(record)) }}</a-tag>
+                </template>
+                <template v-else-if="column.key === 'source'">
+                  <a-tag :color="sourceTagColor(record.source)">
+                    {{ t(`candidates.source.${record.source}`) }}
+                  </a-tag>
+                </template>
+                <template v-else-if="column.key === 'design_score'">
+                  {{ record.design_score ?? '-' }}
+                </template>
+                <template v-else-if="column.key === 'created_at'">
+                  {{ formatDateTimeOrDash(record.created_at) }}
+                </template>
+              </template>
+            </a-table>
 
-      <section class="candidates-section">
-        <div class="candidates-section-header">
-          <h3 class="candidates-section-title">{{ t('compounds.tabs.candidateSets') }}</h3>
-          <a-button
-            type="primary"
-            data-testid="candidates-create-set-open"
-            @click="createSetVisible = true"
-          >
-            {{ t('compounds.actions.createSet') }}
-          </a-button>
-        </div>
+            <div v-if="candidateTotal > pageSize" class="candidates-pagination">
+              <a-pagination
+                v-model:current="candidatePage"
+                :total="candidateTotal"
+                :page-size="pageSize"
+                :show-total="(total: number) => t('common.totalItems', { total })"
+                @change="loadCandidates"
+              />
+            </div>
+          </section>
+        </a-tab-pane>
 
-        <a-table
-          :scroll="{ x: 'max-content' }"
-          :columns="candidateSetColumns"
-          :data-source="candidateSets"
-          :pagination="false"
-          :locale="{ emptyText: t('compounds.empty.candidateSets') }"
-          row-key="id"
-          size="middle"
-          data-testid="candidates-candidate-set-table"
+        <a-tab-pane
+          key="sets"
+          :tab="t('compounds.candidatesPage.tabCandidateSets', { count: setTotal })"
         >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">
-              <router-link :to="candidateSetRoute(record.id)">
-                {{ record.name }}
-              </router-link>
-            </template>
-            <template v-else-if="column.key === 'description'">
-              {{ record.description || '-' }}
-            </template>
-            <template v-else-if="column.key === 'updated_at'">
-              {{ formatDateTimeOrDash(record.updated_at) }}
-            </template>
-          </template>
-        </a-table>
+          <section class="candidates-section">
+            <div class="candidates-section-header">
+              <a-input
+                v-model:value="setKeyword"
+                allow-clear
+                class="candidates-filter-search"
+                :placeholder="t('compounds.candidatesPage.filters.setKeywordPlaceholder')"
+                data-testid="candidates-set-search"
+              />
+              <a-button
+                type="primary"
+                data-testid="candidates-create-set-open"
+                @click="createSetVisible = true"
+              >
+                {{ t('compounds.actions.createSet') }}
+              </a-button>
+            </div>
 
-        <div v-if="setTotal > pageSize" class="candidates-pagination">
-          <a-pagination
-            v-model:current="setPage"
-            :total="setTotal"
-            :page-size="pageSize"
-            :show-total="(total: number) => t('common.totalItems', { total })"
-            @change="loadCandidateSets"
-          />
-        </div>
-      </section>
+            <a-table
+              :scroll="{ x: 'max-content' }"
+              :columns="candidateSetColumns"
+              :data-source="filteredCandidateSets"
+              :pagination="false"
+              :locale="{ emptyText: t('compounds.empty.candidateSets') }"
+              row-key="id"
+              size="middle"
+              data-testid="candidates-candidate-set-table"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'name'">
+                  <router-link :to="candidateSetRoute(record.id)">
+                    {{ record.name }}
+                  </router-link>
+                </template>
+                <template v-else-if="column.key === 'description'">
+                  {{ record.description || '-' }}
+                </template>
+                <template v-else-if="column.key === 'updated_at'">
+                  {{ formatDateTimeOrDash(record.updated_at) }}
+                </template>
+              </template>
+            </a-table>
+
+            <div v-if="setTotal > pageSize" class="candidates-pagination">
+              <a-pagination
+                v-model:current="setPage"
+                :total="setTotal"
+                :page-size="pageSize"
+                :show-total="(total: number) => t('common.totalItems', { total })"
+                @change="loadCandidateSets"
+              />
+            </div>
+          </section>
+        </a-tab-pane>
+      </a-tabs>
     </template>
 
     <!-- 新建候选集 -->
@@ -201,7 +285,7 @@
   import { createCandidateSet, listCandidateSets, listCandidates } from '@/api/compounds'
   import { candidateLocationLabel, MAX_COMPARE_CANDIDATES } from '@/domain/compounds'
   import { buildProjectCandidateViewTabs } from '@/domain/projects'
-  import type { Candidate, CandidateSet } from '@/types/compounds'
+  import type { Candidate, CandidateSet, CandidateSource, CandidateType } from '@/types/compounds'
   import {
     clearCompareSelection,
     readCompareSelection,
@@ -267,6 +351,114 @@
     })
   }
 
+  const activeTab = ref<'candidates' | 'sets'>('candidates')
+  const candidateKeyword = ref('')
+  const candidateTypeFilter = ref<CandidateType | undefined>(undefined)
+  const candidateSourceFilter = ref<CandidateSource | undefined>(undefined)
+  const candidateSort = ref<'newest' | 'score_asc' | 'score_desc'>('newest')
+  const setKeyword = ref('')
+
+  const candidateTypeOptions = computed(() => [
+    { value: 'SMALL_MOLECULE', label: t('candidates.type.SMALL_MOLECULE') },
+    { value: 'PEPTIDE', label: t('candidates.type.PEPTIDE') }
+  ])
+
+  const candidateSourceOptions = computed(() => [
+    { value: 'DESIGN', label: t('candidates.source.DESIGN') },
+    { value: 'SCREENING', label: t('candidates.source.SCREENING') },
+    { value: 'IMPORT', label: t('candidates.source.IMPORT') },
+    { value: 'MANUAL', label: t('candidates.source.MANUAL') }
+  ])
+
+  const candidateSortOptions = computed(() => [
+    { value: 'newest', label: t('compounds.candidatesPage.filters.sortNewest') },
+    { value: 'score_asc', label: t('compounds.candidatesPage.filters.sortScoreAsc') },
+    { value: 'score_desc', label: t('compounds.candidatesPage.filters.sortScoreDesc') }
+  ])
+
+  const hasActiveFilters = computed(() =>
+    Boolean(
+      candidateKeyword.value.trim() ||
+      candidateTypeFilter.value ||
+      candidateSourceFilter.value ||
+      candidateSort.value !== 'newest' ||
+      setKeyword.value.trim()
+    )
+  )
+
+  function sourceTagColor(source: CandidateSource): string {
+    if (source === 'DESIGN') return 'blue'
+    if (source === 'SCREENING') return 'cyan'
+    if (source === 'IMPORT') return 'default'
+    return 'purple'
+  }
+
+  function matchesCandidateKeyword(candidate: Candidate, keyword: string): boolean {
+    const haystack = [
+      candidate.name,
+      candidate.code,
+      candidate.peptide_sequence,
+      candidate.compound?.canonical_smiles,
+      candidate.id
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(keyword)
+  }
+
+  const filteredCandidates = computed(() => {
+    const keyword = candidateKeyword.value.trim().toLowerCase()
+    const filtered = candidates.value.filter(candidate => {
+      if (candidateSourceFilter.value && candidate.source !== candidateSourceFilter.value) {
+        return false
+      }
+      if (keyword && !matchesCandidateKeyword(candidate, keyword)) {
+        return false
+      }
+      return true
+    })
+
+    if (candidateSort.value === 'newest') {
+      return filtered
+    }
+    const direction = candidateSort.value === 'score_asc' ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      const aVal = typeof a.design_score === 'number' ? a.design_score : null
+      const bVal = typeof b.design_score === 'number' ? b.design_score : null
+      if (aVal === null && bVal === null) return 0
+      if (aVal === null) return 1
+      if (bVal === null) return -1
+      return (aVal - bVal) * direction
+    })
+  })
+
+  const filteredCandidateSets = computed(() => {
+    const keyword = setKeyword.value.trim().toLowerCase()
+    if (!keyword) return candidateSets.value
+    return candidateSets.value.filter(set =>
+      `${set.name} ${set.description ?? ''} ${set.source_task_id ?? ''}`.toLowerCase().includes(keyword)
+    )
+  })
+
+  function handleTypeFilterChange(): void {
+    candidatePage.value = 1
+    void loadCandidates()
+  }
+
+  function resetFilters(): void {
+    const hadTypeFilter = Boolean(candidateTypeFilter.value)
+    candidateKeyword.value = ''
+    candidateTypeFilter.value = undefined
+    candidateSourceFilter.value = undefined
+    candidateSort.value = 'newest'
+    setKeyword.value = ''
+    if (hadTypeFilter) {
+      candidatePage.value = 1
+      void loadCandidates()
+    }
+  }
+
   const candidateSets = ref<CandidateSet[]>([])
   const setTotal = ref(0)
   const setPage = ref(1)
@@ -296,8 +488,30 @@
   const createSetName = ref('')
   const createSetDescription = ref('')
 
+  function candidateSmiles(candidate: Candidate): string {
+    const raw =
+      candidate.compound?.canonical_smiles ??
+      (typeof candidate.attrs?.smiles === 'string' ? candidate.attrs.smiles : '')
+    return raw.trim()
+  }
+
+  function truncateSmiles(smiles: string): string {
+    return smiles.length > 36 ? `${smiles.slice(0, 36)}…` : smiles
+  }
+
   function candidateTitle(candidate: Candidate): string {
-    return candidate.name || candidate.code || candidate.peptide_sequence || candidate.id
+    if (candidate.name) return candidate.name
+    if (candidate.code) return candidate.code
+    if (candidate.peptide_sequence) return candidate.peptide_sequence
+    const moleculeId = candidate.attrs?.molecule_id
+    if (typeof moleculeId === 'string' && moleculeId.trim()) return moleculeId.trim()
+    const molIndex = candidate.attrs?.mol_index
+    if (typeof molIndex === 'number' || (typeof molIndex === 'string' && molIndex.trim())) {
+      return `分子 #${molIndex}`
+    }
+    const smiles = candidateSmiles(candidate)
+    if (smiles) return truncateSmiles(smiles)
+    return candidate.id.slice(0, 8)
   }
 
   function optionalText(value: string): string | undefined {
@@ -309,7 +523,8 @@
     if (!projectId.value) return
     const response = await listCandidates(projectId.value, {
       page: candidatePage.value,
-      page_size: pageSize
+      page_size: pageSize,
+      ...(candidateTypeFilter.value ? { candidate_type: candidateTypeFilter.value } : {})
     })
     candidates.value = response.data.items
     candidateTotal.value = response.data.total
@@ -392,8 +607,43 @@
     color: @text-tertiary;
   }
 
+  .candidates-guide {
+    margin-bottom: @spacing-md;
+  }
+
   .candidates-alert {
     margin-bottom: @spacing-lg;
+  }
+
+  .candidates-tabs {
+    margin-top: @spacing-sm;
+  }
+
+  .candidates-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-sm;
+    margin-bottom: @spacing-md;
+  }
+
+  .candidates-filter-search {
+    width: 260px;
+    max-width: 100%;
+  }
+
+  .candidates-filter-select {
+    width: 150px;
+  }
+
+  .candidates-filter-sort {
+    width: 180px;
+  }
+
+  .candidates-filter-summary {
+    margin-left: auto;
+    color: @text-tertiary;
+    font-size: @font-size-sm;
   }
 
   .candidates-selected-count {
@@ -407,14 +657,32 @@
 
   .candidates-section-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: @spacing-md;
+    margin-bottom: @spacing-md;
   }
 
   .candidates-section-title {
     margin: 0 0 @spacing-md;
     font-size: @font-size-lg;
+  }
+
+  .candidate-name-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .candidate-smiles-sub {
+    color: @text-tertiary;
+    font-family: monospace;
+    font-size: @font-size-xs;
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .candidates-pagination {
