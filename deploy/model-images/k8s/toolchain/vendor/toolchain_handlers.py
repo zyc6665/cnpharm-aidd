@@ -797,6 +797,8 @@ def _run_protein_preparation_tool(
             "keep_metals",
             "keep_cofactors",
             "remove_non_target_ligands",
+            "extract_ligands",
+            "ligand_reference_smiles",
             "output_formats",
         }
         option_payload = {key: params[key] for key in option_keys if key in params}
@@ -894,24 +896,83 @@ def _run_protein_preparation_tool(
                 "receptor.pdbqt", receptor_content, "chemical/x-pdbqt"
             )
 
+        standard_artifacts: dict[str, dict[str, Any]] = {
+            "prepared_protein": {
+                "type": "protein_structure@1",
+                "name": f"Prepared {Path(protein_file.filename).stem}",
+                "files": output_files,
+                "metadata": metadata,
+                "summary": {
+                    "source_file_id": protein_file.file_id,
+                    "source_filename": protein_file.filename,
+                    "preparation_profile": preparation_profile,
+                },
+            }
+        }
+        summary_map: dict[str, Any] = {"prepared_protein": "prepared_protein"}
+
+        ligand_pdb_file = preparation.files.get("ligand_pdb")
+        if ligand_pdb_file:
+            ligand_pdb_content = ligand_pdb_file.path.read_bytes()
+            artifacts.append(
+                ToolchainArtifact(
+                    semantic_type="ligand_pdb",
+                    filename="extracted_ligand.pdb",
+                    content=ligand_pdb_content,
+                    content_type="chemical/x-pdb",
+                    source_file_id=protein_file.file_id,
+                )
+            )
+            ligand_output_files: dict[str, dict[str, str]] = {
+                "structure_file": _standard_output_file_ref(
+                    "extracted_ligand.pdb", ligand_pdb_content, "chemical/x-pdb"
+                ),
+            }
+            ligand_sdf_file = preparation.files.get("ligand_sdf")
+            if ligand_sdf_file:
+                ligand_sdf_content = ligand_sdf_file.path.read_bytes()
+                artifacts.append(
+                    ToolchainArtifact(
+                        semantic_type="ligand_sdf",
+                        filename="extracted_ligand.sdf",
+                        content=ligand_sdf_content,
+                        content_type="chemical/x-mdl-sdfile",
+                        source_file_id=protein_file.file_id,
+                    )
+                )
+                ligand_output_files["structure_3d_sdf"] = _standard_output_file_ref(
+                    "extracted_ligand.sdf", ligand_sdf_content, "chemical/x-mdl-sdfile"
+                )
+
+            extracted_list = list(preparation.report.get("extracted_ligands") or [])
+            primary_meta = extracted_list[0] if extracted_list else {}
+            primary_res = str(primary_meta.get("res_name") or "ligand")
+            standard_artifacts["extracted_ligand"] = {
+                "type": "ligand_structure@1",
+                "name": f"{Path(protein_file.filename).stem} {primary_res}",
+                "files": ligand_output_files,
+                "metadata": {
+                    "source_file_id": protein_file.file_id,
+                    "source_filename": protein_file.filename,
+                    "extracted_ligands": extracted_list,
+                },
+                "summary": {
+                    "res_name": primary_res,
+                    "atom_count": primary_meta.get("atom_count"),
+                    "center": primary_meta.get("center"),
+                    "ligand_count": len(extracted_list),
+                    "covalent": bool(primary_meta.get("covalent", False)),
+                    "bond_order_source": primary_meta.get("bond_order_source"),
+                },
+            }
+            summary_map["extracted_ligand"] = primary_res
+
     return ToolchainResult(
         artifacts=tuple(artifacts),
         standard_result={
             "result_version": RESULT_VERSION,
-            "artifacts": {
-                "prepared_protein": {
-                    "type": "protein_structure@1",
-                    "name": f"Prepared {Path(protein_file.filename).stem}",
-                    "files": output_files,
-                    "metadata": metadata,
-                    "summary": {
-                        "source_file_id": protein_file.file_id,
-                        "source_filename": protein_file.filename,
-                        "preparation_profile": preparation_profile,
-                    },
-                }
-            },
-            "summary": {"prepared_protein": "prepared_protein"},
+            "artifacts": standard_artifacts,
+            "summary": summary_map,
         },
     )
 

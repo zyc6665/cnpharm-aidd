@@ -231,7 +231,12 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                   'required': True,
                                                                   'provided_roles': ['prepared_pdb',
                                                                                      'receptor_pdbqt',
-                                                                                     'preparation_report_json']}]},
+                                                                                     'preparation_report_json']},
+                                                                 {'name': 'extracted_ligand',
+                                                                  'type': 'ligand_structure@1',
+                                                                  'required': False,
+                                                                  'provided_roles': ['structure_file',
+                                                                                     'structure_3d_sdf']}]},
                                        'parameters_schema': {'type': 'object',
                                                              'description': '使用 PDBFixer、OpenMM 和 '
                                                                             'Open Babel '
@@ -280,6 +285,16 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                                                                    'non-target '
                                                                                                                    'ligands',
                                                                                                           'default': True},
+                                                                            'extract_ligands': {'type': 'boolean',
+                                                                                                'title': 'Extract '
+                                                                                                         'co-crystallized '
+                                                                                                         'ligands',
+                                                                                                'default': True},
+                                                                            'ligand_reference_smiles': {'type': 'string',
+                                                                                                        'title': 'Reference '
+                                                                                                                 'ligand '
+                                                                                                                 'SMILES '
+                                                                                                                 '(optional)'},
                                                                             'energy_minimization': {'type': 'boolean',
                                                                                                     'title': 'Energy '
                                                                                                              'minimization',
@@ -345,6 +360,16 @@ TOOLCHAIN_TOOL_MODELS: list[dict[str, Any]] = [{'slug': 'ligand-preparation',
                                                                                          'non-target '
                                                                                          'ligands',
                                                                                 'default': True},
+                                                  'extract_ligands': {'type': 'boolean',
+                                                                      'title': 'Extract '
+                                                                               'co-crystallized '
+                                                                               'ligands',
+                                                                      'default': True},
+                                                  'ligand_reference_smiles': {'type': 'string',
+                                                                              'title': 'Reference '
+                                                                                       'ligand '
+                                                                                       'SMILES '
+                                                                                       '(optional)'},
                                                   'energy_minimization': {'type': 'boolean',
                                                                           'title': 'Energy '
                                                                                    'minimization',
