@@ -540,6 +540,7 @@ export default {
       resetZoom: 'Reset Zoom',
       fitView: 'Fit all nodes',
       connecting: 'Connecting',
+      incompatibleEdge: 'Incompatible output and input artifact types',
       freeFlowName: 'Untitled Flow',
       freeFlowDescription: 'Start from a blank canvas and freely combine tool nodes and links',
       freePresetName: 'Free Canvas'
@@ -643,6 +644,7 @@ export default {
       primary: {
         runnableNodes: '{count} node(s) ready to run',
         missingWorkflowInput: 'Complete workflow inputs first',
+        missingRequiredParams: 'Fill in required node parameters first',
         invalidToolContract: 'Some tool contracts are not executable; fix node tools first',
         invalidSemanticEdge: 'Some links are invalid; fix node dependencies first',
         needsPreparationOrConversion: 'Some standard artifacts need preparation or conversion',
@@ -657,6 +659,10 @@ export default {
         missingWorkflowInput: {
           title: 'Missing workflow input',
           detail: 'Select an available file for semantic input {semanticType} before continuing.'
+        },
+        missingRequiredParams: {
+          title: 'Missing required parameters',
+          detail: 'Fill in the required node parameters before running: {semanticType}.'
         },
         waitingUpstream: {
           title: 'Waiting for upstream artifact',
@@ -922,6 +928,10 @@ export default {
       inputGeneratedLigand: {
         title: 'Generated Molecule Input',
         description: 'Reuse historical generated molecules or upload candidate molecules for downstream evaluation.'
+      },
+      inputMoleculeTable: {
+        title: 'Molecule Table Input',
+        description: 'Upload or reuse a SMILES / CSV molecule table for property and ADMET prediction.'
       },
       ligandPreparation: {
         title: 'Ligand Preparation',

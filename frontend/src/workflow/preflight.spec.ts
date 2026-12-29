@@ -313,4 +313,67 @@ describe('buildWorkflowPreflight', () => {
       detail: '先运行 Fetch PDB，成功后 protein_structure@1 会自动绑定到当前节点。',
     }))
   })
+
+  it('无默认值的必填工具参数（如 sequence）缺失时应阻断预检并在填写后放行', () => {
+    const template: WorkflowCanvasPreset = {
+      id: 'free',
+      kind: 'free',
+      nameKey: 'Free Workflow',
+      nodes: [
+        {
+          id: 'boltz-1',
+          type: 'tool',
+          titleKey: 'Boltz-2 Structure',
+          position: { x: 0, y: 0 },
+          recommendedToolSlug: 'boltz2-structure-prediction',
+          toolSlugs: ['boltz2-structure-prediction'],
+        },
+      ],
+      edges: [],
+    }
+    const toolsBySlug = {
+      'boltz2-structure-prediction': {
+        slug: 'boltz2-structure-prediction',
+        name: 'Boltz-2 Structure',
+        contract: makeToolContract({
+          slug: 'boltz2-structure-prediction',
+          schema: {
+            input: {
+              type: 'object',
+              required: ['sequence', 'recycling_steps'],
+              properties: {
+                sequence: { type: 'string' },
+                recycling_steps: { type: 'integer', default: 3 },
+              },
+            },
+            output: { type: 'object', properties: {} },
+          },
+        }),
+      },
+    }
+
+    const blocked = buildTestPreflight({
+      template,
+      nodeStatuses: { 'boltz-1': 'ready' },
+      readyNodeIds: ['boltz-1'],
+      toolsBySlug,
+      nodeFormDrafts: {},
+    })
+    expect(blocked.canRun).toBe(false)
+    expect(blocked.issues).toContainEqual(expect.objectContaining({
+      type: 'missing_required_params',
+      severity: 'error',
+      nodeId: 'boltz-1',
+    }))
+
+    const ready = buildTestPreflight({
+      template,
+      nodeStatuses: { 'boltz-1': 'ready' },
+      readyNodeIds: ['boltz-1'],
+      toolsBySlug,
+      nodeFormDrafts: { 'boltz-1': { sequence: 'MKTAYIAKQRQISFVKSHFSRQ' } },
+    })
+    expect(ready.canRun).toBe(true)
+    expect(ready.issues.some(issue => issue.type === 'missing_required_params')).toBe(false)
+  })
 })

@@ -1,6 +1,6 @@
 <template>
   <section class="workflow-results-sidebar">
-    <a-tabs class="workflow-results-sidebar__tabs" size="small">
+    <a-tabs v-model:activeKey="innerActiveTab" class="workflow-results-sidebar__tabs" size="small">
       <a-tab-pane key="node" :tab="t('workflow.resultsSidebar.tabs.node')">
         <slot name="node" />
       </a-tab-pane>
@@ -24,9 +24,32 @@
 </template>
 
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+const props = defineProps<{
+  activeTab?: string
+}>()
+
+const emit = defineEmits<{
+  (event: 'update:activeTab', value: string): void
+}>()
+
 const { t } = useI18n()
+const innerActiveTab = ref(props.activeTab || 'node')
+
+watch(
+  () => props.activeTab,
+  (next) => {
+    if (next && next !== innerActiveTab.value) {
+      innerActiveTab.value = next
+    }
+  }
+)
+
+watch(innerActiveTab, (next) => {
+  emit('update:activeTab', next)
+})
 </script>
 
 <style scoped lang="less">

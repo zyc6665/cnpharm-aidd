@@ -55,7 +55,7 @@ test('node input requirements follow incoming semantic edges', () => {
 
   assert.deepEqual(
     requirements.map(requirement => requirement.semanticType).sort(),
-    ['generated_ligand', 'protein_pdb']
+    ['ligand_structure@1', 'protein_structure@1']
   )
 })
 
@@ -80,7 +80,9 @@ test('artifact recommendation prefers latest upstream task artifact', () => {
     }
   })
 
-  assert.equal(recommendations[0]?.artifact?.id, 'new-pocket')
+  const pocketRec = recommendations.find(item => item.sourceNodeId === 'tool-pocket-exploration')
+  assert.equal(pocketRec?.semanticType, 'binding_pocket@1')
+  assert.equal(pocketRec?.artifact?.id, 'new-pocket')
 })
 
 test('artifact recommendation marks missing input when upstream task is unavailable', () => {
@@ -91,7 +93,9 @@ test('artifact recommendation marks missing input when upstream task is unavaila
     taskByNode: {}
   })
 
-  assert.equal(recommendations.length, 1)
-  assert.equal(recommendations[0]?.semanticType, 'pocket_pdb')
+  assert.equal(recommendations.length, 2)
+  assert.equal(recommendations[0]?.semanticType, 'protein_structure@1')
   assert.equal(recommendations[0]?.artifact, null)
+  assert.equal(recommendations[1]?.semanticType, 'binding_pocket@1')
+  assert.equal(recommendations[1]?.artifact, null)
 })
