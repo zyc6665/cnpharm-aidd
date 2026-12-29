@@ -231,4 +231,26 @@ describe('Candidates multi-select compare', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-testid="candidates-table"] .a-table-row')).toHaveLength(3)
   })
+
+  it('得分排序在 design_score 为空时兜底读取 attrs 中的对接/生成分值', async () => {
+    listCandidatesMock.mockResolvedValue({
+      data: {
+        items: [
+          { ...candidate('c1', 'NoScore'), attrs: {} },
+          { ...candidate('c2', 'VinaBest'), attrs: { vina_score: '-9.2' } },
+          { ...candidate('c3', 'DesignMid'), design_score: -6.5, attrs: {} }
+        ],
+        total: 3
+      }
+    })
+    const wrapper = await mountPage()
+
+    await wrapper.get('[data-testid="candidates-filter-sort"]').setValue('score_asc')
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-testid="candidates-table"] .a-table-row')
+    expect(rows[0]!.text()).toContain('VinaBest')
+    expect(rows[1]!.text()).toContain('DesignMid')
+    expect(rows[2]!.text()).toContain('NoScore')
+  })
 })

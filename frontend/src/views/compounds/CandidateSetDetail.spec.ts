@@ -177,9 +177,14 @@ describe('CandidateSetDetail removal confirmation and provenance', () => {
       selected_ids: ['c1'],
       excluded_ids: [],
       basis_task_ids: [],
-      basis_metrics: { set_version: 1, set_name: '活性候选集' },
+      basis_metrics: {
+        set_version: 1,
+        set_name: '活性候选集',
+        decision_point_label: 'decisions.points.DP3'
+      },
       reason: '结合能优且无毒性警报',
       snapshot: [{ candidate_id: 'c1', score: null, rank: 1 }]
     })
+    expect(listCandidateSetItemsMock).toHaveBeenCalledTimes(2)
   })
 })

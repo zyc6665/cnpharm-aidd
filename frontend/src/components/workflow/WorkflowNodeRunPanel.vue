@@ -360,6 +360,10 @@
   watch(
     formState,
     () => {
+      // 当工具契约尚无参数字段（例如尚未重播新工具 schema）时，不覆盖预设已注入的默认草稿。
+      if (Object.keys(formState).length === 0) {
+        return
+      }
       workflowStore.setNodeFormDraft(props.nodeId, { ...formState })
     },
     { deep: true }
