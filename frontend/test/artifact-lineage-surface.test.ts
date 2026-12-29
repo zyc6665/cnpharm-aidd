@@ -61,10 +61,12 @@ test('ArtifactLineageGraph 组件应展示节点、版本、来源任务和 work
 
   const source = readSource('src/components/artifacts/ArtifactLineageGraph.vue')
   assert.equal(source.includes('artifact-lineage-graph'), true)
-  assert.equal(source.includes('artifact-lineage-node'), true)
-  assert.equal(source.includes('artifact-lineage-edge'), true)
+  // U20-3 起首屏改为「以选中版本为中心」的追溯视图，节点/边不再用
+  // artifact-lineage-* 这套旧样式名，改为追溯工作区 + 节点 chip。
+  assert.equal(source.includes('lineage-trace-workspace'), true)
+  assert.equal(source.includes('lineage-node-chip'), true)
   assert.equal(source.includes('workflow_node'), true)
   assert.equal(source.includes('produced_by'), true)
   assert.equal(source.includes('derived_from'), true)
-  assert.equal(source.includes('version_id'), true)
+  assert.equal(source.includes('versionId'), true)
 })
