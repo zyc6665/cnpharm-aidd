@@ -1389,3 +1389,171 @@ async def test_project_artifacts_include_versions_param(
     assert cursor_item["id"] == artifact_id
     assert [v["version"] for v in cursor_item["versions"]] == [1, 2]
 
+
+
+@pytest.mark.asyncio
+async def test_project_artifacts_filter_and_lineage_cover_version_level_source_tasks(
+    artifact_client,
+    artifact_db: AsyncSession,
+    artifact_context: dict[str, object],
+):
+    """G01/G03：非首建任务产出后续版本时，列表过滤与谱系图都要覆盖版本级来源。"""
+    from app.models.artifacts import Artifact, ArtifactLineage, ArtifactVersion
+    from app.models.tasks import Task, TaskInput, TaskStatus
+    from app.models.tools import Tool, ToolStatus, ToolVersion
+
+    client, _ = artifact_client
+    project = artifact_context["project"]
+    owner = artifact_context["owner"]
+    tool = Tool(
+        owner_id=owner.id,
+        name="Vina",
+        slug="vina-docking",
+        status=ToolStatus.PUBLISHED.value,
+        is_public=True,
+    )
+    artifact_db.add(tool)
+    await artifact_db.flush()
+    tool_version = ToolVersion(tool_id=tool.id, version="1.0.0", config={"type": "docker_image"})
+    artifact_db.add(tool_version)
+    await artifact_db.flush()
+    first_task = Task(
+        user_id=owner.id,
+        tool_id=tool.id,
+        tool_version_id=tool_version.id,
+        project_id=project.id,
+        name="first-dock",
+        status=TaskStatus.SUCCESS.value,
+    )
+    second_task = Task(
+        user_id=owner.id,
+        tool_id=tool.id,
+        tool_version_id=tool_version.id,
+        project_id=project.id,
+        name="second-dock",
+        status=TaskStatus.SUCCESS.value,
+    )
+    artifact_db.add_all([first_task, second_task])
+    await artifact_db.flush()
+    artifact_db.add_all(
+        [
+            TaskInput(task_id=first_task.id, params={"workflow_run_id": "run-1", "workflow_node_id": "dock"}, file_ids=[]),
+            TaskInput(task_id=second_task.id, params={}, file_ids=[]),
+        ]
+    )
+    artifact = Artifact(
+        project_id=project.id,
+        created_by=owner.id,
+        artifact_type="ligand_structure",
+        semantic_type="ligand_structure@1",
+        standard_type="ligand_structure",
+        standard_version=1,
+        name="docked-ligand",
+        source_task_id=first_task.id,
+    )
+    artifact_db.add(artifact)
+    await artifact_db.flush()
+    v1 = ArtifactVersion(
+        artifact_id=artifact.id,
+        created_by=owner.id,
+        version=1,
+        filename="ligand-v1.sdf",
+        content_type="chemical/x-mdl-sdfile",
+        size_bytes=10,
+        sha256="1" * 64,
+        storage_key="standard/ligand-v1.sdf",
+        status="available",
+        source_task_id=first_task.id,
+    )
+    v2 = ArtifactVersion(
+        artifact_id=artifact.id,
+        created_by=owner.id,
+        version=2,
+        filename="ligand-v2.sdf",
+        content_type="chemical/x-mdl-sdfile",
+        size_bytes=11,
+        sha256="2" * 64,
+        storage_key="standard/ligand-v2.sdf",
+        status="available",
+        source_task_id=second_task.id,
+    )
+    v3 = ArtifactVersion(
+        artifact_id=artifact.id,
+        created_by=owner.id,
+        version=3,
+        filename="ligand-v3.sdf",
+        content_type="chemical/x-mdl-sdfile",
+        size_bytes=12,
+        sha256="3" * 64,
+        storage_key="standard/ligand-v3.sdf",
+        status="available",
+        source_task_id=second_task.id,
+    )
+    artifact_db.add_all([v1, v2, v3])
+    await artifact_db.flush()
+    artifact.latest_version_id = v3.id
+    artifact.latest_version = v3
+    artifact_db.add(
+        ArtifactLineage(
+            project_id=project.id,
+            input_version_id=v1.id,
+            output_version_id=v2.id,
+            created_by=owner.id,
+            relation_type="derived_from",
+        )
+    )
+    await artifact_db.commit()
+
+    by_second_task = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers={"Authorization": "Bearer owner"},
+        params={"source_task_id": second_task.id},
+    )
+    assert by_second_task.status_code == 200
+    second_page = by_second_task.json()["data"]
+    # 同一产物有两个版本由 second_task 产出，也不能重复返回同一 Artifact 行。
+    assert second_page["total"] == 1
+    assert [item["id"] for item in second_page["items"]] == [artifact.id]
+
+    by_first_task = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers={"Authorization": "Bearer owner"},
+        params={"source_task_id": first_task.id},
+    )
+    assert by_first_task.status_code == 200
+    assert [item["id"] for item in by_first_task.json()["data"]["items"]] == [artifact.id]
+
+    other_task = await client.get(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers={"Authorization": "Bearer owner"},
+        params={"source_task_id": "task-does-not-exist"},
+    )
+    assert other_task.status_code == 200
+    assert other_task.json()["data"]["items"] == []
+
+    graph_response = await client.get(
+        f"/api/v1/projects/{project.id}/artifact-lineage",
+        headers={"Authorization": "Bearer owner"},
+    )
+    assert graph_response.status_code == 200
+    graph = graph_response.json()["data"]
+    nodes_by_id = {node["id"]: node for node in graph["nodes"]}
+    edges_by_key = {
+        (edge["source"], edge["target"], edge["kind"]): edge
+        for edge in graph["edges"]
+    }
+    assert f"task:{first_task.id}" in nodes_by_id
+    assert f"task:{second_task.id}" in nodes_by_id
+    assert nodes_by_id[f"version:{v1.id}"]["is_latest"] is False
+    assert nodes_by_id[f"version:{v3.id}"]["is_latest"] is True
+    assert nodes_by_id[f"version:{v2.id}"]["source_scope"] == "version"
+    assert edges_by_key[
+        (f"task:{second_task.id}", f"version:{v2.id}", "produced_by")
+    ]["source_scope"] == "version"
+    assert graph["summary"]["tasks"] == 2
+    assert graph["summary"]["produced_by_edges"] == 3
+    assert graph["summary"]["has_version_edges"] == 3
+    assert graph["summary"]["derived_from_edges"] == 1
+    assert graph["summary"]["runs_task_edges"] == 1
+    assert graph["summary"]["total_edges"] == 8
+    assert graph["summary"]["dangling_edges"] == 0
