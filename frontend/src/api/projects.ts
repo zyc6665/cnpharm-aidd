@@ -1,8 +1,11 @@
 import { del, get, patch, post } from './request'
 import type {
   ProjectMember,
+  ProjectMemberCandidate,
   ProjectMemberCreateInput,
   ProjectMemberUpdateInput,
+  ProjectOwnerTransferInput,
+  ProjectOwnerTransferResult,
   ProjectCreateInput,
   ProjectOverview,
   ResearchProject
@@ -40,8 +43,18 @@ export const listProjectMembers = (projectId: string) =>
     retry: 1
   })
 
+export const listProjectMemberCandidates = (projectId: string, q = '', limit = 20) =>
+  get<{ items: ProjectMemberCandidate[] }>(
+    `/projects/${projectId}/member-candidates`,
+    { q, limit },
+    { silent: true }
+  )
+
 export const addProjectMember = (projectId: string, data: ProjectMemberCreateInput) =>
   post<ProjectMember>(`/projects/${projectId}/members`, data, { silent: true })
+
+export const transferProjectOwner = (projectId: string, data: ProjectOwnerTransferInput) =>
+  post<ProjectOwnerTransferResult>(`/projects/${projectId}/transfer-owner`, data, { silent: true })
 
 export const updateProjectMember = (
   projectId: string,

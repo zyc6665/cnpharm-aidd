@@ -28,7 +28,7 @@
         <div class="section-heading">
           <div>
             <h2>项目成员</h2>
-            <span>所有者与管理员可管理成员；编辑者可修改项目内容；运行者可提交任务；只读成员仅可查看。</span>
+            <span>所有者可管理成员与转让项目；编辑可修改项目内容并运行任务；查看仅可浏览与下载。</span>
           </div>
         </div>
 
@@ -51,17 +51,24 @@
         />
 
         <div v-if="canManageMembers" class="member-form" data-testid="settings-member-form">
-          <a-input
+          <a-select
             v-model:value="newMember.username"
-            placeholder="成员用户名"
-            @pressEnter="handleAddMember"
+            show-search
+            allow-clear
+            :filter-option="false"
+            :loading="candidatesLoading"
+            :options="candidateOptions"
+            :not-found-content="candidateEmptyText"
+            placeholder="搜索姓名或唯一账号（如 李震 / lizhen4）"
+            data-testid="settings-member-search"
+            @search="handleCandidateSearch"
+            @focus="handleCandidateFocus"
           />
           <a-select v-model:value="newMember.role" class="role-select">
-            <a-select-option value="editor">编辑者</a-select-option>
-            <a-select-option value="runner">运行者</a-select-option>
-            <a-select-option value="viewer">只读</a-select-option>
+            <a-select-option value="viewer">查看</a-select-option>
+            <a-select-option value="editor">编辑</a-select-option>
           </a-select>
-          <a-button type="primary" :loading="saving" @click="handleAddMember">
+          <a-button type="primary" :loading="saving" :disabled="!newMember.username" @click="handleAddMember">
             添加成员
           </a-button>
         </div>
@@ -78,7 +85,7 @@
             <template v-if="column.key === 'member'">
               <div class="member-cell">
                 <strong>{{ record.display_name || record.username || record.email || '-' }}</strong>
-                <span>{{ record.email || '-' }}</span>
+                <span>{{ memberSecondary(record) }}</span>
               </div>
             </template>
             <template v-else-if="column.key === 'role'">
@@ -89,23 +96,39 @@
                 class="role-select"
                 @change="handleRoleChange(record, $event)"
               >
-                <a-select-option value="editor">编辑者</a-select-option>
-                <a-select-option value="runner">运行者</a-select-option>
-                <a-select-option value="viewer">只读</a-select-option>
+                <a-select-option value="viewer">查看</a-select-option>
+                <a-select-option value="editor">编辑</a-select-option>
+                <a-select-option v-if="record.role === 'runner'" value="runner">运行者（历史）</a-select-option>
               </a-select>
               <a-tag v-else :color="roleColor(record.role)">{{ roleLabel(record.role) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'actions'">
-              <a-popconfirm
-                v-if="canManageMembers && record.role !== 'owner'"
-                title="确认移除该成员？"
-                ok-text="移除"
-                cancel-text="取消"
-                ok-type="danger"
-                @confirm="handleRemoveMember(record)"
-              >
-                <a-button type="link" danger size="small">移除</a-button>
-              </a-popconfirm>
+              <div v-if="canManageMembers && record.role !== 'owner'" class="row-actions">
+                <a-popconfirm
+                  title="确认将项目所有者转让给该成员？转让后你将变为「编辑」权限。"
+                  ok-text="确认转让"
+                  cancel-text="取消"
+                  @confirm="handleTransferOwner(record)"
+                >
+                  <a-button
+                    type="link"
+                    size="small"
+                    :loading="transferringMemberId === record.id"
+                    data-testid="settings-transfer-owner-btn"
+                  >
+                    设为所有者
+                  </a-button>
+                </a-popconfirm>
+                <a-popconfirm
+                  title="确认移除该成员？"
+                  ok-text="移除"
+                  cancel-text="取消"
+                  ok-type="danger"
+                  @confirm="handleRemoveMember(record)"
+                >
+                  <a-button type="link" danger size="small">移除</a-button>
+                </a-popconfirm>
+              </div>
               <span v-else class="muted">-</span>
             </template>
           </template>
@@ -116,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, reactive, ref } from 'vue'
+  import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
   import { useRoute } from 'vue-router'
   import { message } from 'ant-design-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
@@ -124,40 +147,62 @@
   import {
     addProjectMember,
     getProjectOverview,
+    listProjectMemberCandidates,
     listProjectMembers,
     removeProjectMember,
+    transferProjectOwner,
     updateProjectMember
   } from '@/api/projects'
-  import type { ProjectMember, ProjectRole, ResearchProject } from '@/types/projects'
+  import type {
+    ProjectMember,
+    ProjectMemberCandidate,
+    ProjectRole,
+    ResearchProject
+  } from '@/types/projects'
 
   const route = useRoute()
   const projectId = computed(() => String(route.params.projectId || ''))
   const project = ref<ResearchProject | null>(null)
   const members = ref<ProjectMember[]>([])
+  const candidates = ref<ProjectMemberCandidate[]>([])
+  const candidatesLoading = ref(false)
+  const candidatesLoaded = ref(false)
   const loading = ref(false)
   const membersLoading = ref(false)
   const saving = ref(false)
   const updatingMemberId = ref('')
+  const transferringMemberId = ref('')
   const loadError = ref(false)
+  let searchTimer: ReturnType<typeof setTimeout> | null = null
   const roleScopes = [
-    { role: 'owner', label: '所有者', scope: '管理成员与角色，修改项目设置，编辑项目内容并运行任务。' },
-    { role: 'admin', label: '管理员', scope: '管理成员与角色，编辑项目内容并运行任务。' },
-    { role: 'editor', label: '编辑者', scope: '编辑靶点、结构、候选物等项目内容并运行任务，不能管理成员。' },
-    { role: 'runner', label: '运行者', scope: '运行已有工具与工作流任务并查看项目内容，不能编辑或管理成员。' },
-    { role: 'viewer', label: '只读', scope: '仅可查看项目内容与结果，不能修改或提交任务。' },
+    { role: 'owner', label: '所有者', scope: '管理成员与角色、转让项目所有权，可查看、下载、编辑内容并运行任务。' },
+    { role: 'editor', label: '编辑', scope: '可查看与下载结果，编辑靶点、结构、候选物等项目内容并运行任务，不能管理成员。' },
+    { role: 'viewer', label: '查看', scope: '仅可浏览与下载项目内容和结果，不能修改数据或提交任务。' },
   ]
-  const newMember = reactive<{ username: string; role: Exclude<ProjectRole, 'owner'> }>({
-    username: '',
+  const newMember = reactive<{ username: string | undefined; role: 'editor' | 'viewer' }>({
+    username: undefined,
     role: 'viewer'
   })
 
-  const canManageMembers = computed(() =>
-    ['owner', 'admin'].includes(project.value?.role ?? '')
+  const canManageMembers = computed(() => project.value?.role === 'owner')
+  const candidateOptions = computed(() =>
+    candidates.value.map(item => {
+      const display = item.display_name?.trim()
+      const label = display && display !== item.username
+        ? `${display}（${item.username}）${item.email ? ` · ${item.email}` : ''}`
+        : `${item.username}${item.email ? ` · ${item.email}` : ''}`
+      return { value: item.username, label }
+    })
+  )
+  const candidateEmptyText = computed(() =>
+    candidatesLoading.value
+      ? '检索中...'
+      : '未找到匹配同事，请确认对方已通过企业门户首次登录过本平台'
   )
   const memberColumns = [
     { title: '成员', key: 'member' },
     { title: '角色', key: 'role', width: 180 },
-    { title: '操作', key: 'actions', width: 120 }
+    { title: '操作', key: 'actions', width: 180 }
   ]
 
   async function load() {
@@ -180,21 +225,66 @@
     }
   }
 
+  async function fetchCandidates(query: string) {
+    if (!projectId.value || !canManageMembers.value) return
+    candidatesLoading.value = true
+    try {
+      const response = await listProjectMemberCandidates(projectId.value, query.trim(), 20)
+      candidates.value = response.data.items
+      candidatesLoaded.value = true
+    } catch {
+      candidates.value = []
+    } finally {
+      candidatesLoading.value = false
+    }
+  }
+
+  function handleCandidateFocus() {
+    if (!candidatesLoaded.value) {
+      void fetchCandidates('')
+    }
+  }
+
+  function handleCandidateSearch(value: string) {
+    if (searchTimer) clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => {
+      void fetchCandidates(value)
+    }, 200)
+  }
+
   async function handleAddMember() {
-    const username = newMember.username.trim()
+    const username = (newMember.username ?? '').trim()
     if (!username || !canManageMembers.value) return
     saving.value = true
     try {
-      // 优先传账号名；后端兼容按 email 匹配的逻辑
       const response = await addProjectMember(projectId.value, { username, role: newMember.role })
       members.value = [...members.value, response.data]
-      newMember.username = ''
+      candidates.value = candidates.value.filter(item => item.username !== username)
+      newMember.username = undefined
       newMember.role = 'viewer'
       message.success(`已添加成员「${memberName(response.data)}」，角色为${roleLabel(response.data.role)}`)
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '项目成员添加失败')
     } finally {
       saving.value = false
+    }
+  }
+
+  async function handleTransferOwner(member: ProjectMember) {
+    if (!canManageMembers.value || member.role === 'owner' || transferringMemberId.value) return
+    transferringMemberId.value = member.id
+    try {
+      await transferProjectOwner(projectId.value, {
+        target_membership_id: member.id,
+        previous_owner_role: 'editor'
+      })
+      message.success(`已将项目所有者转让给「${memberName(member)}」`)
+      candidatesLoaded.value = false
+      await load()
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '项目所有者转让失败')
+    } finally {
+      transferringMemberId.value = ''
     }
   }
 
@@ -232,16 +322,25 @@
     return member.display_name || member.username || member.email || member.user_id
   }
 
+  function memberSecondary(member: ProjectMember): string {
+    if (member.username && member.email) return `${member.username} · ${member.email}`
+    return member.username || member.email || '-'
+  }
+
   function roleLabel(role: ProjectRole | string): string {
-    return ({ owner: '所有者', admin: '管理员', editor: '编辑者', runner: '运行者', viewer: '只读' } as Record<string, string>)[role] ?? role
+    return ({ owner: '所有者', editor: '编辑', runner: '运行者', viewer: '查看' } as Record<string, string>)[role] ?? role
   }
 
   function roleColor(role: ProjectRole | string): string {
-    return ({ owner: 'purple', admin: 'gold', editor: 'blue', runner: 'green', viewer: 'default' } as Record<string, string>)[role] ?? 'default'
+    return ({ owner: 'purple', editor: 'blue', runner: 'green', viewer: 'default' } as Record<string, string>)[role] ?? 'default'
   }
 
   onMounted(() => {
     void load()
+  })
+
+  onBeforeUnmount(() => {
+    if (searchTimer) clearTimeout(searchTimer)
   })
 </script>
 
@@ -328,6 +427,12 @@
 
   .role-select {
     width: 160px;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
   }
 
   @media (max-width: @screen-sm) {

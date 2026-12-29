@@ -40,14 +40,12 @@ test('项目设置页应调用成员接口并按项目角色展示管理操作',
   const source = readSource('src/views/projects/Settings.vue')
 
   assert.equal(source.includes('listProjectMembers'), true)
+  assert.equal(source.includes('listProjectMemberCandidates'), true)
   assert.equal(source.includes('addProjectMember'), true)
   assert.equal(source.includes('updateProjectMember'), true)
   assert.equal(source.includes('removeProjectMember'), true)
+  assert.equal(source.includes('transferProjectOwner'), true)
   assert.equal(source.includes('canManageMembers'), true)
-  // 管理权限改由「项目上下文里的角色」判定（Plan §3.4）：admin 拿到的项目
-  // context 里 role 就是 'admin'、membership 为 null，因此不能再从 membership.role 推。
-  assert.equal(
-    source.includes("['owner', 'admin'].includes(project.value?.role ?? '')"),
-    true
-  )
+  // 严格遵循 #430 项目成员隔离：只有项目 owner 可管理成员，不再把平台 admin 当作项目角色。
+  assert.equal(source.includes("project.value?.role === 'owner'"), true)
 })
