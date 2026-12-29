@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, reactive, ref } from 'vue'
 import Detail from './Detail.vue'
+import { getResult } from '@/api/results'
+import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
 
 const mocks = vi.hoisted(() => {
   const state: { task: Record<string, unknown> | null } = { task: null }
@@ -40,8 +42,19 @@ vi.mock('@/composables/useTaskDetailLiveUpdates', () => ({
   })
 }))
 
+vi.mock('@/api/results', () => ({ getResult: vi.fn() }))
+
+vi.mock('@/utils/protected-file-access', () => ({
+  triggerProtectedFileDownload: vi.fn().mockResolvedValue(undefined)
+}))
+
+const route = reactive({
+  params: { id: 'task-1' } as Record<string, string>,
+  query: {} as Record<string, unknown>
+})
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'task-1' } }),
+  useRoute: () => route,
   useRouter: () => mocks.router
 }))
 
@@ -72,11 +85,16 @@ const CollapsePanelStub = defineComponent({
     '<div class="collapse-panel-stub"><span class="collapse-header">{{ header }}</span><slot /></div>'
 })
 
+const RouterLinkStub = defineComponent({
+  props: ['to'],
+  template: '<a :href="typeof to === \'string\' ? to : to.path"><slot /></a>'
+})
+
 function mountDetail() {
   return mount(Detail, {
     global: {
       stubs: {
-        'router-link': true,
+        'router-link': RouterLinkStub,
         'a-breadcrumb': PassthroughStub,
         'a-breadcrumb-item': PassthroughStub,
         'a-button': PassthroughStub,
@@ -92,7 +110,7 @@ function mountDetail() {
         'a-collapse-panel': CollapsePanelStub,
         'a-typography-text': PassthroughStub,
         'a-result': PassthroughStub,
-        AppPageHeader: true,
+        AppPageHeader: { template: '<div><slot name="actions" /></div>' },
         AppEmptyState: true,
         ProjectWorkspaceNav: true,
         SkeletonDetail: true,
@@ -135,6 +153,14 @@ async function mountWithTask(task: Record<string, unknown>) {
   await flushPromises()
   return wrapper
 }
+
+beforeEach(() => {
+  vi.mocked(getResult).mockReset()
+  vi.mocked(getResult).mockResolvedValue({ data: { outputs: [] } } as never)
+  vi.mocked(triggerProtectedFileDownload).mockClear()
+  route.params.id = 'task-1'
+  route.query = {}
+})
 
 describe('TaskDetail dispatch status card', () => {
   beforeEach(() => {
@@ -304,6 +330,152 @@ describe('TaskDetail 执行状态与产物状态分列 (U22)', () => {
     )
 
     expect(mocks.router.replace).toHaveBeenCalledWith('/projects/project-9/tasks/task-1')
+    wrapper.unmount()
+  })
+})
+
+describe('TaskDetail 版本级产物摘要与返回筛选 (U21)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.state.task = null
+  })
+
+  const multiOutputs = [
+    {
+      id: 'artifact-1',
+      artifact_type: 'molecule_table',
+      semantic_type: 'molecule_table',
+      standard_type: 'molecule_table',
+      standard_version: '1',
+      name: '对接结果',
+      version_id: 'version-1',
+      version: 2,
+      filename: 'docking.csv',
+      size_bytes: 2048,
+      sha256: 'abc'
+    },
+    {
+      id: 'artifact-2',
+      artifact_type: 'binding_pocket',
+      semantic_type: 'binding_pocket',
+      standard_type: 'binding_pocket',
+      standard_version: '1',
+      name: 'pocket.pdb',
+      version_id: 'version-9',
+      version: 1,
+      filename: 'pocket.pdb',
+      size_bytes: 1024,
+      sha256: 'def'
+    }
+  ]
+
+  it('复用 GET /results/{task_id} outputs[]：多输出逐项提供下载、谱系追溯与结果详情链接', async () => {
+    vi.mocked(getResult).mockResolvedValue({ data: { outputs: multiOutputs } } as never)
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+    await flushPromises()
+
+    expect(getResult).toHaveBeenCalledWith('task-1')
+    expect(wrapper.get('[data-testid="task-artifact-outputs-count"]').text()).toContain('2')
+
+    const items = wrapper.findAll('[data-testid="task-artifact-output-item"]')
+    expect(items).toHaveLength(2)
+    expect(items[0]?.attributes('data-artifact-id')).toBe('artifact-1')
+    expect(items[0]?.attributes('data-version-id')).toBe('version-1')
+    expect(items[1]?.attributes('data-version-id')).toBe('version-9')
+
+    expect(items[0]?.get('[data-testid="task-output-download"]').attributes('href')).toBe(
+      '/api/v1/artifacts/artifact-1/versions/version-1/download'
+    )
+    expect(items[0]?.get('[data-testid="task-output-lineage-link"]').attributes('href')).toBe(
+      '/projects/project-9/lineage?taskId=task-1&artifactId=artifact-1&versionId=version-1'
+    )
+    expect(items[1]?.get('[data-testid="task-output-lineage-link"]').attributes('href')).toBe(
+      '/projects/project-9/lineage?taskId=task-1&artifactId=artifact-2&versionId=version-9'
+    )
+    expect(items[0]?.get('[data-testid="task-output-result-link"]').attributes('href')).toBe(
+      '/projects/project-9/results/task-1?project_id=project-9&artifactId=artifact-1&versionId=version-1'
+    )
+    // 有版本级产物时不再显示无产物恢复卡
+    expect(wrapper.find('[data-testid="task-no-artifact"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('点击下载该版本调用受保护下载，版本切换可定位不同输出', async () => {
+    vi.mocked(getResult).mockResolvedValue({ data: { outputs: multiOutputs } } as never)
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+    await flushPromises()
+
+    const items = wrapper.findAll('[data-testid="task-artifact-output-item"]')
+    await items[1]!.get('[data-testid="task-output-download"]').trigger('click')
+    await flushPromises()
+
+    expect(triggerProtectedFileDownload).toHaveBeenCalledWith({
+      url: '/api/v1/artifacts/artifact-2/versions/version-9/download',
+      filename: 'pocket.pdb'
+    })
+    wrapper.unmount()
+  })
+
+  it('返回任务列表保留 route.query 上的筛选条件', async () => {
+    route.query = { view: 'history', type: 'design', q: 'abc' }
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+
+    await wrapper.get('[data-testid="task-detail-back"]').trigger('click')
+
+    expect(mocks.router.push).toHaveBeenCalledWith(
+      '/projects/project-9/tasks?view=history&type=design&q=abc'
+    )
+    wrapper.unmount()
+  })
+
+  it('返回任务列表优先使用 from 传入的原始筛选路径', async () => {
+    route.query = { from: '/projects/project-9/tasks?view=running&q=keep' }
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+
+    await wrapper.get('[data-testid="task-detail-back"]').trigger('click')
+
+    expect(mocks.router.push).toHaveBeenCalledWith('/projects/project-9/tasks?view=running&q=keep')
+    wrapper.unmount()
+  })
+
+  it('查看结果时把当前筛选条件一并带过去', async () => {
+    route.query = { view: 'history', type: 'design' }
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+
+    await wrapper.get('[data-testid="task-detail-view-result"]').trigger('click')
+
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      path: '/projects/project-9/tasks/task-1/result',
+      query: {
+        view: 'history',
+        type: 'design',
+        from: '/projects/project-9/tasks?view=history&type=design'
+      }
+    })
+    wrapper.unmount()
+  })
+
+  it('结果接口无 outputs 且任务无其他产物时保留 U22 无产物恢复卡', async () => {
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', tool_id: 'tool-1', project_id: 'project-9' })
+    )
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="task-artifact-status"]').text()).toContain(
+      'tasks.artifactStatus.missing'
+    )
+    expect(wrapper.find('[data-testid="task-no-artifact"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="task-artifact-outputs"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
