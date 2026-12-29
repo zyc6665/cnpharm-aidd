@@ -51,6 +51,25 @@ export interface ProjectMemberCreateInput {
   role: Exclude<ProjectRole, 'owner'>
 }
 
+export interface ProjectMemberCandidate {
+  id: string
+  username: string
+  display_name?: string | null
+  email?: string | null
+}
+
+export interface ProjectOwnerTransferInput {
+  target_membership_id: string
+  previous_owner_role?: 'editor' | 'viewer'
+}
+
+export interface ProjectOwnerTransferResult {
+  project_id: string
+  new_owner: ProjectMember
+  previous_owner_role?: 'editor' | 'viewer' | null
+  emergency_admin_handover: boolean
+}
+
 export interface ProjectMemberUpdateInput {
   role: Exclude<ProjectRole, 'owner'>
 }

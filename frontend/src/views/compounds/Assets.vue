@@ -574,7 +574,7 @@
   const roleLoaded = ref(false)
   const roleError = ref(false)
   // 只有可写角色才展示上传、重命名等编辑操作；角色未确认时按只读处理。
-  const canWrite = computed(() => ['owner', 'admin', 'editor'].includes(projectRole.value))
+  const canWrite = computed(() => ['owner', 'editor'].includes(projectRole.value))
 
   const artifacts = ref<TypedArtifact[]>([])
   const targetStructures = ref<TargetStructureRow[]>([])
