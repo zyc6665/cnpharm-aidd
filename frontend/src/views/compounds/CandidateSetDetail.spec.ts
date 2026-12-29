@@ -127,7 +127,7 @@ describe('CandidateSetDetail removal confirmation and provenance', () => {
             id: 'item-1',
             set_id: 'set-1',
             candidate_id: 'c1',
-            ordinal: 1,
+            ordinal: 0,
             snapshot_score: null,
             candidate: { id: 'c1', name: '候选 A', code: null, peptide_sequence: null },
             location: 'compound'

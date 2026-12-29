@@ -139,9 +139,18 @@
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'name'">
-                  <router-link :to="candidateRoute(record.id)">
-                    {{ candidateTitle(record) }}
-                  </router-link>
+                  <div class="candidate-name-cell">
+                    <router-link :to="candidateRoute(record.id)">
+                      {{ candidateTitle(record) }}
+                    </router-link>
+                    <span
+                      v-if="candidateSmiles(record)"
+                      class="candidate-smiles-sub"
+                      :title="candidateSmiles(record)"
+                    >
+                      {{ truncateSmiles(candidateSmiles(record)) }}
+                    </span>
+                  </div>
                 </template>
                 <template v-else-if="column.key === 'type'">
                   <a-tag>{{ t(candidateLocationLabel(record)) }}</a-tag>
@@ -479,8 +488,30 @@
   const createSetName = ref('')
   const createSetDescription = ref('')
 
+  function candidateSmiles(candidate: Candidate): string {
+    const raw =
+      candidate.compound?.canonical_smiles ??
+      (typeof candidate.attrs?.smiles === 'string' ? candidate.attrs.smiles : '')
+    return raw.trim()
+  }
+
+  function truncateSmiles(smiles: string): string {
+    return smiles.length > 36 ? `${smiles.slice(0, 36)}…` : smiles
+  }
+
   function candidateTitle(candidate: Candidate): string {
-    return candidate.name || candidate.code || candidate.peptide_sequence || candidate.id
+    if (candidate.name) return candidate.name
+    if (candidate.code) return candidate.code
+    if (candidate.peptide_sequence) return candidate.peptide_sequence
+    const moleculeId = candidate.attrs?.molecule_id
+    if (typeof moleculeId === 'string' && moleculeId.trim()) return moleculeId.trim()
+    const molIndex = candidate.attrs?.mol_index
+    if (typeof molIndex === 'number' || (typeof molIndex === 'string' && molIndex.trim())) {
+      return `分子 #${molIndex}`
+    }
+    const smiles = candidateSmiles(candidate)
+    if (smiles) return truncateSmiles(smiles)
+    return candidate.id.slice(0, 8)
   }
 
   function optionalText(value: string): string | undefined {
@@ -636,6 +667,22 @@
   .candidates-section-title {
     margin: 0 0 @spacing-md;
     font-size: @font-size-lg;
+  }
+
+  .candidate-name-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .candidate-smiles-sub {
+    color: @text-tertiary;
+    font-family: monospace;
+    font-size: @font-size-xs;
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .candidates-pagination {

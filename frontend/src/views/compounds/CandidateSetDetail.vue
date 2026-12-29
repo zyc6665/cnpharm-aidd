@@ -156,12 +156,18 @@
               {{ record.ordinal }}
             </template>
             <template v-else-if="column.key === 'name'">
-              <router-link
-                v-if="record.candidate"
-                :to="candidateRoute(record.candidate.id)"
-              >
-                {{ candidateTitle(record.candidate) }}
-              </router-link>
+              <div v-if="record.candidate" class="candidate-name-cell">
+                <router-link :to="candidateRoute(record.candidate.id)">
+                  {{ candidateTitle(record.candidate) }}
+                </router-link>
+                <span
+                  v-if="candidateSmiles(record.candidate)"
+                  class="candidate-smiles-sub"
+                  :title="candidateSmiles(record.candidate)"
+                >
+                  {{ truncateSmiles(candidateSmiles(record.candidate)) }}
+                </span>
+              </div>
               <span v-else>{{ record.candidate_id }}</span>
             </template>
             <template v-else-if="column.key === 'type'">
@@ -439,10 +445,14 @@
         selectedIds.push(item.candidate_id)
       }
       const rawScore = item.snapshot_score ?? item.candidate?.design_score ?? null
+      const rank =
+        typeof item.ordinal === 'number' && Number.isFinite(item.ordinal) && item.ordinal >= 0
+          ? item.ordinal + 1
+          : null
       return {
         candidate_id: item.candidate_id,
         score: typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null,
-        rank: item.ordinal
+        rank
       }
     })
 
@@ -486,8 +496,30 @@
     { title: t('common.actions'), key: 'actions', width: 100 }
   ])
 
+  function candidateSmiles(candidate: Candidate): string {
+    const raw =
+      candidate.compound?.canonical_smiles ??
+      (typeof candidate.attrs?.smiles === 'string' ? candidate.attrs.smiles : '')
+    return raw.trim()
+  }
+
+  function truncateSmiles(smiles: string): string {
+    return smiles.length > 36 ? `${smiles.slice(0, 36)}…` : smiles
+  }
+
   function candidateTitle(candidate: Candidate): string {
-    return candidate.name || candidate.code || candidate.peptide_sequence || candidate.id
+    if (candidate.name) return candidate.name
+    if (candidate.code) return candidate.code
+    if (candidate.peptide_sequence) return candidate.peptide_sequence
+    const moleculeId = candidate.attrs?.molecule_id
+    if (typeof moleculeId === 'string' && moleculeId.trim()) return moleculeId.trim()
+    const molIndex = candidate.attrs?.mol_index
+    if (typeof molIndex === 'number' || (typeof molIndex === 'string' && molIndex.trim())) {
+      return `分子 #${molIndex}`
+    }
+    const smiles = candidateSmiles(candidate)
+    if (smiles) return truncateSmiles(smiles)
+    return candidate.id.slice(0, 8)
   }
 
   /** 候选物详情页需要所属项目与来源候选集上下文，便于展示来源与同组上下条切换。 */
@@ -800,5 +832,21 @@
   .decision-saved-link {
     margin-top: @spacing-sm;
     text-align: right;
+  }
+
+  .candidate-name-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .candidate-smiles-sub {
+    color: @text-tertiary;
+    font-family: monospace;
+    font-size: @font-size-xs;
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
