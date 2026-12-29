@@ -366,10 +366,32 @@
                       <span>v{{ record.version?.version ?? 1 }}</span>
                     </template>
                     <template v-else-if="column.key === 'molecule_count'">
-                      <a-tag v-if="rowMoleculeCount(record)" color="blue">
-                        {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                      <a-tag
+                        v-if="isEmptyVersion(record.version)"
+                        color="warning"
+                        data-testid="assets-empty-file-tag"
+                      >
+                        {{ t('compounds.dataSpaceEmptyFile') }}
                       </a-tag>
-                      <span v-else>-</span>
+                      <a-space v-else size="small" wrap>
+                        <a-tag v-if="rowMoleculeCount(record)" color="blue">
+                          {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                        </a-tag>
+                        <a-tag v-if="(record.version?.files?.length ?? 0) > 1">
+                          {{ t('compounds.dataSpaceFileCount', { count: record.version.files.length }) }}
+                        </a-tag>
+                        <span
+                          v-if="!rowMoleculeCount(record) && formatByteSize(record.version?.size_bytes)"
+                          class="artifact-folder-time"
+                        >
+                          {{ formatByteSize(record.version?.size_bytes) }}
+                        </span>
+                        <span
+                          v-else-if="!rowMoleculeCount(record) && (record.version?.files?.length ?? 0) <= 1"
+                        >
+                          -
+                        </span>
+                      </a-space>
                     </template>
                     <template v-else-if="column.key === 'created_at'">
                       {{ formatDateTimeOrDash(record.created_at) }}
@@ -380,9 +402,23 @@
                           v-if="record.version?.id"
                           type="link"
                           size="small"
+                          :disabled="isEmptyVersion(record.version)"
                           @click="downloadArtifactVersion(record.artifact, record.version)"
                         >
                           {{ t('common.download') }}
+                        </a-button>
+                        <a-button
+                          v-if="(record.version?.files?.length ?? 0) > 1"
+                          type="link"
+                          size="small"
+                          :data-testid="`assets-files-toggle-${record.rowKey}`"
+                          @click="toggleRowFiles(record.rowKey)"
+                        >
+                          {{
+                            expandedFilesRowKeys[record.rowKey]
+                              ? t('compounds.dataSpaceHideFiles')
+                              : t('compounds.dataSpaceAllFiles', { count: record.version.files.length })
+                          }}
                         </a-button>
                         <a-button
                           v-if="canWrite"
@@ -397,6 +433,38 @@
                     </template>
                   </template>
                 </a-table>
+
+                <template v-for="row in section.items" :key="`files-${row.rowKey}`">
+                  <div
+                    v-if="(row.version.files?.length ?? 0) > 1 && expandedFilesRowKeys[row.rowKey]"
+                    class="artifact-history-list"
+                    :data-testid="`assets-files-list-${row.rowKey}`"
+                  >
+                    <div class="artifact-history-title">
+                      {{ row.name }} · {{ t('compounds.dataSpaceFileCount', { count: row.version.files?.length ?? 0 }) }}
+                    </div>
+                    <div
+                      v-for="fileItem in row.version.files"
+                      :key="fileItem.id"
+                      class="artifact-history-item"
+                    >
+                      <a-tag>{{ fileItem.role }}</a-tag>
+                      <span class="mono">{{ fileItem.filename || fileItem.role }}</span>
+                      <span v-if="formatByteSize(fileItem.size_bytes)" class="artifact-folder-time">
+                        {{ formatByteSize(fileItem.size_bytes) }}
+                      </span>
+                      <a-button
+                        type="link"
+                        size="small"
+                        :disabled="fileItem.size_bytes === 0"
+                        :data-testid="`assets-file-download-${row.rowKey}-${fileItem.role}`"
+                        @click="downloadVersionRoleFile(fileItem)"
+                      >
+                        {{ t('common.download') }}
+                      </a-button>
+                    </div>
+                  </div>
+                </template>
               </a-collapse-panel>
             </a-collapse>
 
@@ -453,10 +521,32 @@
                       </a-space>
                     </template>
                     <template v-else-if="column.key === 'molecule_count'">
-                      <a-tag v-if="rowMoleculeCount(record)" color="blue">
-                        {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                      <a-tag
+                        v-if="isEmptyVersion(record.version)"
+                        color="warning"
+                        data-testid="assets-empty-file-tag"
+                      >
+                        {{ t('compounds.dataSpaceEmptyFile') }}
                       </a-tag>
-                      <span v-else>-</span>
+                      <a-space v-else size="small" wrap>
+                        <a-tag v-if="rowMoleculeCount(record)" color="blue">
+                          {{ t('compounds.dataSpaceMoleculeCount', { count: rowMoleculeCount(record) }) }}
+                        </a-tag>
+                        <a-tag v-if="(record.version?.files?.length ?? 0) > 1">
+                          {{ t('compounds.dataSpaceFileCount', { count: record.version.files.length }) }}
+                        </a-tag>
+                        <span
+                          v-if="!rowMoleculeCount(record) && formatByteSize(record.version?.size_bytes)"
+                          class="artifact-folder-time"
+                        >
+                          {{ formatByteSize(record.version?.size_bytes) }}
+                        </span>
+                        <span
+                          v-else-if="!rowMoleculeCount(record) && (record.version?.files?.length ?? 0) <= 1"
+                        >
+                          -
+                        </span>
+                      </a-space>
                     </template>
                     <template v-else-if="column.key === 'created_at'">
                       {{ formatDateTimeOrDash(record.created_at) }}
@@ -467,9 +557,23 @@
                           v-if="record.version?.id"
                           type="link"
                           size="small"
+                          :disabled="isEmptyVersion(record.version)"
                           @click="downloadArtifactVersion(record.artifact, record.version)"
                         >
                           {{ t('common.download') }}
+                        </a-button>
+                        <a-button
+                          v-if="(record.version?.files?.length ?? 0) > 1"
+                          type="link"
+                          size="small"
+                          :data-testid="`assets-files-toggle-${record.rowKey}`"
+                          @click="toggleRowFiles(record.rowKey)"
+                        >
+                          {{
+                            expandedFilesRowKeys[record.rowKey]
+                              ? t('compounds.dataSpaceHideFiles')
+                              : t('compounds.dataSpaceAllFiles', { count: record.version.files.length })
+                          }}
                         </a-button>
                         <a-button
                           v-if="canWrite"
@@ -484,6 +588,38 @@
                     </template>
                   </template>
                 </a-table>
+
+                <template v-for="row in section.items" :key="`files-${row.rowKey}`">
+                  <div
+                    v-if="(row.version.files?.length ?? 0) > 1 && expandedFilesRowKeys[row.rowKey]"
+                    class="artifact-history-list"
+                    :data-testid="`assets-files-list-${row.rowKey}`"
+                  >
+                    <div class="artifact-history-title">
+                      {{ row.name }} · {{ t('compounds.dataSpaceFileCount', { count: row.version.files?.length ?? 0 }) }}
+                    </div>
+                    <div
+                      v-for="fileItem in row.version.files"
+                      :key="fileItem.id"
+                      class="artifact-history-item"
+                    >
+                      <a-tag>{{ fileItem.role }}</a-tag>
+                      <span class="mono">{{ fileItem.filename || fileItem.role }}</span>
+                      <span v-if="formatByteSize(fileItem.size_bytes)" class="artifact-folder-time">
+                        {{ formatByteSize(fileItem.size_bytes) }}
+                      </span>
+                      <a-button
+                        type="link"
+                        size="small"
+                        :disabled="fileItem.size_bytes === 0"
+                        :data-testid="`assets-file-download-${row.rowKey}-${fileItem.role}`"
+                        @click="downloadVersionRoleFile(fileItem)"
+                      >
+                        {{ t('common.download') }}
+                      </a-button>
+                    </div>
+                  </div>
+                </template>
 
                 <template v-for="row in section.items" :key="`hist-${row.artifact.id}`">
                   <div
@@ -626,6 +762,7 @@
   import type {
     ArtifactStandardizationSummary,
     ArtifactVersion,
+    ArtifactVersionFile,
     AssetArtifactType,
     TypedArtifact
   } from '@/types/artifacts'
@@ -671,6 +808,7 @@
   const expandedGroupKeys = ref<string[]>([])
   const expandedRunKeys = ref<Record<string, string[]>>({})
   const expandedHistoryArtifactIds = ref<Record<string, boolean>>({})
+  const expandedFilesRowKeys = ref<Record<string, boolean>>({})
 
   const artifactColumns = computed(() => [
     { title: t('common.name'), dataIndex: 'name', key: 'name', width: 220 },
@@ -963,6 +1101,25 @@
       ...expandedHistoryArtifactIds.value,
       [artifactId]: !expandedHistoryArtifactIds.value[artifactId],
     }
+  }
+
+  function toggleRowFiles(rowKey: string): void {
+    expandedFilesRowKeys.value = {
+      ...expandedFilesRowKeys.value,
+      [rowKey]: !expandedFilesRowKeys.value[rowKey],
+    }
+  }
+
+  function isEmptyVersion(version?: ArtifactVersion | null): boolean {
+    return typeof version?.size_bytes === 'number' && version.size_bytes === 0
+  }
+
+  function formatByteSize(bytes?: number | null): string {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return ''
+    if (bytes === 0) return '0 B'
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
   }
 
   function artifactTypeLabel(type: string): string {
@@ -1318,11 +1475,23 @@
     artifact: TypedArtifact,
     version: ArtifactVersion
   ): Promise<void> {
-    if (!version?.id) return
+    if (!version?.id || isEmptyVersion(version)) return
     try {
       await triggerProtectedFileDownload({
         url: buildArtifactVersionDownloadUrl(artifact.id, version.id),
         filename: version.filename || artifact.name,
+      })
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  async function downloadVersionRoleFile(fileItem: ArtifactVersionFile): Promise<void> {
+    if (!fileItem?.download_url || fileItem.size_bytes === 0) return
+    try {
+      await triggerProtectedFileDownload({
+        url: fileItem.download_url,
+        filename: fileItem.filename || fileItem.role,
       })
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : String(cause))
