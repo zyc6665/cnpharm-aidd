@@ -707,7 +707,7 @@ async def update_artifact(
         db,
         project_id=artifact.project_id,
         user=current_user,
-        allowed_roles={"owner", "editor", "runner"},
+        allowed_roles={"owner", "editor"},
     )
     if not data.model_fields_set:
         raise ValidationException("至少需要提供 name 或 description")

@@ -587,3 +587,198 @@ async def test_update_member_role_succeeds_when_audit_sink_fails(
     )
     assert response.status_code == 200, response.text
     assert response.json()["data"]["role"] == "editor"
+
+
+@pytest.mark.asyncio
+async def test_member_candidates_search_by_name_username_and_escape_wildcards(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+):
+    project = await _create_project(api_client)
+    lizhen4 = User(
+        username="lizhen4",
+        display_name="李震",
+        email=None,
+        auth_source="portal",
+        role=UserRole.USER.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    liyue77 = User(
+        username="liyue77",
+        display_name="李悦",
+        email=None,
+        auth_source="portal",
+        role=UserRole.USER.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    disabled = User(
+        username="departed1",
+        display_name="离职员工",
+        email=None,
+        auth_source="portal",
+        role=UserRole.USER.value,
+        status=UserStatus.DISABLED.value,
+    )
+    db_session.add_all([lizhen4, liyue77, disabled])
+    await db_session.commit()
+
+    resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/member-candidates",
+        headers={"Authorization": "Bearer owner"},
+        params={"q": "lizhen4"},
+    )
+    assert resp.status_code == 200
+    items = resp.json()["data"]["items"]
+    assert [i["username"] for i in items] == ["lizhen4"]
+    assert items[0]["display_name"] == "李震"
+    assert items[0]["email"] is None
+    assert "password_hash" not in items[0]
+    assert "ldap_dn" not in items[0]
+
+    resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/member-candidates",
+        headers={"Authorization": "Bearer owner"},
+        params={"q": "李"},
+    )
+    assert resp.status_code == 200
+    assert {i["username"] for i in resp.json()["data"]["items"]} == {"lizhen4", "liyue77"}
+
+    resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/member-candidates",
+        headers={"Authorization": "Bearer owner"},
+        params={"q": "%"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["items"] == []
+
+    # 非成员返回 404
+    resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/member-candidates",
+        headers={"Authorization": "Bearer other"},
+    )
+    assert resp.status_code == 404
+
+    add = await api_client.post(
+        f"/api/v1/projects/{project['id']}/members",
+        headers={"Authorization": "Bearer owner"},
+        json={"username": "lizhen4", "role": "viewer"},
+    )
+    assert add.status_code == 200
+    resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/member-candidates",
+        headers={"Authorization": "Bearer owner"},
+        params={"q": "lizhen4"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_transfer_owner_and_emergency_admin_handover(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+):
+    project = await _create_project(api_client)
+    admin = User(
+        username="sysadmin",
+        display_name="平台管理员",
+        email=None,
+        auth_source="local",
+        role=UserRole.ADMIN.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    db_session.add(admin)
+    await db_session.commit()
+    await db_session.refresh(admin)
+    users["sysadmin"] = admin
+
+    other_member_id = await _add_member(api_client, project["id"], role="editor")
+
+    blocked = await api_client.post(
+        f"/api/v1/projects/{project['id']}/transfer-owner",
+        headers={"Authorization": "Bearer sysadmin"},
+        json={"target_membership_id": other_member_id},
+    )
+    assert blocked.status_code == 403
+
+    ok = await api_client.post(
+        f"/api/v1/projects/{project['id']}/transfer-owner",
+        headers={"Authorization": "Bearer owner"},
+        json={"target_membership_id": other_member_id, "previous_owner_role": "editor"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["data"]["new_owner"]["role"] == "owner"
+    assert ok.json()["data"]["previous_owner_role"] == "editor"
+    assert ok.json()["data"]["emergency_admin_handover"] is False
+
+    users["other"].status = UserStatus.DISABLED.value
+    await db_session.commit()
+    members_resp = await api_client.get(
+        f"/api/v1/projects/{project['id']}/members",
+        headers={"Authorization": "Bearer owner"},
+    )
+    old_owner_membership_id = next(
+        m["id"] for m in members_resp.json()["data"]["items"] if m["user_id"] == users["owner"].id
+    )
+    handover = await api_client.post(
+        f"/api/v1/projects/{project['id']}/transfer-owner",
+        headers={"Authorization": "Bearer sysadmin"},
+        json={"target_membership_id": old_owner_membership_id},
+    )
+    assert handover.status_code == 200
+    assert handover.json()["data"]["new_owner"]["role"] == "owner"
+    assert handover.json()["data"]["emergency_admin_handover"] is True
+
+
+@pytest.mark.asyncio
+async def test_update_artifact_forbids_runner_and_viewer(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    users: dict[str, User],
+):
+    project = await _create_project(api_client)
+    member_id = await _add_member(api_client, project["id"], role="runner")
+    art = Artifact(
+        project_id=project["id"],
+        created_by=users["owner"].id,
+        artifact_type="molecule_table",
+        semantic_type="molecule_table",
+        name="original-name",
+    )
+    db_session.add(art)
+    await db_session.commit()
+    await db_session.refresh(art)
+
+    resp = await api_client.patch(
+        f"/api/v1/artifacts/{art.id}",
+        headers={"Authorization": "Bearer other"},
+        json={"name": "runner-renamed"},
+    )
+    assert resp.status_code == 403
+
+    await api_client.patch(
+        f"/api/v1/projects/{project['id']}/members/{member_id}",
+        headers={"Authorization": "Bearer owner"},
+        json={"role": "viewer"},
+    )
+    resp = await api_client.patch(
+        f"/api/v1/artifacts/{art.id}",
+        headers={"Authorization": "Bearer other"},
+        json={"name": "viewer-renamed"},
+    )
+    assert resp.status_code == 403
+
+    await api_client.patch(
+        f"/api/v1/projects/{project['id']}/members/{member_id}",
+        headers={"Authorization": "Bearer owner"},
+        json={"role": "editor"},
+    )
+    resp = await api_client.patch(
+        f"/api/v1/artifacts/{art.id}",
+        headers={"Authorization": "Bearer other"},
+        json={"name": "editor-renamed"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["name"] == "editor-renamed"
