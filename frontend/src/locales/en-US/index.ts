@@ -1586,6 +1586,37 @@ export default {
     artifactSummaryFocused: 'Path Focused from Panel',
     artifactSummaryPending: 'Current Path',
     noCompatibleArtifacts: 'No task artifact matches this input format',
+    versionAvailability: {
+      selectVersion: 'Select historical version',
+      versionLabel: 'v{version}',
+      latest: 'Latest',
+      selectedVersion: 'Selected version',
+      created: 'Created {time}',
+      expires: 'Expires {time}',
+      noExpiry: 'No expiry',
+      sourceTask: 'Task {id}',
+      sourceTaskMissing: 'Source task missing',
+      available: 'Available',
+      unavailable: 'Unavailable',
+      prefillBlocked:
+        'The artifact version specified in the link is unavailable. Binding has been blocked (no automatic fallback to another version).',
+      versionBlocked: 'This version is unavailable and has been blocked: {reasons}',
+      reasonsSeparator: '; ',
+      reasons: {
+        status_unavailable: 'Version status is not available',
+        expired: 'Version has expired',
+        file_missing: 'Version file is missing',
+        file_expired: 'Version file has expired',
+        file_unavailable: 'Version file is unavailable',
+        files_missing: 'Some files are missing',
+        no_readable_files: 'No readable file',
+        missing_source_task: 'Source task is empty',
+        type_mismatch: 'Artifact type does not match the input slot',
+        artifact_not_found: 'Artifact does not exist or is not accessible',
+        version_not_found: 'The specified version does not exist',
+        input_slot_not_found: 'Input slot does not exist or does not match'
+      }
+    },
     // Tool detail
     free: 'Free',
     introduction: 'Introduction',

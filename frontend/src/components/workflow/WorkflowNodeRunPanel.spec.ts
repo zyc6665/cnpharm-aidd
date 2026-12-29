@@ -483,7 +483,10 @@ describe('WorkflowNodeRunPanel', () => {
 
     const inputForm = wrapper.findComponent({ name: 'ToolRunInputForm' })
     expect(inputForm.props('showStandardArtifactInputs')).toBe(true)
-    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1')
+    // U44-2 起标准输入要支持「选历史版本」，因此列表请求带上 include_versions。
+    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1', {
+      include_versions: true,
+    })
     expect(inputForm.props('projectArtifacts')).toEqual([projectArtifact])
 
     vi.mocked(createTask).mockResolvedValue({

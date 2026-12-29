@@ -1,5 +1,17 @@
 <template>
   <div class="standard-artifact-inputs">
+    <div
+      v-if="prefillBlocked"
+      class="standard-artifact-blocked"
+      role="alert"
+      data-testid="standard-artifact-prefill-blocked"
+    >
+      <span>{{ t('tools.versionAvailability.prefillBlocked') }}</span>
+      <span data-testid="standard-artifact-prefill-reasons">
+        {{ versionReasonsText(prefillBlocked.reasons) }}
+      </span>
+    </div>
+
     <a-form-item
       v-for="slot in slots"
       :key="slot.name"
@@ -15,6 +27,14 @@
         >
           {{ t('tools.chooseProjectForArtifacts') }}
         </p>
+        <div
+          v-if="blockedMessageFor(slot.name)"
+          class="standard-artifact-blocked"
+          role="alert"
+          :data-testid="`standard-artifact-version-blocked-${slot.name}`"
+        >
+          {{ blockedMessageFor(slot.name) }}
+        </div>
         <ToolInputSourceSelector
           :model-value="sourceFor(slot)"
           :options="sourceOptionsFor(slot)"
@@ -27,30 +47,104 @@
             <a-select
               v-if="currentProjectId"
               data-testid="standard-artifact-select"
-              :value="selectedArtifacts[slot.name]?.latest_version.id"
+              :value="selectedArtifactIdFor(slot.name)"
               :loading="loading"
               allow-clear
               show-search
               option-filter-prop="label"
               :placeholder="projectArtifactPlaceholder"
-              @change="selectArtifact(slot.name, $event)"
+              @change="(value: unknown) => handleArtifactSelect(slot.name, value)"
             >
               <a-select-option
                 v-for="artifact in compatibleArtifacts(slot)"
-                :key="artifact.latest_version.id"
-                :value="artifact.latest_version.id"
+                :key="artifact.id"
+                :value="artifact.id"
                 :label="formatStandardArtifactLabel(artifact)"
               >
                 <div class="standard-artifact-option">
                   <span>{{ artifact.name || artifact.latest_version.filename }}</span>
-                  <small>{{ artifact.latest_version.filename }} · v{{ artifact.latest_version.version }}</small>
+                  <small>
+                    {{ artifact.latest_version.filename }} · v{{ artifact.latest_version.version }}
+                  </small>
                 </div>
               </a-select-option>
             </a-select>
+
+            <div
+              v-if="versionOptionsFor(slot.name).length > 1"
+              class="standard-artifact-version-control"
+              :data-testid="`standard-artifact-version-control-${slot.name}`"
+            >
+              <span class="standard-artifact-version-label">
+                {{ t('tools.versionAvailability.selectVersion') }}
+              </span>
+              <a-select
+                data-testid="standard-artifact-version-select"
+                :value="selectedVersionIdFor(slot.name)"
+                :placeholder="t('tools.versionAvailability.selectVersion')"
+                @change="(value: unknown) => handleVersionSelect(slot.name, value)"
+              >
+                <a-select-option
+                  v-for="option in versionOptionsFor(slot.name)"
+                  :key="option.version.id"
+                  :value="option.version.id"
+                  :disabled="!option.eligibility.available"
+                  :label="versionOptionText(option)"
+                >
+                  <div
+                    class="standard-artifact-version-option"
+                    :data-testid="`standard-artifact-version-option-${option.version.id}`"
+                  >
+                    <span class="standard-artifact-version-title">
+                      <span>
+                        {{
+                          t('tools.versionAvailability.versionLabel', {
+                            version: option.version.version
+                          })
+                        }}
+                      </span>
+                      <span
+                        v-if="option.eligibility.isLatest"
+                        class="standard-artifact-badge is-latest"
+                        data-testid="standard-artifact-version-latest"
+                      >
+                        {{ t('tools.versionAvailability.latest') }}
+                      </span>
+                      <span
+                        class="standard-artifact-badge"
+                        :class="option.eligibility.available ? 'is-available' : 'is-unavailable'"
+                        :data-testid="`standard-artifact-version-status-${option.version.id}`"
+                      >
+                        {{
+                          option.eligibility.available
+                            ? t('tools.versionAvailability.available')
+                            : t('tools.versionAvailability.unavailable')
+                        }}
+                      </span>
+                    </span>
+                    <small>{{ versionOptionMeta(option) }}</small>
+                    <small
+                      v-if="!option.eligibility.available"
+                      class="standard-artifact-version-reason"
+                    >
+                      {{ versionReasonsText(option.eligibility.reasons) }}
+                    </small>
+                  </div>
+                </a-select-option>
+              </a-select>
+              <p
+                v-if="selectedVersionSummary(slot.name)"
+                class="standard-artifact-selected-version"
+                data-testid="standard-artifact-selected-version"
+              >
+                {{ selectedVersionSummary(slot.name) }}
+              </p>
+            </div>
+
             <LibraryMoleculeSelect
               v-if="libraryArtifact(slot)"
               :artifact="libraryArtifact(slot)!"
-              :project-artifacts="projectArtifacts"
+              :project-artifacts="mergedProjectArtifacts"
               @select="handleLibraryMolecule(slot.name, $event)"
             />
             <p v-if="libraryArtifact(slot)" class="standard-artifact-library-hint">
@@ -93,17 +187,28 @@
 </template>
 
 <script setup lang="ts">
-  import { reactive, watch } from 'vue'
+  import { computed, getCurrentInstance, reactive, ref, watch } from 'vue'
   import type { UploadFile } from 'ant-design-vue'
   import { FileTextOutlined } from '@ant-design/icons-vue'
   import { useI18n } from 'vue-i18n'
-  import type { TypedArtifact } from '@/types/artifacts'
+  import type { ArtifactVersion, TypedArtifact } from '@/types/artifacts'
   import type { FileUploadResponse } from '@/types/models'
+  import * as artifactsApi from '@/api/artifacts'
   import {
+    evaluateArtifactVersionEligibility,
     filterCompatibleProjectArtifacts,
+    findArtifactVersion,
+    formatSourceTaskShortId,
     formatStandardArtifactLabel,
+    getArtifactLatestVersion,
     getStandardArtifactTypeLabelKey,
     getStandardInputAccept,
+    listArtifactVersionEligibility,
+    parseArtifactVersionQuery,
+    resolveArtifactVersionPrefill,
+    type ArtifactVersionEligibility,
+    type ArtifactVersionEligibilityReason,
+    type EligibleArtifactVersionEntry,
     type StandardArtifactInputSlot,
   } from '@/domain/tools'
   import {
@@ -150,6 +255,82 @@
   type SlotSourceMode = 'project' | 'upload'
   const slotSource = reactive<Record<string, SlotSourceMode>>({})
 
+  interface SlotVersionSelection {
+    artifactId: string
+    versionId?: string
+    blockedReasons: ArtifactVersionEligibilityReason[]
+  }
+
+  const slotSelections = reactive<Record<string, SlotVersionSelection | undefined>>({})
+  const loadedArtifacts = ref<TypedArtifact[]>([])
+  const versionsLoading = ref(false)
+  const prefillBlocked = ref<{ reasons: ArtifactVersionEligibilityReason[] } | null>(null)
+  let versionsLoadSeq = 0
+  let appliedPrefillKey = ''
+
+  // 只在真实 router 安装后读取全局 $route；测试里整体 mock vue-router 时优雅降级为无查询参数。
+  const instance = getCurrentInstance()
+  const currentRoute = computed(() => {
+    const proxy = instance?.proxy as
+      | { $route?: { query?: Record<string, unknown> } }
+      | undefined
+    const resolved = proxy?.$route
+    return resolved && typeof resolved === 'object' ? resolved : null
+  })
+  const prefillQuery = computed(() => parseArtifactVersionQuery(currentRoute.value?.query))
+
+  /**
+   * 结构版本列表由本组件按 include_versions=true 拉取（复用 #589 契约），
+   * 父层传入的 projectArtifacts 仍作为兜底/初始数据，二者按产物 id 合并。
+   */
+  const mergedProjectArtifacts = computed<TypedArtifact[]>(() => {
+    if (!loadedArtifacts.value.length) return [...props.projectArtifacts]
+    const byId = new Map<string, TypedArtifact>()
+    for (const artifact of props.projectArtifacts) byId.set(artifact.id, artifact)
+    for (const artifact of loadedArtifacts.value) byId.set(artifact.id, artifact)
+    return Array.from(byId.values())
+  })
+
+  watch(
+    () => props.currentProjectId,
+    async (projectId) => {
+      const seq = ++versionsLoadSeq
+      loadedArtifacts.value = []
+      if (!projectId) {
+        versionsLoading.value = false
+        return
+      }
+      let loader: unknown
+      try {
+        loader = (artifactsApi as Record<string, unknown>).getProjectArtifacts
+      } catch {
+        loader = undefined
+      }
+      if (typeof loader !== 'function') {
+        versionsLoading.value = false
+        return
+      }
+      versionsLoading.value = true
+      try {
+        const response = await (
+          loader as typeof artifactsApi.getProjectArtifacts
+        )(projectId, {
+          include_versions: true,
+          page: 1,
+          page_size: 100,
+        })
+        if (seq !== versionsLoadSeq) return
+        const items = response?.data?.items
+        loadedArtifacts.value = Array.isArray(items) ? items : []
+      } catch {
+        if (seq === versionsLoadSeq) loadedArtifacts.value = []
+      } finally {
+        if (seq === versionsLoadSeq) versionsLoading.value = false
+      }
+    },
+    { immediate: true }
+  )
+
   function sourceFor(slot: StandardArtifactInputSlot): SlotSourceMode {
     const current = slotSource[slot.name]
     if (current === 'project' && !props.currentProjectId) return 'upload'
@@ -172,6 +353,10 @@
     if (value === 'project' || value === 'upload') slotSource[slotName] = value
   }
 
+  function clearSlotSelection(slotName: string) {
+    delete slotSelections[slotName]
+  }
+
   /** 切换来源后清空旧来源的文件/产物与已绑定示例，保证提交只用当前来源的数据。 */
   function handleSlotSourceChange(slotName: string, next: string, previous: string) {
     if (next === previous) return
@@ -179,6 +364,7 @@
       emit('update-upload-list', slotName, [])
       emit('clear-example', slotName)
     } else if (next === 'upload') {
+      clearSlotSelection(slotName)
       emit('select-artifact', slotName, undefined)
     }
   }
@@ -188,8 +374,11 @@
     (nextProjectId, previousProjectId) => {
       if (nextProjectId === previousProjectId) return
       const nextMode: SlotSourceMode = nextProjectId ? 'project' : 'upload'
+      appliedPrefillKey = ''
+      prefillBlocked.value = null
       for (const slot of props.slots) {
         slotSource[slot.name] = nextMode
+        clearSlotSelection(slot.name)
         // 项目切换：清掉旧项目的产物选择、上传文件与示例绑定。
         emit('select-artifact', slot.name, undefined)
         emit('update-upload-list', slot.name, [])
@@ -206,7 +395,7 @@
   }
 
   const compatibleArtifacts = (slot: StandardArtifactInputSlot) => {
-    return filterCompatibleProjectArtifacts(slot, props.projectArtifacts)
+    return filterCompatibleProjectArtifacts(slot, mergedProjectArtifacts.value)
   }
 
   const standardArtifactTypeLabel = (type: string) => {
@@ -214,12 +403,255 @@
     return key ? t(key) : undefined
   }
 
-  const selectArtifact = (slotName: string, value: unknown) => {
-    emit('select-artifact', slotName, typeof value === 'string' ? value : undefined)
+  function selectedArtifactFor(slotName: string): TypedArtifact | undefined {
+    const state = slotSelections[slotName]
+    if (state?.artifactId) {
+      const matched = mergedProjectArtifacts.value.find(artifact => artifact.id === state.artifactId)
+      if (matched) return matched
+    }
+    const propArtifact = props.selectedArtifacts[slotName]
+    if (propArtifact) {
+      return (
+        mergedProjectArtifacts.value.find(artifact => artifact.id === propArtifact.id) ??
+        propArtifact
+      )
+    }
+    return undefined
   }
 
+  function selectedArtifactIdFor(slotName: string): string | undefined {
+    return selectedArtifactFor(slotName)?.id
+  }
+
+  function selectedVersionIdFor(slotName: string): string | undefined {
+    const artifact = selectedArtifactFor(slotName)
+    if (!artifact) return undefined
+    const state = slotSelections[slotName]
+    if (state?.artifactId === artifact.id && state.versionId) return state.versionId
+    return getArtifactLatestVersion(artifact)?.id ?? artifact.latest_version?.id
+  }
+
+  function versionOptionsFor(slotName: string): EligibleArtifactVersionEntry[] {
+    const artifact = selectedArtifactFor(slotName)
+    if (!artifact) return []
+    return listArtifactVersionEligibility({ artifact })
+  }
+
+  function versionReasonsText(reasons: readonly ArtifactVersionEligibilityReason[]): string {
+    if (!reasons.length) return ''
+    const separator = t('tools.versionAvailability.reasonsSeparator')
+    return reasons
+      .map(reason => t(`tools.versionAvailability.reasons.${reason}`))
+      .join(separator)
+  }
+
+  function versionOptionMeta(option: EligibleArtifactVersionEntry): string {
+    const parts: string[] = [option.version.filename]
+    parts.push(
+      t('tools.versionAvailability.created', {
+        time: option.version.created_at,
+      })
+    )
+    parts.push(
+      option.version.expires_at
+        ? t('tools.versionAvailability.expires', { time: option.version.expires_at })
+        : t('tools.versionAvailability.noExpiry')
+    )
+    const shortTaskId = formatSourceTaskShortId(
+      option.eligibility.sourceTaskId ?? option.version.source_task_id
+    )
+    parts.push(
+      shortTaskId
+        ? t('tools.versionAvailability.sourceTask', { id: shortTaskId })
+        : t('tools.versionAvailability.sourceTaskMissing')
+    )
+    return parts.join(' · ')
+  }
+
+  function versionOptionText(option: EligibleArtifactVersionEntry): string {
+    return [
+      t('tools.versionAvailability.versionLabel', { version: option.version.version }),
+      option.version.filename,
+      option.eligibility.isLatest ? t('tools.versionAvailability.latest') : '',
+      versionOptionMeta(option),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+
+  function selectedVersionSummary(slotName: string): string {
+    const artifact = selectedArtifactFor(slotName)
+    const versionId = selectedVersionIdFor(slotName)
+    if (!artifact || !versionId) return ''
+    const version = findArtifactVersion(artifact, versionId)
+    if (!version) return ''
+    const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
+    const parts = [
+      t('tools.versionAvailability.selectedVersion'),
+      t('tools.versionAvailability.versionLabel', { version: version.version }),
+      version.filename,
+    ]
+    if (eligibility.isLatest) parts.push(t('tools.versionAvailability.latest'))
+    const shortTaskId = formatSourceTaskShortId(
+      eligibility.sourceTaskId ?? version.source_task_id
+    )
+    parts.push(
+      shortTaskId
+        ? t('tools.versionAvailability.sourceTask', { id: shortTaskId })
+        : t('tools.versionAvailability.sourceTaskMissing')
+    )
+    parts.push(
+      eligibility.available
+        ? t('tools.versionAvailability.available')
+        : versionReasonsText(eligibility.reasons)
+    )
+    return parts.join(' · ')
+  }
+
+  function blockedMessageFor(slotName: string): string {
+    const reasons = slotSelections[slotName]?.blockedReasons ?? []
+    if (!reasons.length) return ''
+    return t('tools.versionAvailability.versionBlocked', {
+      reasons: versionReasonsText(reasons),
+    })
+  }
+
+  function applyVersionSelection(
+    slotName: string,
+    artifact: TypedArtifact,
+    version: ArtifactVersion
+  ) {
+    const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
+    const blockedReasons = eligibility.available ? [] : [...eligibility.reasons]
+    slotSelections[slotName] = {
+      artifactId: artifact.id,
+      versionId: version.id,
+      blockedReasons,
+    }
+    emit('select-artifact', slotName, eligibility.available ? version.id : undefined)
+  }
+
+  function handleArtifactSelect(slotName: string, value: unknown) {
+    const artifactId = typeof value === 'string' ? value : undefined
+    if (!artifactId) {
+      clearSlotSelection(slotName)
+      emit('select-artifact', slotName, undefined)
+      return
+    }
+    const artifact =
+      mergedProjectArtifacts.value.find(candidate => candidate.id === artifactId) ??
+      props.projectArtifacts.find(candidate => candidate.id === artifactId)
+    if (!artifact) {
+      slotSelections[slotName] = {
+        artifactId,
+        blockedReasons: ['artifact_not_found'],
+      }
+      emit('select-artifact', slotName, undefined)
+      return
+    }
+    const latest = getArtifactLatestVersion(artifact)
+    if (!latest) {
+      slotSelections[slotName] = {
+        artifactId,
+        blockedReasons: ['version_not_found'],
+      }
+      emit('select-artifact', slotName, undefined)
+      return
+    }
+    applyVersionSelection(slotName, artifact, latest)
+  }
+
+  function handleVersionSelect(slotName: string, value: unknown) {
+    const versionId = typeof value === 'string' ? value : undefined
+    const artifact = selectedArtifactFor(slotName)
+    if (!artifact || !versionId) return
+    const version = findArtifactVersion(artifact, versionId)
+    if (!version) {
+      slotSelections[slotName] = {
+        artifactId: artifact.id,
+        versionId,
+        blockedReasons: ['version_not_found'],
+      }
+      emit('select-artifact', slotName, undefined)
+      return
+    }
+    applyVersionSelection(slotName, artifact, version)
+  }
+
+  const prefillKey = computed(() => {
+    const query = prefillQuery.value
+    if (!query.artifactId && !query.versionId) return ''
+    return `${query.artifactId ?? ''}|${query.versionId ?? ''}|${query.inputSlot ?? ''}`
+  })
+
+  function applyPrefillResolution(
+    resolution: ReturnType<typeof resolveArtifactVersionPrefill>
+  ) {
+    if (resolution.status === 'none') return
+    if (
+      resolution.status === 'eligible' &&
+      resolution.slotName &&
+      resolution.artifact &&
+      resolution.version
+    ) {
+      prefillBlocked.value = null
+      slotSource[resolution.slotName] = 'project'
+      slotSelections[resolution.slotName] = {
+        artifactId: resolution.artifact.id,
+        versionId: resolution.version.id,
+        blockedReasons: [],
+      }
+      emit('select-artifact', resolution.slotName, resolution.version.id)
+      return
+    }
+
+    prefillBlocked.value = { reasons: resolution.reasons }
+    if (resolution.slotName) {
+      const slot = props.slots.find(candidate => candidate.name === resolution.slotName)
+      if (slot && resolution.artifact) {
+        slotSource[slot.name] = 'project'
+      }
+      slotSelections[resolution.slotName] = {
+        artifactId: resolution.artifact?.id ?? resolution.query.artifactId ?? '',
+        ...(resolution.version?.id ?? resolution.query.versionId
+          ? { versionId: resolution.version?.id ?? resolution.query.versionId }
+          : {}),
+        blockedReasons: resolution.reasons,
+      }
+      emit('select-artifact', resolution.slotName, undefined)
+    }
+  }
+
+  watch(
+    [prefillKey, mergedProjectArtifacts, () => props.slots, versionsLoading],
+    () => {
+      const query = prefillQuery.value
+      const key = prefillKey.value
+      if (!key || key === appliedPrefillKey) return
+      if (!query.artifactId && !query.versionId) return
+      if (versionsLoading.value && mergedProjectArtifacts.value.length === 0) return
+
+      const resolution = resolveArtifactVersionPrefill({
+        query,
+        artifacts: mergedProjectArtifacts.value,
+        slots: props.slots,
+      })
+      // 产物列表仍在加载时不要急着判定「找不到产物」。
+      if (
+        versionsLoading.value &&
+        resolution.status === 'blocked' &&
+        resolution.reasons.includes('artifact_not_found')
+      ) {
+        return
+      }
+      appliedPrefillKey = key
+      applyPrefillResolution(resolution)
+    },
+    { immediate: true }
+  )
+
   const libraryArtifact = (slot: StandardArtifactInputSlot): TypedArtifact | undefined => {
-    const artifact = props.selectedArtifacts[slot.name]
+    const artifact = selectedArtifactFor(slot.name)
     return isMoleculeLibrary(artifact) ? artifact : undefined
   }
 
@@ -271,6 +703,77 @@
       color: @text-color-light-tertiary;
       font-size: @font-size-sm;
     }
+  }
+
+  .standard-artifact-version-control {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-xs;
+    padding: @spacing-sm;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-base;
+    background: @bg-elevated;
+  }
+
+  .standard-artifact-version-label {
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .standard-artifact-version-option {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+
+    small {
+      color: @text-color-light-tertiary;
+      font-size: @font-size-sm;
+    }
+  }
+
+  .standard-artifact-version-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .standard-artifact-badge {
+    padding: 0 6px;
+    border-radius: @border-radius-base;
+    font-size: @font-size-xs;
+
+    &.is-latest {
+      color: @primary-color;
+      background: @accent-color-light;
+    }
+
+    &.is-available {
+      color: @success-color;
+    }
+
+    &.is-unavailable,
+    &.standard-artifact-version-reason {
+      color: @error-color;
+    }
+  }
+
+  .standard-artifact-selected-version {
+    margin: 0;
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .standard-artifact-blocked {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: @spacing-xs @spacing-sm;
+    color: @error-color;
+    border: 1px solid @error-color;
+    border-radius: @border-radius-base;
+    background: @bg-elevated;
+    font-size: @font-size-sm;
+    line-height: 1.5;
   }
 
   .standard-artifact-library-hint {

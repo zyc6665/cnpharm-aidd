@@ -145,4 +145,80 @@ describe('useToolDetailSubmission', () => {
     expect(onTaskCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-created' }))
     expect(submission.submitting.value).toBe(false)
   })
+
+  it('forwards selected non-latest standard artifact version IDs into input_bindings (U44)', async () => {
+    const api = {
+      uploadFile: vi.fn(),
+      prepareTaskRun: vi.fn().mockResolvedValue(makeReadyPreview()),
+      createTask: vi.fn().mockResolvedValue(makeTask()),
+    }
+    const latestVersion = {
+      id: 'ver-2',
+      version: 2,
+      filename: 'mols-v2.csv',
+      size_bytes: 20,
+      sha256: 'b'.repeat(64),
+      status: 'available',
+      created_at: '2026-12-02T00:00:00Z',
+    }
+    const historicalVersion = {
+      id: 'ver-1',
+      version: 1,
+      filename: 'mols-v1.csv',
+      size_bytes: 10,
+      sha256: 'a'.repeat(64),
+      status: 'available',
+      created_at: '2026-12-01T00:00:00Z',
+    }
+    const artifact = {
+      id: 'art-mols',
+      project_id: 'project-1',
+      artifact_type: 'molecule_table' as const,
+      semantic_type: 'molecule_table',
+      standard_type: 'molecule_table',
+      standard_version: 1,
+      name: 'Molecules',
+      latest_version: latestVersion,
+      versions: [latestVersion, historicalVersion],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:00:00Z',
+    }
+    const submission = useToolDetailSubmission({
+      isLoggedIn: computed(() => true),
+      toolId: computed(() => 'tool-screen'),
+      taskName: ref('Reuse v1'),
+      projectId: computed(() => 'project-1'),
+      flattenedSchema: computed(() => ({ type: 'object', required: [], properties: {} })),
+      formState: reactive({}),
+      fileList: reactive({}),
+      selectedArtifacts: reactive({}),
+      resolvedFiles: {},
+      standardInputSlots: computed(() => [{ name: 'molecules', type: 'molecule_table@1', required: true }]),
+      standardInputFileFieldBindings: computed(() => ({})),
+      selectedStandardArtifacts: reactive({ molecules: artifact }),
+      selectedStandardVersionIds: reactive({ molecules: 'ver-1' }),
+      standardInputFileList: reactive({}),
+      executorType: computed(() => 'k8s_job'),
+      missingRequiredStandardSlots: computed(() => []),
+      api,
+      onRequireLogin: vi.fn(),
+      onNoSchema: vi.fn(),
+      onMissingStandardInputs: vi.fn(),
+      onBlocked: vi.fn(),
+      onTaskCreated: vi.fn(),
+    })
+
+    await submission.handleSubmit()
+
+    expect(api.prepareTaskRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input_bindings: { molecules: 'ver-1' },
+      }),
+    )
+    expect(api.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input_bindings: { molecules: 'ver-1' },
+      }),
+    )
+  })
 })

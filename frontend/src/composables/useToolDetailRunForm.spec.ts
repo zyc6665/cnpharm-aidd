@@ -181,4 +181,72 @@ describe('useToolDetailRunForm', () => {
     expect(clearFieldValidation).toHaveBeenCalledWith('ligand_pdb')
     expect(onSuccess).toHaveBeenCalled()
   })
+
+  it('tracks and clears non-latest historical standard artifact versions end to end (U44)', () => {
+    const tool = makeTool({
+      type: 'ssh_job',
+      tool_package_manifest: {
+        api_version: 'aidd.platform/tool-package',
+        kind: 'ToolPackage',
+        artifacts: {
+          inputs: [{ name: 'molecules', type: 'molecule_table@1', required: true }],
+          outputs: [],
+        },
+        parameters_schema: { type: 'object', properties: {}, required: [] },
+      },
+    })
+    const runForm = useToolDetailRunForm({
+      tool: computed(() => tool),
+      isAuthenticated: computed(() => true),
+    })
+    runForm.initializeFromSurface()
+
+    const latestVersion = {
+      id: 'ver-2',
+      version: 2,
+      filename: 'mols-v2.csv',
+      size_bytes: 20,
+      sha256: 'b'.repeat(64),
+      status: 'available',
+      created_at: '2026-12-02T00:00:00Z',
+    }
+    const historicalVersion = {
+      id: 'ver-1',
+      version: 1,
+      filename: 'mols-v1.csv',
+      size_bytes: 10,
+      sha256: 'a'.repeat(64),
+      status: 'available',
+      created_at: '2026-12-01T00:00:00Z',
+    }
+    const artifact = {
+      id: 'art-mols',
+      project_id: 'project-1',
+      artifact_type: 'molecule_table' as const,
+      semantic_type: 'molecule_table',
+      standard_type: 'molecule_table',
+      standard_version: 1,
+      name: 'Molecules',
+      latest_version: latestVersion,
+      versions: [latestVersion, historicalVersion],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:00:00Z',
+    }
+
+    runForm.selectStandardArtifact('molecules', 'ver-1', [artifact])
+
+    expect(runForm.selectedStandardArtifacts.molecules?.id).toBe('art-mols')
+    expect(runForm.selectedStandardVersionIds.molecules).toBe('ver-1')
+    expect(runForm.standardInputBindings.value).toEqual({ molecules: 'ver-1' })
+    expect(runForm.missingRequiredStandardSlots.value).toEqual([])
+
+    runForm.updateStandardInputFileList('molecules', [{ uid: 'u1', name: 'override.csv' }])
+    expect(runForm.selectedStandardArtifacts.molecules).toBeUndefined()
+    expect(runForm.selectedStandardVersionIds.molecules).toBeUndefined()
+    expect(runForm.standardInputBindings.value).toEqual({})
+
+    runForm.selectStandardArtifact('molecules', 'ver-1', [artifact])
+    runForm.clearInputFiles()
+    expect(runForm.selectedStandardVersionIds.molecules).toBeUndefined()
+  })
 })

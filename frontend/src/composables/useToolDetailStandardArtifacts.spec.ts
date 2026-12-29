@@ -66,7 +66,7 @@ describe('useToolDetailStandardArtifacts', () => {
     standardArtifacts.handleStandardArtifactSelection('protein', 'version-protein')
     standardArtifacts.handleStandardInputFileListChange('protein', files)
 
-    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1')
+    expect(getAllProjectArtifacts).toHaveBeenCalledWith('project-1', { include_versions: true })
     expect(standardArtifacts.standardProjectArtifacts.value).toEqual([artifact])
     expect(standardArtifacts.standardArtifactsLoading.value).toBe(false)
     expect(selectStandardArtifact).toHaveBeenCalledWith('protein', 'version-protein', [artifact])
