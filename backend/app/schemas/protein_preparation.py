@@ -27,6 +27,7 @@ class ProteinPreparationOptions(BaseModel):
     keep_metals: bool = True
     keep_cofactors: bool = True
     remove_non_target_ligands: bool = True
+    extract_ligands: bool = True
     output_formats: list[ProteinPreparationOutputFormat] = Field(
         default_factory=lambda: ["prepared_pdb", "receptor_pdbqt"]
     )

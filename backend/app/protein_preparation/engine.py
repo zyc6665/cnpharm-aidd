@@ -20,6 +20,11 @@ COFACTOR_RESIDUES = {
     "ATP", "ADP", "AMP", "FAD", "FMN", "NAD", "NADH", "NAG", "SAM", "HEM",
     "PLP", "COA", "GDP", "GTP", "UDP", "UTP",
 }
+BUFFER_RESIDUES = {
+    "SO4", "PO4", "GOL", "EDO", "DMS", "CL", "ACT", "PEG", "MPD", "TRS",
+    "MES", "BME", "FMT", "CIT", "TAR", "EPE", "HEPES", "IMD", "ACE", "NME",
+    "NH2", "UNK", "DOD", "SOL", "TIP", "TIP3",
+}
 
 
 class ProteinPreparationError(RuntimeError):
@@ -63,6 +68,14 @@ def prepare_protein(
     fallback_reason: str | None = None
     executed_steps: dict[str, bool] = {}
 
+    extracted_ligands: list[dict[str, Any]] = []
+    extracted_files: dict[str, PreparedProteinFile] = {}
+    if options.extract_ligands:
+        extracted_ligands, extracted_files, extract_warnings = extract_ligands_from_pdb(
+            source_path, output_dir
+        )
+        warnings.extend(extract_warnings)
+
     try:
         executed_steps, open_source_warnings = _run_open_source_preparation(
             source_path,
@@ -97,7 +110,7 @@ def prepare_protein(
     except Exception as exc:
         raise ProteinPreparationError(f"开源蛋白预处理失败: {exc}") from exc
 
-    files: dict[str, PreparedProteinFile] = {}
+    files: dict[str, PreparedProteinFile] = dict(extracted_files)
     if "prepared_pdb" in requested_formats:
         files["prepared_pdb"] = PreparedProteinFile(
             role="prepared_pdb",
@@ -141,6 +154,7 @@ def prepare_protein(
             "modify_protonation_at_ph": options.ph,
             "optimize_hydrogen_bonding": executed_steps.get("optimize_hydrogen_bonding", False),
             "remove_small_molecules": executed_steps.get("remove_small_molecules", False),
+            "extract_ligands": bool(options.extract_ligands and extracted_ligands),
             "energy_minimization": executed_steps.get("energy_minimization", False),
         },
         "requested_steps": {
@@ -150,8 +164,10 @@ def prepare_protein(
             "modify_protonation_at_ph": options.add_hydrogens,
             "optimize_hydrogen_bonding": options.optimize_hydrogen_bonding,
             "remove_small_molecules": options.remove_non_target_ligands,
+            "extract_ligands": options.extract_ligands,
             "energy_minimization": options.energy_minimization,
         },
+        "extracted_ligands": extracted_ligands,
         "warnings": warnings,
         "files": {role: str(file.path) for role, file in files.items()},
     }
@@ -312,6 +328,170 @@ def _write_prepared_pdb(
         )
     ]
     target_path.write_text("\n".join(kept_lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _is_extractable_ligand_resname(res_name: str) -> bool:
+    code = res_name.strip().upper()
+    if not code:
+        return False
+    if code in WATER_RESIDUES or code in METAL_RESIDUES or code in COFACTOR_RESIDUES:
+        return False
+    if code in BUFFER_RESIDUES:
+        return False
+    return True
+
+
+def _try_convert_ligand_pdb_to_sdf(pdb_path: Path, sdf_path: Path) -> str | None:
+    """尝试将拆出的配体 PDB 转为 SDF；失败时返回原因，不影响主任务与无损 PDB。"""
+    try:
+        from rdkit import Chem
+
+        mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=False, sanitize=True)
+        if mol is None:
+            mol = Chem.MolFromPDBFile(str(pdb_path), removeHs=False, sanitize=False)
+        if mol is not None and mol.GetNumAtoms() > 0:
+            writer = Chem.SDWriter(str(sdf_path))
+            try:
+                writer.write(mol)
+            finally:
+                writer.close()
+            if sdf_path.exists() and sdf_path.stat().st_size > 0:
+                return None
+    except Exception:
+        pass
+
+    obabel = shutil.which("obabel")
+    if obabel:
+        result = subprocess.run(
+            [obabel, "-ipdb", str(pdb_path), "-osdf", "-O", str(sdf_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0 and sdf_path.exists() and sdf_path.stat().st_size > 0:
+            return None
+        detail = (result.stderr or result.stdout or "obabel 转换失败").strip()
+        return f"共晶配体 SDF 转换失败（已保留无损 PDB）：{detail}"
+
+    return "未安装 RDKit / obabel，未生成 extracted_ligand.sdf（已保留无损 PDB）"
+
+
+def extract_ligands_from_pdb(
+    source_path: Path,
+    output_dir: Path,
+) -> tuple[list[dict[str, Any]], dict[str, PreparedProteinFile], list[str]]:
+    """在清理 HETATM 前拆出原始复合物中的共晶小分子配体并保留原始坐标与内部 CONECT 键。"""
+    lines = source_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    grouped_lines: dict[tuple[str, str, str, str], list[str]] = {}
+    grouped_coords: dict[tuple[str, str, str, str], list[tuple[float, float, float]]] = {}
+    grouped_serials: dict[tuple[str, str, str, str], set[int]] = {}
+
+    for line in lines:
+        if not line.startswith("HETATM") or len(line) < 54:
+            continue
+        res_name = line[17:20].strip().upper()
+        if not _is_extractable_ligand_resname(res_name):
+            continue
+        chain_id = line[21:22].strip() or "A"
+        res_seq = line[22:26].strip()
+        ins_code = line[26:27].strip()
+        try:
+            x = float(line[30:38])
+            y = float(line[38:46])
+            z = float(line[46:54])
+        except ValueError:
+            continue
+        key = (res_name, chain_id, res_seq, ins_code)
+        grouped_lines.setdefault(key, []).append(line)
+        grouped_coords.setdefault(key, []).append((x, y, z))
+        serial_raw = line[6:11].strip()
+        if serial_raw.isdigit():
+            grouped_serials.setdefault(key, set()).add(int(serial_raw))
+
+    if not grouped_lines:
+        return [], {}, []
+
+    # 按重原子/原子数降序排列，主配体（最大有机分子）排第一。
+    ordered_keys = sorted(
+        grouped_lines.keys(),
+        key=lambda k: (-len(grouped_lines[k]), k),
+    )
+    metadata_list: list[dict[str, Any]] = []
+    for key in ordered_keys:
+        res_name, chain_id, res_seq, ins_code = key
+        coords = grouped_coords[key]
+        n = len(coords)
+        cx = round(sum(p[0] for p in coords) / n, 3)
+        cy = round(sum(p[1] for p in coords) / n, 3)
+        cz = round(sum(p[2] for p in coords) / n, 3)
+        metadata_list.append(
+            {
+                "res_name": res_name,
+                "chain_id": chain_id,
+                "res_seq": res_seq,
+                "ins_code": ins_code,
+                "atom_count": n,
+                "center": {"x": cx, "y": cy, "z": cz},
+                "is_primary": key == ordered_keys[0],
+            }
+        )
+
+    primary_key = ordered_keys[0]
+    p_res, p_chain, p_seq, _p_ins = primary_key
+    p_serials = grouped_serials.get(primary_key, set())
+    conect_lines: list[str] = []
+    if p_serials:
+        for line in lines:
+            if not line.startswith("CONECT"):
+                continue
+            src_raw = line[6:11].strip()
+            if not src_raw.isdigit():
+                continue
+            src = int(src_raw)
+            if src not in p_serials:
+                continue
+            neighbors: list[str] = []
+            for pos in range(11, len(line), 5):
+                nb_raw = line[pos:pos + 5].strip()
+                if not nb_raw.isdigit():
+                    continue
+                nb = int(nb_raw)
+                if nb in p_serials:
+                    neighbors.append(f"{nb:>5d}")
+            if neighbors:
+                conect_lines.append(f"CONECT{src:>5d}{''.join(neighbors)}")
+
+    ligand_pdb = output_dir / "extracted_ligand.pdb"
+    pdb_content = "\n".join(
+        [
+            f"REMARK   1 EXTRACTED LIGAND {p_res} CHAIN {p_chain} RESSEQ {p_seq}",
+            *grouped_lines[primary_key],
+            *conect_lines,
+            "END",
+        ]
+    ) + "\n"
+    ligand_pdb.write_text(pdb_content, encoding="utf-8")
+
+    extracted_files: dict[str, PreparedProteinFile] = {
+        "ligand_pdb": PreparedProteinFile(
+            role="ligand_pdb",
+            path=ligand_pdb,
+            content_type="chemical/x-pdb",
+        )
+    }
+    warnings: list[str] = []
+    ligand_sdf = output_dir / "extracted_ligand.sdf"
+    sdf_warning = _try_convert_ligand_pdb_to_sdf(ligand_pdb, ligand_sdf)
+    if sdf_warning is None and ligand_sdf.exists() and ligand_sdf.stat().st_size > 0:
+        extracted_files["ligand_sdf"] = PreparedProteinFile(
+            role="ligand_sdf",
+            path=ligand_sdf,
+            content_type="chemical/x-mdl-sdfile",
+        )
+    elif sdf_warning:
+        warnings.append(sdf_warning)
+
+    return metadata_list, extracted_files, warnings
 
 
 def _is_removed_water_line(line: str, remove_water: bool) -> bool:

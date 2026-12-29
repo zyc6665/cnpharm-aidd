@@ -192,3 +192,119 @@ def test_prepare_protein_keeps_prepared_pdb_when_obabel_is_missing(tmp_path, mon
     assert result.report["missing_tools"] == ["obabel"]
     assert result.report["status"] == "degraded"
     assert any("obabel" in warning for warning in result.warnings)
+
+
+def test_prepare_protein_extracts_ligand_skips_buffer_and_water_with_sdf(tmp_path, monkeypatch):
+    source = tmp_path / "complex.pdb"
+    source.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C  \n"
+        "HETATM    2  C1  AQ4 A 999      10.000   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    3  C2  AQ4 A 999      11.500   0.000   0.000  1.00 15.00           C  \n"
+        "HETATM    4  O1  AQ4 A 999      12.500   1.000   0.000  1.00 15.00           O  \n"
+        "HETATM    5  S   SO4 A1001      20.000  20.000  20.000  1.00 30.00           S  \n"
+        "HETATM    6  O   HOH A2001       5.000   5.000   5.000  1.00 30.00           O  \n"
+        "CONECT    2    1    3\n"
+        "CONECT    3    2    4\n"
+        "CONECT    5    6\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        engine,
+        "_run_open_source_preparation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
+        ),
+    )
+
+    result = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(output_formats=["prepared_pdb"]),
+        output_dir=tmp_path / "out",
+    )
+
+    assert "prepared_pdb" in result.files
+    assert "ligand_pdb" in result.files
+    prepared_text = result.files["prepared_pdb"].path.read_text(encoding="utf-8")
+    assert "AQ4" not in prepared_text
+    assert "SO4" not in prepared_text
+    assert "HOH" not in prepared_text
+
+    ligand_text = result.files["ligand_pdb"].path.read_text(encoding="utf-8")
+    assert "AQ4" in ligand_text
+    assert "ATOM" not in ligand_text
+    assert "SO4" not in ligand_text
+    assert "HOH" not in ligand_text
+    assert "CONECT    2    3" in ligand_text
+    assert "CONECT    2    1" not in ligand_text
+    assert "CONECT    5" not in ligand_text
+
+    assert len(result.report["extracted_ligands"]) == 1
+    meta = result.report["extracted_ligands"][0]
+    assert meta["res_name"] == "AQ4"
+    assert meta["atom_count"] == 3
+    assert meta["is_primary"] is True
+    assert meta["center"] == {"x": 11.333, "y": 0.333, "z": 0.0}
+    assert result.report["steps"]["extract_ligands"] is True
+    # 本机安装了 RDKit 时会自动生成 extracted_ligand.sdf
+    assert "ligand_sdf" in result.files
+    assert result.files["ligand_sdf"].path.stat().st_size > 0
+
+
+def test_prepare_protein_can_disable_extract_ligands(tmp_path, monkeypatch):
+    source = tmp_path / "complex.pdb"
+    source.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C  \n"
+        "HETATM    2  C1  AQ4 A 999      10.000   0.000   0.000  1.00 15.00           C  \n"
+        "END\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        engine,
+        "_run_open_source_preparation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
+        ),
+    )
+
+    result = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(output_formats=["prepared_pdb"], extract_ligands=False),
+        output_dir=tmp_path / "out",
+    )
+
+    assert set(result.files) == {"prepared_pdb"}
+    assert result.report["extracted_ligands"] == []
+    assert result.report["steps"]["extract_ligands"] is False
+
+
+def test_prepare_protein_keeps_ligand_pdb_when_sdf_conversion_fails(tmp_path, monkeypatch):
+    source = tmp_path / "complex.pdb"
+    source.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C  \n"
+        "HETATM    2  C1  AQ4 A 999      10.000   0.000   0.000  1.00 15.00           C  \n"
+        "END\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        engine,
+        "_run_open_source_preparation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            engine.OpenSourcePreparationUnavailable("PDBFixer 不可用")
+        ),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_try_convert_ligand_pdb_to_sdf",
+        lambda pdb_path, sdf_path: "模拟 SDF 转换失败（已保留无损 PDB）",
+    )
+
+    result = engine.prepare_protein(
+        source,
+        ProteinPreparationOptions(output_formats=["prepared_pdb"]),
+        output_dir=tmp_path / "out",
+    )
+
+    assert "ligand_pdb" in result.files
+    assert "ligand_sdf" not in result.files
+    assert any("SDF 转换失败" in w for w in result.warnings)
