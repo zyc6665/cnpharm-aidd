@@ -2183,9 +2183,42 @@ export default {
       downloadFailed: '下载失败，请稍后重试',
       downloadUnavailable: '该产物没有可下载的版本记录',
       lineage: '查看谱系追溯',
+      nextStep: '下一步工具',
       viewTaskDetail: '查看任务详情',
       viewTaskLogs: '查看执行日志',
       highlighted: '已定位到产物 {name}（版本 {version}）'
+    },
+    compatibleTools: {
+      title: '下一步：可用的下游工具',
+      loading: '正在查询兼容工具…',
+      inputSlot: '输入槽',
+      selectedRole: '匹配角色',
+      suggested: '建议先运行 {slug}',
+      empty: '没有找到下游兼容工具',
+      emptyHint: '当前产物暂时没有已发布的兼容工具。你可以直接下载结果、返回列表，或留在本页结束本次操作。',
+      typeOnlyTitle: '兼容工具接口不可用，已降级为类型初筛',
+      typeOnlyHint: '以下推荐仅基于产物类型匹配，未校验角色与就绪状态。请到工具页确认输入后再提交。',
+      loadFailed: '兼容工具推荐加载失败',
+      retry: '重试',
+      jumpHint: '跳转后不会自动提交任务：请在工具页确认输入与项目后手动提交。',
+      download: '下载结果',
+      backToList: '返回列表',
+      finish: '完成并留在结果页',
+      status: {
+        ready: '就绪',
+        needs_preparation: '需先准备',
+        needs_conversion: '需转换',
+        invalid: '不可用',
+        unverified: '未校验'
+      }
+    },
+    finish: {
+      title: '可以在这里结束',
+      hint: '无需创建工作流：当前结果已经保存。你可以下载结果、返回结果列表，或留在本页继续查看。',
+      download: '下载结果',
+      backToList: '返回结果列表',
+      stay: '完成并留在结果页',
+      acknowledged: '已确认完成，结果保留在当前页面'
     },
     traceability: {
       title: '追溯包',

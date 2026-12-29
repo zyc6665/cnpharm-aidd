@@ -136,6 +136,13 @@
                 >
                   {{ t('results.detail.download') }}
                 </a-button>
+                <a-button
+                  size="small"
+                  data-testid="result-output-compatible"
+                  @click.stop="openCompatibleTools(record)"
+                >
+                  {{ t('results.detail.nextStep') }}
+                </a-button>
                 <router-link
                   v-if="lineagePathFor(record)"
                   :to="lineagePathFor(record)"
@@ -399,12 +406,137 @@
         </a-spin>
       </section>
 
+      <!-- 单步结束：任何中间步骤都可以在这里收尾，不要求先创建工作流 -->
+      <section class="result-section result-finish" data-testid="result-finish">
+        <h3 class="section-title">{{ t('results.finish.title') }}</h3>
+        <p class="section-subtitle">{{ t('results.finish.hint') }}</p>
+        <a-space wrap>
+          <a-button
+            :disabled="!firstDownloadableOutput"
+            data-testid="result-finish-download"
+            @click="handleFinishDownload"
+          >
+            {{ t('results.finish.download') }}
+          </a-button>
+          <a-button data-testid="result-finish-back" @click="goResults">
+            {{ t('results.finish.backToList') }}
+          </a-button>
+          <a-button type="primary" data-testid="result-finish-stay" @click="acknowledgeFinish">
+            {{ t('results.finish.stay') }}
+          </a-button>
+        </a-space>
+      </section>
     </template>
 
     <p v-else class="section-empty" data-testid="result-not-found">
       {{ t('results.errors.loadResult') }}
     </p>
   </main>
+
+  <!-- 下一步兼容工具推荐（U45）：后端优先，接口不可用时显式降级为类型初筛 -->
+  <a-drawer
+    v-model:open="compatOpen"
+    class="compatible-tools-drawer"
+    width="560"
+    data-testid="compatible-tools-drawer"
+    :title="t('results.compatibleTools.title')"
+    destroy-on-close
+  >
+    <template v-if="compatArtifact">
+      <p class="compat-subject" data-testid="compatible-tools-subject">
+        {{ compatArtifactTitle }} · v{{ compatArtifact.version ?? '-' }}
+      </p>
+
+      <a-alert
+        v-if="compatSource === 'type_only'"
+        class="result-alert"
+        type="warning"
+        show-icon
+        data-testid="compatible-tools-type-only-hint"
+        :message="t('results.compatibleTools.typeOnlyTitle')"
+        :description="t('results.compatibleTools.typeOnlyHint')"
+      />
+
+      <a-alert
+        v-if="compatError"
+        class="result-alert"
+        type="error"
+        show-icon
+        data-testid="compatible-tools-error"
+        :message="t('results.compatibleTools.loadFailed')"
+      >
+        <template #action>
+          <a-button size="small" @click="retryCompatibleTools">
+            {{ t('results.compatibleTools.retry') }}
+          </a-button>
+        </template>
+      </a-alert>
+
+      <a-spin :spinning="compatLoading">
+        <p v-if="compatLoading" class="section-empty">
+          {{ t('results.compatibleTools.loading') }}
+        </p>
+        <AppEmptyState
+          v-else-if="!compatError && compatItems.length === 0"
+          data-testid="compatible-tools-empty"
+          :title="t('results.compatibleTools.empty')"
+          :description="t('results.compatibleTools.emptyHint')"
+        />
+        <ul v-else-if="compatItems.length > 0" class="compat-list">
+          <li
+            v-for="item in compatItems"
+            :key="`${item.tool_id || item.tool_slug}:${item.input_slot}`"
+            class="compat-item"
+            data-testid="compatible-tool-item"
+          >
+            <div class="compat-item__head">
+              <button
+                type="button"
+                class="compat-item__open"
+                data-testid="compatible-tool-open"
+                @click="openCompatibleTool(item)"
+              >
+                {{ item.tool_name || item.tool_slug }}
+              </button>
+              <a-tag :color="compatibleToolStatusColor(item.status)" data-testid="compatible-tool-status">
+                {{ t(compatibleToolStatusKey(item.status)) }}
+              </a-tag>
+            </div>
+            <div class="compat-item__meta">
+              <span>{{ t('results.compatibleTools.inputSlot') }}: <span class="mono-cell">{{ item.input_slot }}</span></span>
+              <span v-if="item.selected_role">
+                {{ t('results.compatibleTools.selectedRole') }}: {{ item.selected_role }}
+              </span>
+            </div>
+            <p v-if="item.reason" class="compat-item__reason">{{ item.reason }}</p>
+            <p v-if="item.suggested_tool_slug" class="compat-item__suggest">
+              {{ t('results.compatibleTools.suggested', { slug: item.suggested_tool_slug }) }}
+            </p>
+          </li>
+        </ul>
+      </a-spin>
+
+      <p class="compat-jump-hint">{{ t('results.compatibleTools.jumpHint') }}</p>
+    </template>
+
+    <div class="compat-footer">
+      <a-space wrap>
+        <a-button
+          :disabled="!compatArtifact?.version_id"
+          data-testid="compatible-tools-download"
+          @click="downloadCompatArtifact"
+        >
+          {{ t('results.compatibleTools.download') }}
+        </a-button>
+        <a-button data-testid="compatible-tools-back" @click="goResults">
+          {{ t('results.compatibleTools.backToList') }}
+        </a-button>
+        <a-button type="primary" data-testid="compatible-tools-finish" @click="finishHere">
+          {{ t('results.compatibleTools.finish') }}
+        </a-button>
+      </a-space>
+    </div>
+  </a-drawer>
 
   <ResultDisclaimer />
 </template>
@@ -426,12 +558,18 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   import {
     TRACEABILITY_SECTIONS,
     buildArtifactLineagePath,
+    buildCompatibleToolPath,
     buildResultListPath,
     buildTaskDetailPath,
     buildTaskLogsPath,
+    compatibleToolStatusColor,
+    compatibleToolStatusKey,
     formatBytes,
     formatExecutionSeconds,
+    loadCompatibleToolRecommendations,
     readResultListQuery,
+    type CompatibleToolItem,
+    type CompatibleToolSource
   } from '@/domain/results'
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
   import type {
@@ -641,6 +779,94 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
     void router.push(taskLogsPath.value)
   }
 
+  const firstDownloadableOutput = computed(
+    () => (result.value?.outputs ?? []).find(record => Boolean(record.version_id)) ?? null
+  )
+
+  async function handleFinishDownload(): Promise<void> {
+    const target = firstDownloadableOutput.value
+    if (target) {
+      await handleDownloadOutput(target)
+    }
+  }
+
+  /** 单步结束：不创建任何任务/工作流，只确认当前结果已保留。 */
+  function acknowledgeFinish(): void {
+    message.success(t('results.finish.acknowledged'))
+  }
+
+  // ===== 下一步兼容工具（U45）=====
+  const compatOpen = ref(false)
+  const compatArtifact = ref<ResultOutputArtifact | null>(null)
+  const compatLoading = ref(false)
+  const compatError = ref(false)
+  const compatSource = ref<CompatibleToolSource>('server')
+  const compatItems = ref<CompatibleToolItem[]>([])
+  let compatRequestId = 0
+
+  const compatArtifactTitle = computed(() =>
+    compatArtifact.value ? artifactDisplay(compatArtifact.value).title : ''
+  )
+
+  async function openCompatibleTools(record: ResultOutputArtifact): Promise<void> {
+    compatArtifact.value = record
+    compatOpen.value = true
+    compatLoading.value = true
+    compatError.value = false
+    compatSource.value = 'server'
+    compatItems.value = []
+    const requestId = ++compatRequestId
+    try {
+      const recommendations = await loadCompatibleToolRecommendations(record, record.version_id ?? null)
+      if (requestId !== compatRequestId) return
+      compatSource.value = recommendations.source
+      compatItems.value = recommendations.items
+    } catch {
+      if (requestId !== compatRequestId) return
+      compatError.value = true
+    } finally {
+      if (requestId === compatRequestId) {
+        compatLoading.value = false
+      }
+    }
+  }
+
+  function retryCompatibleTools(): void {
+    const record = compatArtifact.value
+    if (record) {
+      void openCompatibleTools(record)
+    }
+  }
+
+  function downloadCompatArtifact(): void {
+    const record = compatArtifact.value
+    if (record) {
+      void handleDownloadOutput(record)
+    }
+  }
+
+  /**
+   * 携带上下文跳到工具页，**不自动提交**：只拼 query，不调用任何提交接口。
+   * 用户必须在工具页确认输入后手动提交。
+   */
+  function openCompatibleTool(item: CompatibleToolItem): void {
+    const toolId = item.tool_id || item.tool_slug
+    if (!toolId) return
+    void router.push(
+      buildCompatibleToolPath(toolId, {
+        projectId: projectId.value,
+        artifactId: compatArtifact.value?.id ?? null,
+        versionId: item.artifact_version_id || compatArtifact.value?.version_id || null,
+        inputSlot: item.input_slot
+      })
+    )
+  }
+
+  function finishHere(): void {
+    compatOpen.value = false
+    acknowledgeFinish()
+  }
+
   const outputColumns = computed(() => [
     { title: t('results.detail.outputs'), dataIndex: 'name', key: 'name', width: 220 },
     { title: t('results.detail.version'), dataIndex: 'version', key: 'version', width: 72 },
@@ -842,6 +1068,73 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
     background: @accent-color-light;
   }
 
+  .compat-subject {
+    margin: 0 0 @spacing-md;
+    color: @text-secondary;
+    font-weight: @font-weight-medium;
+  }
+
+  .compat-list {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-md;
+    padding: 0;
+    margin: 0 0 @spacing-md;
+    list-style: none;
+  }
+
+  .compat-item {
+    padding: @spacing-md;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-md;
+    background: @bg-elevated;
+  }
+
+  .compat-item__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-sm;
+  }
+
+  .compat-item__open {
+    padding: 0;
+    border: none;
+    background: none;
+    color: @primary-color;
+    font-size: @font-size-md;
+    font-weight: @font-weight-medium;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .compat-item__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: @spacing-md;
+    margin-top: @spacing-xs;
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+
+  .compat-item__reason,
+  .compat-item__suggest {
+    margin: @spacing-xs 0 0;
+    color: @text-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .compat-jump-hint {
+    margin: 0;
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+
+  .compat-footer {
+    padding-top: @spacing-md;
+    margin-top: @spacing-md;
+    border-top: 1px solid @border-color;
+  }
 .mono-cell {
     font-family: @font-family-mono;
     font-size: @font-size-xs;

@@ -2201,9 +2201,42 @@ export default {
       downloadFailed: 'Download failed; please try again later',
       downloadUnavailable: 'This artifact has no downloadable version record',
       lineage: 'View lineage',
+      nextStep: 'Next-step tools',
       viewTaskDetail: 'View task details',
       viewTaskLogs: 'View execution logs',
       highlighted: 'Located artifact {name} (version {version})'
+    },
+    compatibleTools: {
+      title: 'Next step: compatible downstream tools',
+      loading: 'Loading compatible tools…',
+      inputSlot: 'Input slot',
+      selectedRole: 'Matched role',
+      suggested: 'Run {slug} first',
+      empty: 'No compatible downstream tools found',
+      emptyHint: 'This artifact has no published compatible tool yet. You can download the result, return to the list, or finish here.',
+      typeOnlyTitle: 'Compatible-tools API unavailable — fell back to type matching',
+      typeOnlyHint: 'These suggestions only match the artifact type; roles and readiness are not verified. Confirm the inputs on the tool page before submitting.',
+      loadFailed: 'Failed to load compatible tool suggestions',
+      retry: 'Retry',
+      jumpHint: 'Nothing is submitted automatically: confirm the inputs and project on the tool page, then submit manually.',
+      download: 'Download result',
+      backToList: 'Back to list',
+      finish: 'Finish and stay here',
+      status: {
+        ready: 'Ready',
+        needs_preparation: 'Needs preparation',
+        needs_conversion: 'Needs conversion',
+        invalid: 'Unavailable',
+        unverified: 'Not verified'
+      }
+    },
+    finish: {
+      title: 'You can finish here',
+      hint: 'No workflow is required: this result is already saved. Download it, return to the results list, or stay on this page.',
+      download: 'Download result',
+      backToList: 'Back to results list',
+      stay: 'Finish and stay here',
+      acknowledged: 'Marked as finished; the result stays on this page'
     },
     traceability: {
       title: 'Traceability package',

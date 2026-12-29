@@ -121,3 +121,26 @@ export function buildArtifactLineagePath(
     }
   )
 }
+
+export interface CompatibleToolContext {
+  projectId?: string | null
+  artifactId?: string | null
+  versionId?: string | null
+  inputSlot?: string | null
+}
+
+/**
+ * 下游工具页：只携带上下文，不带任何「自动提交」标记。
+ * 工具页读 `project_id` 选择项目，其余参数留给输入槽预填（用户仍需手动提交）。
+ */
+export function buildCompatibleToolPath(
+  toolId: string,
+  context: CompatibleToolContext = {}
+): string {
+  return appendQuery(`/tools/${encodeSegment(toolId)}`, {
+    project_id: context.projectId ?? undefined,
+    artifact_id: context.artifactId ?? undefined,
+    version_id: context.versionId ?? undefined,
+    input_slot: context.inputSlot ?? undefined
+  })
+}

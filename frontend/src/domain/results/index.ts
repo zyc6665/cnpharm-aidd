@@ -2,6 +2,7 @@ import type { ProjectResultSummary, TraceabilityPackage } from '@/types/compound
 import type { TaskStatus } from '@/types/models'
 
 export * from './availability'
+export * from './compatible-tools'
 export * from './navigation'
 
 /** 结果列表/详情的终态集合（后端只回终态任务）。 */

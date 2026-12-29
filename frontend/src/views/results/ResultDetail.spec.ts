@@ -4,6 +4,8 @@ import { message } from 'ant-design-vue'
 import ResultDetail from './ResultDetail.vue'
 import { getResult, getTraceability } from '@/api/results'
 import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
+import { get } from '@/api/request'
+import { getToolList } from '@/api/tools'
 
 vi.mock('@/api/results', () => ({
   getResult: vi.fn(),
@@ -14,6 +16,14 @@ vi.mock('@/api/results', () => ({
 vi.mock('@/api/artifacts', () => ({
   buildArtifactVersionDownloadUrl: (artifactId: string, versionId: string) =>
     `/api/v1/artifacts/${artifactId}/versions/${versionId}/download`
+}))
+
+vi.mock('@/api/request', () => ({
+  get: vi.fn()
+}))
+
+vi.mock('@/api/tools', () => ({
+  getToolList: vi.fn()
 }))
 
 vi.mock('@/utils/protected-file-access', () => ({
@@ -85,6 +95,11 @@ const stubs = {
   ACollapse: { template: '<div><slot /></div>' },
   'ACollapsePanel': { template: '<div><slot /></div>' },
   'a-collapse-panel': { template: '<div><slot /></div>' },
+  ADrawer: {
+    props: ['open', 'title'],
+    emits: ['update:open'],
+    template: '<div v-if="open" class="fake-drawer"><span class="fake-drawer-title">{{ title }}</span><slot /></div>'
+  },
   ATable: {
     props: ['dataSource', 'rowKey', 'customRow'],
     setup(props: {
@@ -160,6 +175,8 @@ describe('ResultDetail', () => {
     routeState.query = {}
     routeState.params = { projectId: 'project-1', taskId: 'task-1' }
     vi.mocked(getTraceability).mockResolvedValue({ data: null } as never)
+    vi.mocked(get).mockReset()
+    vi.mocked(getToolList).mockResolvedValue({ data: { items: [], total_pages: 1 } } as never)
   })
 
   it('输出表按 version_id 作为 row-key，同产物多版本独立渲染', async () => {
@@ -238,5 +255,118 @@ describe('ResultDetail', () => {
 
     await wrapper.find('[data-testid="result-empty-back"]').trigger('click')
     expect(routerPush).toHaveBeenCalledWith('/projects/project-1/results')
+  })
+
+  it('兼容工具接口正常返回时展示服务端决策，并携带上下文跳转但不自动提交', async () => {
+    vi.mocked(get).mockResolvedValue({
+      data: {
+        artifact_id: 'a1',
+        version_id: 'v1',
+        version: 1,
+        items: [
+          {
+            tool_id: 'tool-2',
+            tool_slug: 'vina-dock',
+            tool_name: 'Vina Docking',
+            input_slot: 'protein_pdb',
+            status: 'ready',
+            reason: null,
+            suggested_tool_slug: null,
+            selected_role: 'receptor',
+            artifact_version_id: 'v1'
+          }
+        ]
+      }
+    } as never)
+
+    const wrapper = await mountLoaded({
+      outputs: [
+        { id: 'a1', version_id: 'v1', version: 1, artifact_type: 'protein_structure', standard_type: 'protein_pdb' }
+      ]
+    })
+
+    await wrapper.find('[data-testid="result-output-compatible"]').trigger('click')
+    await flushPromises()
+
+    expect(get).toHaveBeenCalledWith(
+      '/artifacts/a1/compatible-tools',
+      { version_id: 'v1' },
+      { silent: true }
+    )
+    expect(wrapper.find('[data-testid="compatible-tools-drawer"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="compatible-tool-status"]').text()).toContain(
+      'results.compatibleTools.status.ready'
+    )
+    expect(wrapper.find('[data-testid="compatible-tools-type-only-hint"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="compatible-tool-open"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith(
+      '/tools/tool-2?project_id=project-1&artifact_id=a1&version_id=v1&input_slot=protein_pdb'
+    )
+    // 只跳转，不发任何提交请求。
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('兼容工具接口 404 时降级为类型初筛并显式提示未校验', async () => {
+    vi.mocked(get).mockRejectedValue({ response: { status: 404 } })
+    vi.mocked(getToolList).mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'tool-3',
+            slug: 'fpocket',
+            name: 'fpocket',
+            status: 'published',
+            contract: {
+              artifacts: {
+                inputs: [{ name: 'protein_pdb', type: 'protein_pdb', required: true }]
+              }
+            }
+          }
+        ],
+        total_pages: 1
+      }
+    } as never)
+
+    const wrapper = await mountLoaded({
+      outputs: [
+        { id: 'a1', version_id: 'v1', version: 1, artifact_type: 'protein_structure', standard_type: 'protein_pdb' }
+      ]
+    })
+
+    await wrapper.find('[data-testid="result-output-compatible"]').trigger('click')
+    await flushPromises()
+
+    expect(getToolList).toHaveBeenCalledWith({ view: 'public', page: 1, page_size: 100 })
+    expect(wrapper.find('[data-testid="compatible-tools-type-only-hint"]').text()).toContain(
+      'results.compatibleTools.typeOnlyTitle'
+    )
+    expect(wrapper.find('[data-testid="compatible-tool-status"]').text()).toContain(
+      'results.compatibleTools.status.unverified'
+    )
+  })
+
+  it('无兼容工具时给出友好提示，并允许单步结束', async () => {
+    vi.mocked(get).mockResolvedValue({
+      data: { artifact_id: 'a1', version_id: 'v1', version: 1, items: [] }
+    } as never)
+
+    const wrapper = await mountLoaded({
+      outputs: [{ id: 'a1', version_id: 'v1', version: 1, artifact_type: 'molecule_table' }]
+    })
+
+    await wrapper.find('[data-testid="result-output-compatible"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="compatible-tools-empty"]').text()).toContain(
+      'results.compatibleTools.empty'
+    )
+
+    await wrapper.find('[data-testid="compatible-tools-finish"]').trigger('click')
+    expect(message.success).toHaveBeenCalledWith('results.finish.acknowledged')
+
+    // 页面底部也提供「完成并留在结果页」，不要求先创建工作流。
+    expect(wrapper.find('[data-testid="result-finish"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="result-finish-stay"]').trigger('click')
+    expect(message.success).toHaveBeenCalledTimes(2)
   })
 })
