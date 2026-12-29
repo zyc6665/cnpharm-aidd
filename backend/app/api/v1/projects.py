@@ -34,7 +34,7 @@ from app.models.projects import Organization, Project, ProjectMember
 from app.models.quotas import ProjectQuota
 from app.models.statistics import FileStatistics
 from app.models.tasks import Task
-from app.models.users import User
+from app.models.users import User, UserRole, UserStatus
 from app.storage.factory import get_storage_backend
 from app.models.workflows import (
     ResearchBoard,
@@ -45,6 +45,7 @@ from app.schemas.projects import (
     ProjectCreate,
     ProjectMemberCreate,
     ProjectMemberUpdate,
+    ProjectOwnerTransfer,
     ProjectUpdate,
 )
 from app.services.audit_mutations import record_domain_action
@@ -722,6 +723,61 @@ async def list_project_members(
     )
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/{project_id}/member-candidates", response_model=dict)
+async def list_project_member_candidates(
+    project_id: str,
+    q: str = Query("", max_length=100),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """按中文姓名 / 唯一账号名 / 可选邮箱模糊检索可加入本项目的活跃用户。
+
+    仅项目 owner 可调用，排除已在项目内的成员，且只返回脱敏基础字段。
+    """
+    await require_project_role(
+        db,
+        project_id=project_id,
+        user=current_user,
+        allowed_roles={"owner"},
+    )
+    existing_user_ids = select(ProjectMember.user_id).where(
+        ProjectMember.project_id == project_id
+    )
+    stmt = select(User).where(
+        User.status == UserStatus.ACTIVE.value,
+        ~User.id.in_(existing_user_ids),
+    )
+    keyword = (q or "").strip()
+    if keyword:
+        pattern = f"%{_escape_like(keyword.lower())}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(User.username).like(pattern, escape="\\"),
+                func.lower(func.coalesce(User.display_name, "")).like(
+                    pattern, escape="\\"
+                ),
+                func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\"),
+            )
+        )
+    stmt = stmt.order_by(User.display_name.asc(), User.username.asc()).limit(limit)
+    rows = (await db.execute(stmt)).scalars().all()
+    items = [
+        {
+            "id": user.id,
+            "username": user.username,
+            "display_name": user.display_name,
+            "email": user.email,
+        }
+        for user in rows
+    ]
+    return success_response(data={"items": items})
+
+
 @router.post("/{project_id}/members", response_model=dict)
 async def add_project_member(
     project_id: str,
@@ -897,3 +953,107 @@ async def remove_project_member(
         member_role=removed_role,
     )
     return success_response(data={"id": removed_id}, message="项目成员已移除")
+
+
+@router.post("/{project_id}/transfer-owner", response_model=dict)
+async def transfer_project_owner(
+    project_id: str,
+    data: ProjectOwnerTransfer,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """转让项目所有者身份。
+
+    - 项目当前 owner 可主动转让给本项目内其他活跃成员（原 owner 默认降为 editor）；
+    - 平台 admin 仅在项目全部 owner 账号均已停用时才允许紧急交接，平时严格遵循成员隔离（#430）。
+    """
+    project = (
+        await db.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if project is None:
+        raise HTTPException(status_code=404, detail="研究项目不存在")
+
+    caller_membership = (
+        await db.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    emergency_handover = False
+    if caller_membership is not None:
+        if caller_membership.role != "owner":
+            raise HTTPException(status_code=403, detail="仅项目所有者可转让项目所有权")
+    elif current_user.role == UserRole.ADMIN.value:
+        active_owner_count = (
+            await db.scalar(
+                select(func.count(ProjectMember.id))
+                .join(User, User.id == ProjectMember.user_id)
+                .where(
+                    ProjectMember.project_id == project_id,
+                    ProjectMember.role == "owner",
+                    User.status == UserStatus.ACTIVE.value,
+                )
+            )
+            or 0
+        )
+        if active_owner_count > 0:
+            raise HTTPException(
+                status_code=403,
+                detail="项目当前仍有活跃所有者，平台管理员不可越权交接",
+            )
+        emergency_handover = True
+    else:
+        raise HTTPException(status_code=404, detail="研究项目不存在")
+
+    target_membership = await _load_project_member_or_404(
+        db,
+        project_id=project_id,
+        membership_id=data.target_membership_id,
+    )
+    if target_membership.role == "owner":
+        raise HTTPException(status_code=400, detail="目标成员已经是项目所有者")
+    if target_membership.user is None or target_membership.user.status != UserStatus.ACTIVE.value:
+        raise HTTPException(status_code=400, detail="目标成员账号未处于活跃状态，无法设为所有者")
+
+    previous_owner_username = (
+        current_user.username if caller_membership is not None else None
+    )
+    target_role_before = target_membership.role
+    target_username = target_membership.user.username if target_membership.user else None
+
+    target_membership.role = "owner"
+    if caller_membership is not None:
+        caller_membership.role = data.previous_owner_role
+
+    await db.commit()
+    await db.refresh(target_membership)
+    if caller_membership is not None:
+        await db.refresh(caller_membership)
+
+    record_domain_action(
+        action=AuditAction.UPDATE,
+        request=request,
+        current_user=current_user,
+        resource_type=ResourceType.PROJECT,
+        resource_id=project_id,
+        resource_name=str(project.name),
+        transfer_from=previous_owner_username,
+        transfer_to=target_username,
+        role_before=target_role_before,
+        role_after="owner",
+        previous_owner_role=data.previous_owner_role if caller_membership is not None else None,
+        emergency_admin_handover=emergency_handover,
+    )
+    return success_response(
+        data={
+            "project_id": project_id,
+            "new_owner": _serialize_member(target_membership),
+            "previous_owner_role": data.previous_owner_role if caller_membership is not None else None,
+            "emergency_admin_handover": emergency_handover,
+        },
+        message="项目所有者已转让",
+    )
