@@ -1700,3 +1700,137 @@ async def test_artifact_primary_download_validates_checksum_and_storage_existenc
     for url in urls:
         missing = await client.get(url, headers=headers)
         assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_artifact_compatible_tools_endpoint_returns_slot_decisions(
+    artifact_client,
+    artifact_db: AsyncSession,
+    artifact_context: dict[str, object],
+):
+    from app.models.artifacts import Artifact
+    from app.models.tools import Tool, ToolStatus, ToolVersion
+
+    client, _ = artifact_client
+    project = artifact_context["project"]
+    owner = artifact_context["owner"]
+    headers = {"Authorization": "Bearer owner"}
+    created = await client.post(
+        f"/api/v1/projects/{project.id}/artifacts",
+        headers=headers,
+        data={
+            "artifact_type": "protein_structure",
+            "semantic_type": "protein_structure",
+            "standard_type": "protein_structure",
+            "standard_version": "1",
+        },
+        files={"file": ("protein.pdb", b"HEADER COMPATIBLE\nEND\n", "chemical/x-pdb")},
+    )
+    assert created.status_code == 200, created.text
+    artifact = created.json()["data"]
+    v1_id = artifact["latest_version"]["id"]
+    second = await client.post(
+        f"/api/v1/artifacts/{artifact['id']}/versions",
+        headers=headers,
+        files={"file": ("protein-v2.pdb", b"HEADER COMPATIBLE V2\nEND\n", "chemical/x-pdb")},
+    )
+    assert second.status_code == 200, second.text
+    v2_id = second.json()["data"]["latest_version"]["id"]
+
+    tool = Tool(
+        owner_id=owner.id,
+        name="Protein Viewer",
+        slug="protein-viewer",
+        status=ToolStatus.PUBLISHED.value,
+        is_public=True,
+    )
+    artifact_db.add(tool)
+    await artifact_db.flush()
+    tool_version = ToolVersion(
+        tool_id=tool.id,
+        version="1.0.0",
+        config={
+            "type": "docker_image",
+            "image": "registry.local:aidd/protein-viewer:1.0",
+            "command": ["run"],
+            "input_schema": {"type": "object", "properties": {}},
+            "output_schema": {"type": "object", "properties": {}},
+            "artifacts": {
+                "inputs": [
+                    {
+                        "name": "protein",
+                        "type": "protein_structure@1",
+                        "readiness_policy": "allow_raw",
+                        "role_preferences": ["structure_file"],
+                    }
+                ],
+                "outputs": [],
+            },
+        },
+    )
+    artifact_db.add(tool_version)
+    await artifact_db.flush()
+    tool.current_version_id = tool_version.id
+    empty = Artifact(
+        project_id=project.id,
+        created_by=owner.id,
+        artifact_type="dataset",
+        semantic_type="dataset",
+        name="empty-dataset",
+        latest_version_id=None,
+    )
+    artifact_db.add(empty)
+    await artifact_db.commit()
+
+    # 未传 version_id → 取 latest_version。
+    latest_response = await client.get(
+        f"/api/v1/artifacts/{artifact['id']}/compatible-tools", headers=headers
+    )
+    assert latest_response.status_code == 200, latest_response.text
+    latest_data = latest_response.json()["data"]
+    assert latest_data["artifact_id"] == artifact["id"]
+    assert latest_data["version_id"] == v2_id
+    assert latest_data["version"]["id"] == v2_id
+    assert latest_data["version"]["files"]
+    assert latest_data["items"] == [
+        {
+            "tool_id": tool.id,
+            "tool_slug": "protein-viewer",
+            "tool_name": "Protein Viewer",
+            "input_slot": "protein",
+            "status": "ready",
+            "reason": "",
+            "suggested_tool_slug": None,
+            "selected_role": "structure_file",
+            "artifact_version_id": v2_id,
+        }
+    ]
+
+    # 指定历史版本 → 决策针对该版本。
+    v1_response = await client.get(
+        f"/api/v1/artifacts/{artifact['id']}/compatible-tools",
+        headers=headers,
+        params={"version_id": v1_id},
+    )
+    assert v1_response.status_code == 200, v1_response.text
+    v1_data = v1_response.json()["data"]
+    assert v1_data["version_id"] == v1_id
+    assert v1_data["items"][0]["artifact_version_id"] == v1_id
+
+    wrong_version = await client.get(
+        f"/api/v1/artifacts/{artifact['id']}/compatible-tools",
+        headers=headers,
+        params={"version_id": "version-from-another-artifact"},
+    )
+    assert wrong_version.status_code == 404
+
+    no_version = await client.get(
+        f"/api/v1/artifacts/{empty.id}/compatible-tools", headers=headers
+    )
+    assert no_version.status_code == 404
+
+    outsider = await client.get(
+        f"/api/v1/artifacts/{artifact['id']}/compatible-tools",
+        headers={"Authorization": "Bearer outsider"},
+    )
+    assert outsider.status_code == 404
