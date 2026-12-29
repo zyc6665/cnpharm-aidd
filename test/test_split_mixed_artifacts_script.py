@@ -332,3 +332,158 @@ async def test_split_script_dry_run_apply_preserves_lineage_and_is_idempotent(
     assert second.created_artifacts == 0
     assert second.compacted_artifacts == 0
     assert second.renamed_tools == 0
+
+
+@pytest.mark.asyncio
+async def test_split_script_clean_project_produces_no_actions(
+    repair_db: AsyncSession,
+):
+    """无串台、版本连续且无已下架 Aidd 英文名工具时，应不产生任何变更动作。"""
+    mod = _load_script_module()
+    user = User(
+        email="clean@example.com",
+        password_hash="hashed",
+        role=UserRole.USER.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    org = Organization(name="Clean Org", slug="clean-org")
+    repair_db.add_all([user, org])
+    await repair_db.flush()
+    project = Project(
+        organization_id=org.id,
+        created_by=user.id,
+        name="Clean Project",
+        status="active",
+    )
+    # 故意放置一条 published 状态的 Aidd 英文名工具，验证脚本不会误改非 deprecated 工具
+    active_builtin = Tool(
+        owner_id=user.id,
+        name="Aidd Rdkit Properties",
+        slug="builtin-rdkit-properties",
+        status=ToolStatus.PUBLISHED.value,
+    )
+    repair_db.add_all([project, active_builtin])
+    await repair_db.flush()
+
+    art = Artifact(
+        project_id=project.id,
+        created_by=user.id,
+        artifact_type="ligand_structure",
+        semantic_type="ligand_structure",
+        standard_type="ligand_structure",
+        standard_version=1,
+        name="clean.sdf",
+        source_task_id=None,
+    )
+    repair_db.add(art)
+    await repair_db.flush()
+    v1 = ArtifactVersion(
+        artifact_id=art.id,
+        created_by=user.id,
+        version=1,
+        filename="clean.sdf",
+        size_bytes=42,
+        sha256="a" * 64,
+        storage_key="s/clean.sdf",
+        status="available",
+        source_task_id=None,
+    )
+    repair_db.add(v1)
+    await repair_db.flush()
+    art.latest_version_id = v1.id
+    await repair_db.commit()
+
+    report = await mod.repair_mixed_artifacts(repair_db, apply=True)
+    assert report.scanned_artifacts == 1
+    assert report.mixed_artifacts == 0
+    assert report.created_artifacts == 0
+    assert report.moved_versions == 0
+    assert report.compacted_artifacts == 0
+    assert report.renamed_tools == 0
+    assert report.splits == []
+    assert report.compacts == []
+    assert report.tool_renames == []
+    refreshed_tool = await repair_db.get(Tool, active_builtin.id)
+    assert refreshed_tool is not None and refreshed_tool.name == "Aidd Rdkit Properties"
+
+
+@pytest.mark.asyncio
+async def test_split_script_project_id_filter_only_touches_target_project(
+    repair_db: AsyncSession,
+):
+    """传入 --project-id 时仅拆分目标项目，不影响其他项目的存量数据。"""
+    mod = _load_script_module()
+    ids_a = await _seed_mixed_project(repair_db)
+
+    org_b = Organization(name="Other Org", slug="other-org")
+    user_b = User(
+        email="other@example.com",
+        password_hash="hashed",
+        role=UserRole.USER.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    repair_db.add_all([org_b, user_b])
+    await repair_db.flush()
+    project_b = Project(
+        organization_id=org_b.id,
+        created_by=user_b.id,
+        name="Other Project",
+        status="active",
+    )
+    repair_db.add(project_b)
+    await repair_db.flush()
+
+    art_b = Artifact(
+        project_id=project_b.id,
+        created_by=user_b.id,
+        artifact_type="ligand_structure",
+        semantic_type="ligand_structure",
+        standard_type="ligand_structure",
+        standard_version=1,
+        name="manual_mix",
+        source_task_id=None,
+    )
+    repair_db.add(art_b)
+    await repair_db.flush()
+    bv1 = ArtifactVersion(
+        artifact_id=art_b.id,
+        created_by=user_b.id,
+        version=2,
+        filename="b_first.sdf",
+        size_bytes=50,
+        sha256="b" * 64,
+        storage_key="s/b1.sdf",
+        status="available",
+        source_task_id=None,
+    )
+    bv2 = ArtifactVersion(
+        artifact_id=art_b.id,
+        created_by=user_b.id,
+        version=5,
+        filename="b_second.sdf",
+        size_bytes=60,
+        sha256="c" * 64,
+        storage_key="s/b2.sdf",
+        status="available",
+        source_task_id=None,
+    )
+    repair_db.add_all([bv1, bv2])
+    await repair_db.flush()
+    art_b.latest_version_id = bv2.id
+    await repair_db.commit()
+
+    report = await mod.repair_mixed_artifacts(
+        repair_db,
+        project_id=ids_a["project_id"],
+        apply=True,
+    )
+    assert report.mixed_artifacts == 1
+    assert {item.project_id for item in report.splits} == {ids_a["project_id"]}
+
+    # project_b 完全未被改动
+    refreshed_bv1 = await repair_db.get(ArtifactVersion, bv1.id)
+    refreshed_bv2 = await repair_db.get(ArtifactVersion, bv2.id)
+    assert refreshed_bv1 is not None and refreshed_bv2 is not None
+    assert refreshed_bv1.artifact_id == art_b.id
+    assert refreshed_bv2.artifact_id == art_b.id
+    assert [refreshed_bv1.version, refreshed_bv2.version] == [2, 5]

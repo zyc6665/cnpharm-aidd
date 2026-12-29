@@ -614,3 +614,69 @@ async def test_service_enriches_summary_for_sdf_and_flags_empty_primary_file(
     assert gen_ver.validation_status == "passed"
     assert empty_ver is not None and empty_ver.summary_json["empty_file"] is True
     assert empty_ver.validation_status == "warning"
+
+
+@pytest.mark.asyncio
+async def test_service_counts_sdf_molecules_without_trailing_delimiter(
+    standard_db: AsyncSession,
+    output_dir: Path,
+):
+    """末尾缺少 $$$$ 分隔符的 SDF 仍应准确统计全部非空分子块。"""
+    task = await _seed_task(standard_db)
+    no_tail_sha = _write_file(
+        output_dir / "ligands/no_tail.sdf",
+        b"mol1\n$$$$\nmol2\n",
+    )
+    single_sha = _write_file(
+        output_dir / "ligands/single.sdf",
+        b"single_mol\n",
+    )
+    result_path = output_dir / "result_sdf_no_tail.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "result_version": "aidd.platform/result",
+                "artifacts": {
+                    "no_tail": {
+                        "name": "no_tail",
+                        "type": "ligand_structure@1",
+                        "files": {
+                            "structure_file": {
+                                "path": "ligands/no_tail.sdf",
+                                "sha256": no_tail_sha,
+                            }
+                        },
+                    },
+                    "single": {
+                        "name": "single",
+                        "type": "ligand_structure@1",
+                        "files": {
+                            "structure_file": {
+                                "path": "ligands/single.sdf",
+                                "sha256": single_sha,
+                            }
+                        },
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_standard_result(
+        result_path=result_path,
+        output_dir=output_dir,
+        declared_outputs=[
+            DeclaredArtifactOutput(name="no_tail", type="ligand_structure@1"),
+            DeclaredArtifactOutput(name="single", type="ligand_structure@1"),
+        ],
+    )
+    persisted = await create_artifact_versions_from_parsed_result(
+        standard_db, task=task, parsed_result=parsed
+    )
+    no_tail_art = await standard_db.get(Artifact, persisted.artifact_ids_by_ref["no_tail"])
+    single_art = await standard_db.get(Artifact, persisted.artifact_ids_by_ref["single"])
+    assert no_tail_art is not None and single_art is not None
+    no_tail_ver = await standard_db.get(ArtifactVersionModel, no_tail_art.latest_version_id)
+    single_ver = await standard_db.get(ArtifactVersionModel, single_art.latest_version_id)
+    assert no_tail_ver is not None and no_tail_ver.summary_json["molecule_count"] == 2
+    assert single_ver is not None and single_ver.summary_json["molecule_count"] == 1
