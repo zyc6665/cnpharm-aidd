@@ -180,4 +180,31 @@ describe('WorkflowToolPalette', () => {
     expect(wrapper.text()).toContain('AutoDock Vina')
     expect(wrapper.text()).not.toContain('RDKit Properties')
   })
+
+  it('能力族 slug 分类在筛选按钮和分组标题中本地化，且不展示内部 category: 前缀', () => {
+    const wrapper = mountPalette([
+      {
+        slug: 'molp-pc-property-prediction',
+        name: 'MolP-PC',
+        category_id: 'cat-admet',
+        category: 'admet_prediction',
+      },
+      {
+        slug: 'gnina-docking',
+        name: 'GNINA',
+        category_id: 'cat-docking',
+        category: 'docking',
+      },
+    ])
+
+    const filtersText = wrapper.find('.sidebar-tool-quick-filters').text()
+    expect(filtersText).toContain('性质预测')
+    expect(filtersText).toContain('分子对接')
+    expect(filtersText).not.toContain('admet_prediction')
+
+    const groupTitles = wrapper.findAll('.sidebar-tool-group-title').map(el => el.text())
+    expect(groupTitles).toEqual(['分子对接', '性质预测'])
+    expect(wrapper.text()).not.toContain('category:admet_prediction')
+    expect(wrapper.text()).not.toContain('category:docking')
+  })
 })

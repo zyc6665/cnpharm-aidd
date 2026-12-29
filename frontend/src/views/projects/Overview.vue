@@ -526,14 +526,24 @@
     () => artifactItems.value ?? overview.value?.artifacts ?? []
   )
 
+  function isRunReportArtifact(artifact: TypedArtifact): boolean {
+    const candidates = [artifact.semantic_type, artifact.standard_type, artifact.artifact_type]
+    return candidates.some((raw) => {
+      if (typeof raw !== 'string') return false
+      const normalized = raw.trim().split('@')[0]
+      return normalized === 'run_report'
+    })
+  }
+
   function buildReuseVersionLink(artifact: TypedArtifact, version: ArtifactVersion): string {
-    const sourceTaskId = version.source_task_id?.trim()
+    const sourceTaskId = version.source_task_id?.trim() || artifact.source_task_id?.trim()
     const params = new URLSearchParams()
     params.set('project_id', projectId.value)
     params.set('artifact_id', artifact.id)
     params.set('version_id', version.id)
     // 报告产物（如 report.json）不可作为计算工具输入，直接跳转对应结果详情页，避免误跳回来源工具（如 gromacs-md）。
-    if (artifact.semantic_type === 'run_report@1') {
+    // 真实后端返回的 semantic_type / standard_type / artifact_type 为 `run_report`（无 `@1` 后缀），需同时兼容两种口径。
+    if (isRunReportArtifact(artifact)) {
       if (sourceTaskId) {
         return `/projects/${encodeURIComponent(projectId.value)}/results/${encodeURIComponent(sourceTaskId)}`
       }

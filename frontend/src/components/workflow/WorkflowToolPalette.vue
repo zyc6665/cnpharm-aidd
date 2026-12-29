@@ -79,7 +79,7 @@
         <div class="sidebar-tool-group-header">
           <div class="sidebar-tool-group-copy">
             <span class="sidebar-tool-group-title">{{ group.label }}</span>
-            <span class="sidebar-tool-group-key">{{ group.key }}</span>
+            <span v-if="group.sublabel" class="sidebar-tool-group-key">{{ group.sublabel }}</span>
           </div>
           <span class="sidebar-tool-group-count">{{ group.tools.length }}</span>
         </div>
@@ -120,6 +120,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatWorkflowResourceProfileLabel } from '@/workflow/resource-profile'
+import { modelFamilyLabelKey } from '@/domain/tools/model-families'
 
 interface PaletteTool {
   slug: string
@@ -219,13 +220,19 @@ const toolGroups = computed(() => {
   }
   return Array.from(groups.entries())
     .sort(compareToolGroups)
-    .map(([key, tools]) => ({
-      key,
-      label: formatGroupLabel(key),
-      tools: [...tools].sort((first, second) =>
-        displayToolName(first).localeCompare(displayToolName(second))
-      ),
-    }))
+    .map(([key, tools]) => {
+      const label = formatGroupLabel(key)
+      // 隐藏内部 `category:` 前缀，避免向用户暴露实现键名。
+      const rawSublabel = key.startsWith('category:') ? '' : key
+      return {
+        key,
+        label,
+        sublabel: rawSublabel && rawSublabel !== label ? rawSublabel : '',
+        tools: [...tools].sort((first, second) =>
+          displayToolName(first).localeCompare(displayToolName(second))
+        ),
+      }
+    })
 })
 
 function compareToolGroups(
@@ -242,9 +249,25 @@ function compareToolGroups(
   return formatGroupLabel(firstKey).localeCompare(formatGroupLabel(secondKey))
 }
 
+function localizeCategoryLabel(raw: string): string {
+  const trimmed = normalizedText(raw)
+  if (!trimmed) {
+    return ''
+  }
+  const familyKey = modelFamilyLabelKey(trimmed)
+  if (familyKey && te(familyKey)) {
+    return t(familyKey)
+  }
+  const paletteKey = `workflow.palette.categories.${trimmed}`
+  if (te(paletteKey)) {
+    return t(paletteKey)
+  }
+  return trimmed
+}
+
 function formatGroupLabel(key: string): string {
   if (key.startsWith('category:')) {
-    return key.slice('category:'.length)
+    return localizeCategoryLabel(key.slice('category:'.length))
   }
   const labelKey = `workflow.palette.categories.${key}`
   return te(labelKey) ? t(labelKey) : humanizeKey(key)
@@ -279,7 +302,7 @@ function buildCategoryFilters(tools: PaletteTool[]): QuickFilterOption[] {
         key,
         kind: 'category',
         id: categoryId,
-        label: categoryLabel,
+        label: localizeCategoryLabel(categoryLabel),
         count: 1,
       })
     }

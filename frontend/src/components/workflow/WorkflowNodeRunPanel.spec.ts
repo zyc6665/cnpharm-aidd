@@ -441,6 +441,30 @@ describe('WorkflowNodeRunPanel', () => {
     expect(wrapper.text()).not.toContain('请先选择真实工具再配置节点')
   })
 
+  it('工具列表已加载但所选工具不在可用目录时提示尚未发布或暂不可用', async () => {
+    const wrapper = mount(WorkflowNodeRunPanel, {
+      props: {
+        nodeId: 'rdkit-node',
+        selectedToolSlug: 'rdkit-properties',
+        availableTools: [
+          {
+            id: 'tool-gnina',
+            slug: 'gnina-docking',
+            name: 'GNINA',
+            description: 'Docking',
+          },
+        ],
+        recommendedArtifacts: []
+      },
+      global: { plugins: [i18n], stubs }
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('rdkit-properties')
+    expect(wrapper.text()).toContain('尚未发布或暂不可用')
+    expect(wrapper.text()).not.toContain('请先选择真实工具再配置节点')
+  })
+
   it('Tool Package v2 节点应显示标准 Artifact 输入区', async () => {
     mockToolPackageV2ToolDetail()
     const projectArtifact = {
