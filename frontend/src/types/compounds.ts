@@ -268,7 +268,8 @@ export interface ResultInputSnapshot {
   entityId: string | null
   urn: string | null
   sha256: string | null
-  dataVersion: string | null
+  /** 后端 `data_version` 是 `int | None`（U13 G25）；保留 string 兼容历史响应。 */
+  dataVersion: number | string | null
   fileId: string | null
   detail: Record<string, unknown> | null
   recordedAt: string | null
@@ -280,7 +281,8 @@ export interface ResultOutputArtifact {
   artifact_type: string
   semantic_type: string | null
   standard_type: string | null
-  standard_version: string | null
+  /** 后端 `standard_version` 是 `int | None`（U13 G25）；保留 string 兼容历史响应。 */
+  standard_version: number | string | null
   name: string | null
   version_id: string | null
   version: number | null

@@ -3,7 +3,7 @@
     <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
     <AppBackLink
       v-if="projectId"
-      :fallback="`/projects/${projectId}/results`"
+      :fallback="resultsListPath"
       test-id="result-back"
       :parent-label="t('results.detail.backToResults')"
     />
@@ -80,13 +80,26 @@
 
       <section class="result-section">
         <h3 class="section-title">{{ t('results.detail.outputs') }}</h3>
+
+        <a-alert
+          v-if="highlightNotice"
+          class="result-alert result-highlight-notice"
+          type="info"
+          show-icon
+          closable
+          data-testid="result-output-highlighted-notice"
+          :message="highlightNotice"
+          @close="clearOutputHighlight"
+        />
+
         <a-table
           :scroll="{ x: 'max-content' }"
           v-if="result.outputs.length > 0"
           :columns="outputColumns"
           :data-source="result.outputs"
           :pagination="false"
-          row-key="id"
+          :row-key="outputRowKey"
+          :custom-row="outputRowProps"
           size="small"
           data-testid="result-output-table"
         >
@@ -99,6 +112,9 @@
                 :title="artifactDisplay(record).fileName || undefined"
               >{{ artifactDisplay(record).fileName }}</span>
             </template>
+            <template v-else-if="column.key === 'version'">
+              {{ record.version ?? '-' }}
+            </template>
             <template v-else-if="column.key === 'artifact_type'">
               <span :title="record.artifact_type">{{ artifactDisplay(record).typeLabel }}</span>
             </template>
@@ -108,11 +124,50 @@
             <template v-else-if="column.key === 'size_bytes'">
               {{ formatBytes(record.size_bytes) }}
             </template>
+            <template v-else-if="column.key === 'actions'">
+              <a-space class="output-actions">
+                <a-button
+                  size="small"
+                  :loading="isDownloading(record)"
+                  :disabled="!record.version_id"
+                  :title="record.version_id ? t('results.detail.download') : t('results.detail.downloadUnavailable')"
+                  data-testid="result-output-download"
+                  @click.stop="handleDownloadOutput(record)"
+                >
+                  {{ t('results.detail.download') }}
+                </a-button>
+                <router-link
+                  v-if="lineagePathFor(record)"
+                  :to="lineagePathFor(record)"
+                  class="output-lineage-link"
+                  data-testid="result-output-lineage"
+                  @click.stop
+                >
+                  {{ t('results.detail.lineage') }}
+                </router-link>
+              </a-space>
+            </template>
           </template>
         </a-table>
-        <p v-else class="section-empty" data-testid="result-output-empty">
-          {{ t('results.detail.noOutputs') }}
-        </p>
+
+        <AppEmptyState
+          v-else
+          data-testid="result-output-empty"
+          :title="t('results.detail.noOutputs')"
+          :description="t('results.detail.noOutputsHint')"
+        >
+          <a-space>
+            <a-button data-testid="result-empty-task" @click="goTaskDetail">
+              {{ t('results.detail.viewTaskDetail') }}
+            </a-button>
+            <a-button data-testid="result-empty-logs" @click="goTaskLogs">
+              {{ t('results.detail.viewTaskLogs') }}
+            </a-button>
+            <a-button type="primary" data-testid="result-empty-back" @click="goResults">
+              {{ t('results.detail.backToList') }}
+            </a-button>
+          </a-space>
+        </AppEmptyState>
       </section>
 
       <section class="result-section">
@@ -343,28 +398,41 @@
           </p>
         </a-spin>
       </section>
+
     </template>
 
     <p v-else class="section-empty" data-testid="result-not-found">
       {{ t('results.errors.loadResult') }}
     </p>
   </main>
+
   <ResultDisclaimer />
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, nextTick, onMounted, ref } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
 import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   import { message } from 'ant-design-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
+  import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import { formatDateTimeOrDash } from '@/domain/common/format'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import AppRawJson from '@/components/common/AppRawJson.vue'
   import { exportTraceability, getResult, getTraceability } from '@/api/results'
-  import { TRACEABILITY_SECTIONS, formatBytes, formatExecutionSeconds } from '@/domain/results'
+  import { buildArtifactVersionDownloadUrl } from '@/api/artifacts'
+  import {
+    TRACEABILITY_SECTIONS,
+    buildArtifactLineagePath,
+    buildResultListPath,
+    buildTaskDetailPath,
+    buildTaskLogsPath,
+    formatBytes,
+    formatExecutionSeconds,
+    readResultListQuery,
+  } from '@/domain/results'
   import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
   import type {
     ProjectResultDetail,
@@ -404,6 +472,12 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
     return String(route.query.project_id || '')
   })
 
+  /** 列表筛选（白名单）随链接透传，返回列表时恢复原筛选。 */
+  const listQuery = computed(() => readResultListQuery(route.query))
+  const resultsListPath = computed(() => buildResultListPath(projectId.value, listQuery.value))
+  const taskDetailPath = computed(() => buildTaskDetailPath(projectId.value, taskId.value))
+  const taskLogsPath = computed(() => buildTaskLogsPath(projectId.value, taskId.value))
+
   const interactiveResultPath = computed(() =>
     projectId.value
       ? `/projects/${encodeURIComponent(projectId.value)}/tasks/${encodeURIComponent(taskId.value)}/result`
@@ -437,13 +511,145 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
     return { ...display, typeLabel: t(display.typeKey) }
   }
 
+  /**
+   * 输出表行 key：同一产物可能被重复回调/重试写出多个版本，`artifact.id`
+   * 会重复（U13 G22），必须按版本区分；没有 version_id 时用 `id:version` 兜底。
+   */
+  function outputRowKey(record: ResultOutputArtifact): string {
+    if (record.version_id) {
+      return String(record.version_id)
+    }
+    return `${record.id}:${record.version ?? ''}`
+  }
+
+  /** 行点击/高亮需要的 HTML 属性，同时供深链接定位使用。 */
+  function outputRowProps(record: ResultOutputArtifact): Record<string, unknown> {
+    return {
+      class: outputRowKey(record) === highlightedOutputKey.value ? 'result-output-row--highlighted' : undefined,
+      'data-output-row-key': outputRowKey(record)
+    }
+  }
+
+  const highlightedOutputKey = ref<string | null>(null)
+  const highlightedOutput = computed(() =>
+    (result.value?.outputs ?? []).find(record => outputRowKey(record) === highlightedOutputKey.value) ?? null
+  )
+  const highlightNotice = computed(() => {
+    const record = highlightedOutput.value
+    if (!record) return ''
+    return t('results.detail.highlighted', {
+      name: artifactDisplay(record).title,
+      version: record.version ?? '-'
+    })
+  })
+
+  function readQueryString(value: unknown): string {
+    const candidate = Array.isArray(value) ? value[0] : value
+    return typeof candidate === 'string' ? candidate.trim() : ''
+  }
+
+  /** 深链接 `?artifactId=&versionId=` 定位输出行并滚动到可视区。 */
+  function applyOutputHighlight(): void {
+    const artifactId = readQueryString(route.query.artifactId) || readQueryString(route.query.artifact_id)
+    const versionId = readQueryString(route.query.versionId) || readQueryString(route.query.version_id)
+    if (!artifactId && !versionId) {
+      highlightedOutputKey.value = null
+      return
+    }
+
+    const match = (result.value?.outputs ?? []).find(record => {
+      if (versionId && record.version_id !== versionId) return false
+      if (artifactId && record.id !== artifactId) return false
+      return true
+    })
+    highlightedOutputKey.value = match ? outputRowKey(match) : null
+    if (!match) return
+
+    const rowKey = outputRowKey(match)
+    void nextTick(() => {
+      try {
+        const row = document.querySelector<HTMLElement>(
+          `[data-output-row-key="${rowKey.replace(/["\\]/g, '')}"]`
+        )
+        row?.scrollIntoView?.({ block: 'center' })
+      } catch {
+        // 滚动定位失败不影响高亮本身。
+      }
+    })
+  }
+
+  function clearOutputHighlight(): void {
+    highlightedOutputKey.value = null
+    const query = { ...route.query }
+    delete query.artifactId
+    delete query.versionId
+    delete query.artifact_id
+    delete query.version_id
+    if (typeof router.replace === 'function') {
+      void router.replace({ query })
+    }
+  }
+
+  const downloadingOutputs = ref<Record<string, boolean>>({})
+
+  function isDownloading(record: ResultOutputArtifact): boolean {
+    return Boolean(downloadingOutputs.value[outputRowKey(record)])
+  }
+
+  /** 输出行直接下载：URL 由 artifact_id + version_id 拼装，统一走受保护下载出口。 */
+  async function handleDownloadOutput(record: ResultOutputArtifact): Promise<void> {
+    if (!record.version_id) return
+    const key = outputRowKey(record)
+    downloadingOutputs.value = { ...downloadingOutputs.value, [key]: true }
+    try {
+      await triggerProtectedFileDownload({
+        url: buildArtifactVersionDownloadUrl(record.id, record.version_id),
+        filename: record.filename || record.name || undefined
+      })
+      message.success(t('results.detail.downloadStarted'))
+    } catch {
+      message.error(t('results.detail.downloadFailed'))
+    } finally {
+      const next = { ...downloadingOutputs.value }
+      delete next[key]
+      downloadingOutputs.value = next
+    }
+  }
+
+  function lineagePathFor(record: ResultOutputArtifact): string {
+    if (!projectId.value || !record.id) return ''
+    return buildArtifactLineagePath(projectId.value, {
+      taskId: taskId.value,
+      artifactId: record.id,
+      versionId: record.version_id
+    })
+  }
+
+  function goResults(): void {
+    if (projectId.value) {
+      void router.push(resultsListPath.value)
+      return
+    }
+    router.back()
+  }
+
+  function goTaskDetail(): void {
+    void router.push(taskDetailPath.value)
+  }
+
+  function goTaskLogs(): void {
+    void router.push(taskLogsPath.value)
+  }
+
   const outputColumns = computed(() => [
     { title: t('results.detail.outputs'), dataIndex: 'name', key: 'name', width: 220 },
+    { title: t('results.detail.version'), dataIndex: 'version', key: 'version', width: 72 },
     { title: t('results.traceability.fields.artifactType'), dataIndex: 'artifact_type', key: 'artifact_type', width: 140 },
     { title: t('results.traceability.fields.semanticType'), dataIndex: 'semantic_type', key: 'semantic_type', width: 140 },
     { title: t('results.traceability.fields.filename'), dataIndex: 'filename', key: 'filename', width: 180 },
     { title: t('results.traceability.fields.sha256'), key: 'sha256', width: 160 },
-    { title: t('results.columns.size'), key: 'size_bytes', width: 100 }
+    { title: t('results.columns.size'), key: 'size_bytes', width: 100 },
+    { title: t('results.detail.outputActions'), key: 'actions', width: 240 }
   ])
 
   const inputColumns = computed(() => [
@@ -485,14 +691,17 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
     try {
       const response = await getResult(taskId.value)
       result.value = response.data
+      applyOutputHighlight()
       if (
         response.data?.project_id &&
         !route.params?.projectId &&
         typeof router.replace === 'function'
       ) {
-        void router.replace(
-          `/projects/${encodeURIComponent(response.data.project_id)}/results/${encodeURIComponent(taskId.value)}`
-        )
+        // 深链接 `/results/:taskId` 补全项目上下文；保留 query，返回路径与定位参数不丢。
+        void router.replace({
+          path: `/projects/${encodeURIComponent(response.data.project_id)}/results/${encodeURIComponent(taskId.value)}`,
+          query: { ...route.query }
+        })
       }
     } catch {
       loadError.value = true
@@ -610,6 +819,29 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   }
 
   .artifact-file-hint { display: block; color: @text-tertiary; font-size: @font-size-xs; }
+
+  .output-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-xs;
+  }
+
+  .output-lineage-link {
+    color: @primary-color;
+    font-size: @font-size-xs;
+    white-space: nowrap;
+  }
+
+  .result-highlight-notice {
+    border-color: @primary-color;
+  }
+
+  /* 行由 a-table 内部渲染，必须用 :deep 才能命中外层 tr。 */
+  :deep(.result-output-row--highlighted) > td {
+    background: @accent-color-light;
+  }
+
 .mono-cell {
     font-family: @font-family-mono;
     font-size: @font-size-xs;
