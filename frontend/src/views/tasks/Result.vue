@@ -12,6 +12,16 @@
       </AppInlineError>
 
       <template v-else-if="task">
+        <div class="task-result-page__toolbar">
+          <button
+            type="button"
+            class="task-result-page__back"
+            data-testid="task-result-back-list"
+            @click="goBackToList"
+          >
+            ← {{ t('tasks.taskOutputs.backToList') }}
+          </button>
+        </div>
         <StructureTaskResult
           v-if="isSuccess && kind === 'structure'"
           :task="task"
@@ -62,6 +72,22 @@
             </template>
           </a-result>
         </template>
+
+        <!-- U21：版本级产物摘要（真源为 GET /results/{task_id} 的 outputs[]） -->
+        <section
+          v-if="!isActive"
+          class="task-result-page__outputs"
+          data-testid="task-result-outputs-section"
+        >
+          <TaskArtifactOutputs
+            :task-id="taskId"
+            :project-id="effectiveProjectId"
+            :outputs="resultOutputs"
+            :loading="outputsLoading"
+            :load-error="outputsLoadError"
+            :detail-path="detailPath"
+          />
+        </section>
       </template>
     </div>
   </div>
@@ -77,10 +103,18 @@
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
   import TaskContextBar from '@/components/tasks/TaskContextBar.vue'
+  import TaskArtifactOutputs from '@/components/artifacts/TaskArtifactOutputs.vue'
   import { getTaskDetail } from '@/api/tasks'
+  import { getResult } from '@/api/results'
   import { getTaskProgressColor, getTaskProgressStatus } from '@/domain/tasks/status'
   import { resolveTaskResultKind } from '@/domain/tasks/result'
+  import {
+    buildTaskListReturnPath,
+    pickTaskListFilterQuery,
+    readHistoryBackPath
+  } from '@/domain/artifacts/task-links'
   import type { Task } from '@/types/models'
+  import type { ResultOutputArtifact } from '@/types/compounds'
   import ScreenResult from '@/views/screening/ScreenResult.vue'
 
   // 按结果类型加载，避免查看排名表时初始化其他结果页的三维渲染依赖。
@@ -112,6 +146,54 @@
   )
   const isSuccess = computed(() => task.value?.status === 'success')
   const runningHint = computed(() => t('tasks.resultPage.runningHint'))
+
+  // U21：版本级产物摘要真源为 GET /results/{task_id} 的 outputs[]。
+  const resultOutputs = ref<ResultOutputArtifact[]>([])
+  const outputsLoading = ref(false)
+  const outputsLoadError = ref(false)
+  let outputsLoadSeq = 0
+  let outputsLoadedKey: string | null = null
+
+  const detailPath = computed(() => {
+    const pid = effectiveProjectId.value
+    return pid
+      ? `/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId.value)}`
+      : `/tasks/${encodeURIComponent(taskId.value)}`
+  })
+
+  const taskListReturnPath = computed(() => {
+    const pid = effectiveProjectId.value
+    return buildTaskListReturnPath({
+      query: (route.query ?? {}) as Record<string, unknown>,
+      fallbackPath: pid ? `/projects/${encodeURIComponent(pid)}/tasks` : '/tasks',
+      historyBack: readHistoryBackPath()
+    })
+  })
+
+  async function loadOutputs(targetTaskId: string, statusKey = ''): Promise<void> {
+    if (!targetTaskId) return
+    const key = `${targetTaskId}:${statusKey}`
+    if (outputsLoadedKey === key) return
+    outputsLoadedKey = key
+    const seq = ++outputsLoadSeq
+    outputsLoading.value = true
+    outputsLoadError.value = false
+    try {
+      const response = await getResult(targetTaskId)
+      if (seq !== outputsLoadSeq || taskId.value !== targetTaskId) return
+      resultOutputs.value = Array.isArray(response.data?.outputs) ? response.data.outputs : []
+    } catch {
+      if (seq !== outputsLoadSeq || taskId.value !== targetTaskId) return
+      outputsLoadError.value = true
+      resultOutputs.value = []
+    } finally {
+      if (seq === outputsLoadSeq) outputsLoading.value = false
+    }
+  }
+
+  function goBackToList(): void {
+    void router.push(taskListReturnPath.value)
+  }
 
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let loadSeq = 0
@@ -146,9 +228,16 @@
         !route.params?.projectId &&
         typeof router.replace === 'function'
       ) {
+        const preserved = pickTaskListFilterQuery((route.query ?? {}) as Record<string, unknown>)
+        const path = `/projects/${encodeURIComponent(response.data.project_id)}/tasks/${encodeURIComponent(targetId)}/result`
         void router.replace(
-          `/projects/${encodeURIComponent(response.data.project_id)}/tasks/${encodeURIComponent(targetId)}/result`
+          Object.keys(preserved).length ? { path, query: preserved } : path
         )
+      }
+      // 任务到达终态后读取版本级产物摘要（运行中不请求，避免无谓 404）。
+      const status = String(response.data?.status ?? '')
+      if (status && !['pending', 'queued', 'running'].includes(status)) {
+        void loadOutputs(targetId, status)
       }
       syncPolling()
     } catch {
@@ -159,12 +248,9 @@
   }
 
   function goDetail(): void {
-    const pid = effectiveProjectId.value
-    void router.push(
-      pid
-        ? `/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId.value)}`
-        : `/tasks/${taskId.value}`
-    )
+    const preserved = pickTaskListFilterQuery((route.query ?? {}) as Record<string, unknown>)
+    if (!preserved.from) preserved.from = taskListReturnPath.value
+    void router.push({ path: detailPath.value, query: preserved })
   }
 
   watch(isActive, syncPolling)
@@ -173,6 +259,9 @@
     stopPolling()
     task.value = null
     loadError.value = false
+    resultOutputs.value = []
+    outputsLoadedKey = null
+    outputsLoadError.value = false
     void loadTask()
   })
   onMounted(() => void loadTask())
@@ -195,6 +284,30 @@
     &__progress-message {
       margin-top: @spacing-md;
       color: @text-secondary;
+    }
+
+    &__toolbar {
+      display: flex;
+      justify-content: flex-start;
+      margin-bottom: @spacing-sm;
+    }
+
+    &__back {
+      padding: 4px 10px;
+      border: 1px solid @border-color;
+      border-radius: @border-radius-sm;
+      background: @bg-surface;
+      color: @accent-color;
+      font-size: @font-size-xs;
+      cursor: pointer;
+    }
+
+    &__outputs {
+      margin-top: @spacing-lg;
+      padding: @spacing-md;
+      border: 1px solid @border-color;
+      border-radius: @border-radius-md;
+      background: @bg-elevated;
     }
   }
 </style>

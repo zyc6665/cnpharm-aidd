@@ -8,7 +8,7 @@
           <router-link to="/">{{ t('common.home') }}</router-link>
         </a-breadcrumb-item>
         <a-breadcrumb-item>
-          <router-link :to="effectiveProjectId ? `/projects/${encodeURIComponent(effectiveProjectId)}/tasks` : '/tasks'">
+          <router-link :to="taskListReturnPath">
             {{ t('tasks.title') }}
           </router-link>
         </a-breadcrumb-item>
@@ -52,7 +52,7 @@
                     <template #icon><DeleteOutlined /></template>
                     {{ t('tasks.delete') }}
                   </a-button>
-                  <a-button @click="goBack">
+                  <a-button data-testid="task-detail-back" @click="goBack">
                     <template #icon><ArrowLeftOutlined /></template>
                     {{ t('common.back') }}
                   </a-button>
@@ -279,6 +279,14 @@
                   {{ t('tasks.outputResults') }}
                 </h3>
 
+                <!-- U21：版本级产物摘要（真源为 GET /results/{task_id} 的 outputs[]） -->
+                <TaskArtifactOutputs
+                  :task-id="taskId"
+                  :project-id="effectiveProjectId"
+                  :outputs="resultOutputs"
+                  :loading="outputsLoading"
+                  :load-error="outputsLoadError"
+                />
                 <ResultVisualizationPanel :task="task" />
                 <TaskOutputSummary :task="task" />
               </div>
@@ -448,9 +456,12 @@ import {
   WarningOutlined
 } from '@ant-design/icons-vue'
 import { message, Modal, theme } from 'ant-design-vue'
+import { getResult } from '@/api/results'
 import { useTasksStore, useUserStore } from '@/stores'
 import { useTaskDetailLiveUpdates } from '@/composables/useTaskDetailLiveUpdates'
 import type { TaskStatus } from '@/types/models'
+import type { ResultOutputArtifact } from '@/types/compounds'
+import TaskArtifactOutputs from '@/components/artifacts/TaskArtifactOutputs.vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
 import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
@@ -477,6 +488,11 @@ import {
 } from '@/domain/tasks'
 import { resolveTaskResultPath } from '@/domain/design/runs'
 import { hasTaskOutputSummaryContent } from '@/domain/tasks/output-summary'
+import {
+  buildTaskListReturnPath,
+  pickTaskListFilterQuery,
+  readHistoryBackPath
+} from '@/domain/artifacts/task-links'
 import { MOLECULE_GENERATION_TOOL_SLUGS } from '@/types/design'
 
 const route = useRoute()
@@ -544,6 +560,14 @@ const routeProjectId = computed(() =>
 )
 const effectiveProjectId = computed(() => task.value?.project_id || routeProjectId.value || '')
 const taskListPath = computed(() => effectiveProjectId.value ? `/projects/${encodeURIComponent(effectiveProjectId.value)}/tasks` : '/tasks')
+// U21：返回任务列表时保留原筛选（route.query.from 或当前路由上的列表筛选参数）。
+const taskListReturnPath = computed(() =>
+  buildTaskListReturnPath({
+    query: route.query as Record<string, unknown>,
+    fallbackPath: taskListPath.value,
+    historyBack: readHistoryBackPath()
+  })
+)
 
 // 只有存在「独立结果页」的任务才显示运行结果入口；结构/口袋预测返回 null。
 const taskResultPath = computed(() =>
@@ -559,6 +583,31 @@ const taskResultPath = computed(() =>
  * 这里以任务实际写回的 output_data / output_files / artifacts 为准，
  * 避免把「执行成功」误等同于「有产物」。
  */
+// U21：版本级产物摘要真源是 GET /results/{task_id} 的 outputs[]，而不是
+// GET /tasks/{id} 里的摘要字段（后者只有任务级输出，无法区分多版本）。
+const resultOutputs = ref<ResultOutputArtifact[]>([])
+const outputsLoading = ref(false)
+const outputsLoadError = ref(false)
+let outputsLoadSeq = 0
+
+async function loadResultOutputs(targetTaskId = taskId.value): Promise<void> {
+  if (!targetTaskId) return
+  const seq = ++outputsLoadSeq
+  outputsLoading.value = true
+  outputsLoadError.value = false
+  try {
+    const response = await getResult(targetTaskId)
+    if (seq !== outputsLoadSeq || taskId.value !== targetTaskId) return
+    resultOutputs.value = Array.isArray(response.data?.outputs) ? response.data.outputs : []
+  } catch {
+    if (seq !== outputsLoadSeq || taskId.value !== targetTaskId) return
+    outputsLoadError.value = true
+    resultOutputs.value = []
+  } finally {
+    if (seq === outputsLoadSeq) outputsLoading.value = false
+  }
+}
+
 const hasArtifacts = computed(() => {
   const current = task.value
   if (!current) {
@@ -568,6 +617,7 @@ const hasArtifacts = computed(() => {
   const outputResult = current.outputs?.result
   return (
     (current.artifacts?.length ?? 0) > 0 ||
+    resultOutputs.value.length > 0 ||
     Boolean(current.outputs?.file_ids?.length) ||
     hasTaskOutputSummaryContent(outputResult, outputFiles) ||
     hasTaskOutputSummaryContent(current.output_data, outputFiles)
@@ -852,7 +902,7 @@ const handleDelete = () => {
     cancelText: t('common.cancel'),
     onOk: async () => {
       try {
-        const returnPath = taskListPath.value
+        const returnPath = taskListReturnPath.value
         await tasksStore.deleteTask(taskId.value)
         message.success(t('tasks.deleteSuccess'))
         router.push(returnPath)
@@ -870,18 +920,34 @@ const goToTool = () => {
 }
 
 const goBack = () => {
-  router.push(taskListPath.value)
+  router.push(taskListReturnPath.value)
 }
 
 const goTaskResult = () => {
-  if (taskResultPath.value) {
-    router.push(taskResultPath.value)
-  }
+  if (!taskResultPath.value) return
+  const preserved = pickTaskListFilterQuery(route.query as Record<string, unknown>)
+  // 带上 from，保证结果页「返回任务列表」仍能回到进入前的筛选条件。
+  preserved.from = taskListReturnPath.value
+  router.push({ path: taskResultPath.value, query: preserved })
 }
 
 // 生命周期
 onMounted(async () => {
+  void loadResultOutputs()
   await startLiveUpdates()
+})
+
+// 任务从运行中变为成功时重新拉取版本级产物；切换任务时重置旧数据。
+watch(taskId, (nextId, prevId) => {
+  if (!nextId || nextId === prevId) return
+  resultOutputs.value = []
+  outputsLoadError.value = false
+  void loadResultOutputs(nextId)
+})
+watch(taskStatus, (next, prev) => {
+  if (next === 'success' && prev && prev !== 'success') {
+    void loadResultOutputs()
+  }
 })
 
 onUnmounted(() => {
