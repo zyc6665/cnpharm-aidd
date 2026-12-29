@@ -489,3 +489,128 @@ async def test_service_keeps_distinct_named_artifacts_apart(
     artifact_ids = set(result.artifact_ids_by_ref.values())
     assert len(artifact_ids) == 2
     assert await standard_db.scalar(select(func.count(Artifact.id))) == 2
+
+
+@pytest.mark.asyncio
+async def test_service_isolates_same_named_artifacts_across_different_tools(
+    standard_db: AsyncSession,
+    binding_result_path: Path,
+    output_dir: Path,
+):
+    """不同工具产出同名标准产物（如 report / pocket）必须各自独立从 v1 起步，不串台。"""
+    first_task = await _seed_task(standard_db)
+    other_tool = Tool(
+        owner_id=first_task.user_id,
+        name="Other Tool",
+        slug="other-tool",
+        status=ToolStatus.PUBLISHED.value,
+    )
+    standard_db.add(other_tool)
+    await standard_db.flush()
+    other_version = ToolVersion(
+        tool_id=other_tool.id,
+        version="1.0.0",
+        config={"type": "builtin"},
+    )
+    standard_db.add(other_version)
+    await standard_db.flush()
+    other_tool.current_version_id = other_version.id
+    second_task = Task(
+        user_id=first_task.user_id,
+        tool_id=other_tool.id,
+        tool_version_id=other_version.id,
+        status=TaskStatus.SUCCESS.value,
+        extra_data={"project_id": first_task.extra_data["project_id"]},
+    )
+    standard_db.add(second_task)
+    await standard_db.commit()
+
+    parsed = parse_standard_result(
+        result_path=binding_result_path,
+        output_dir=output_dir,
+        declared_outputs=[
+            DeclaredArtifactOutput(name="pocket", type="binding_pocket@1"),
+            DeclaredArtifactOutput(name="report", type="run_report@1"),
+        ],
+    )
+    first = await create_artifact_versions_from_parsed_result(
+        standard_db, task=first_task, parsed_result=parsed
+    )
+    second = await create_artifact_versions_from_parsed_result(
+        standard_db, task=second_task, parsed_result=parsed
+    )
+
+    assert set(first.artifact_ids_by_ref.values()).isdisjoint(
+        set(second.artifact_ids_by_ref.values())
+    )
+    assert await standard_db.scalar(select(func.count(Artifact.id))) == 4
+    versions = (
+        await standard_db.execute(select(ArtifactVersionModel))
+    ).scalars().all()
+    assert len(versions) == 4
+    assert all(v.version == 1 for v in versions)
+
+
+@pytest.mark.asyncio
+async def test_service_enriches_summary_for_sdf_and_flags_empty_primary_file(
+    standard_db: AsyncSession,
+    output_dir: Path,
+):
+    """非空 SDF 自动统计 molecule_count，0 字节主文件标记 empty_file 与 warning 状态。"""
+    task = await _seed_task(standard_db)
+    sdf_sha = _write_file(
+        output_dir / "ligands/two.sdf",
+        b"mol1\n$$$$\nmol2\n$$$$\n",
+    )
+    empty_sha = _write_file(output_dir / "ligands/empty.sdf", b"")
+    result_path = output_dir / "result_empty.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "result_version": "aidd.platform/result",
+                "artifacts": {
+                    "generated": {
+                        "name": "generated",
+                        "type": "ligand_structure@1",
+                        "files": {
+                            "structure_file": {
+                                "path": "ligands/two.sdf",
+                                "sha256": sdf_sha,
+                            }
+                        },
+                    },
+                    "docked_poses": {
+                        "name": "docked_poses",
+                        "type": "ligand_structure@1",
+                        "files": {
+                            "structure_file": {
+                                "path": "ligands/empty.sdf",
+                                "sha256": empty_sha,
+                            }
+                        },
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_standard_result(
+        result_path=result_path,
+        output_dir=output_dir,
+        declared_outputs=[
+            DeclaredArtifactOutput(name="generated", type="ligand_structure@1"),
+            DeclaredArtifactOutput(name="docked_poses", type="ligand_structure@1"),
+        ],
+    )
+    persisted = await create_artifact_versions_from_parsed_result(
+        standard_db, task=task, parsed_result=parsed
+    )
+    gen_art = await standard_db.get(Artifact, persisted.artifact_ids_by_ref["generated"])
+    empty_art = await standard_db.get(Artifact, persisted.artifact_ids_by_ref["docked_poses"])
+    assert gen_art is not None and empty_art is not None
+    gen_ver = await standard_db.get(ArtifactVersionModel, gen_art.latest_version_id)
+    empty_ver = await standard_db.get(ArtifactVersionModel, empty_art.latest_version_id)
+    assert gen_ver is not None and gen_ver.summary_json["molecule_count"] == 2
+    assert gen_ver.validation_status == "passed"
+    assert empty_ver is not None and empty_ver.summary_json["empty_file"] is True
+    assert empty_ver.validation_status == "warning"

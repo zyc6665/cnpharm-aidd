@@ -934,6 +934,86 @@ async def test_standard_upload_materialization_is_idempotent(
 
 
 @pytest.mark.asyncio
+async def test_standard_upload_isolates_distinct_filenames_and_task_artifacts(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """不同文件名的直传输入各自独立建 Artifact，且绝不覆盖已有任务产物（如 predicted_structure）。"""
+    from app.models.artifacts import Artifact as ArtifactModel
+    from app.models.files import File as FileModel, FileSourceType
+
+    protein_a = (
+        b"ATOM      1  N   MET A   1      11.104  13.207   9.508  1.00 20.00           N\n"
+    )
+    protein_b = (
+        b"ATOM      1  CA  ALA A   1      12.104  14.207   8.508  1.00 20.00           C\n"
+    )
+    context = await _create_v2_standard_upload_task(
+        db_session,
+        monkeypatch,
+        tmp_path,
+        input_name="protein",
+        input_type="protein_structure@1",
+        filename="egfr_a.pdb",
+        content_type="chemical/x-pdb",
+        content=protein_a,
+    )
+    project_id = context.task.extra_data.get("project_id")
+    owner = await db_session.get(UserModel, context.task.user_id)
+    tool = await db_session.get(ToolModel, context.task.tool_id)
+    tool_version = await db_session.get(ToolVersionModel, context.task.tool_version_id)
+    assert owner is not None and tool is not None and tool_version is not None
+
+    # 预先放一条同类型的任务产物，模拟 Boltz-2 产出的 predicted_structure
+    task_artifact = ArtifactModel(
+        project_id=project_id,
+        created_by=owner.id,
+        artifact_type="protein_structure",
+        semantic_type="protein_structure",
+        standard_type="protein_structure",
+        standard_version=1,
+        name="predicted_structure",
+        source_task_id=context.task.id,
+    )
+    db_session.add(task_artifact)
+    await db_session.flush()
+
+    second_path = tmp_path / "egfr_b.pdb"
+    second_path.write_bytes(protein_b)
+    second_file = FileModel(
+        owner_id=owner.id,
+        project_id=project_id,
+        filename="egfr_b.pdb",
+        storage_path=str(second_path),
+        content_type="chemical/x-pdb",
+        size_bytes=len(protein_b),
+        sha256="b" * 64,
+        source_type=FileSourceType.UPLOAD,
+    )
+    db_session.add(second_file)
+    await db_session.flush()
+
+    materialized = await materialize_standard_input_uploads(
+        db_session,
+        current_user=owner,
+        tool=tool,
+        tool_version=tool_version,
+        project_id=project_id,
+        standard_input_uploads={"protein": second_file.id},
+    )
+    await db_session.flush()
+
+    second_version = await db_session.get(ArtifactVersionModel, materialized["protein"])
+    assert second_version is not None
+    assert second_version.version == 1
+    assert second_version.artifact_id != context.artifact_version.artifact_id
+    assert second_version.artifact_id != task_artifact.id
+    artifacts = (await db_session.execute(select(ArtifactModel))).scalars().all()
+    assert len(artifacts) == 3
+
+
+@pytest.mark.asyncio
 async def test_prepare_preview_builds_resource_snapshot_from_normalized_params(
     db_session: AsyncSession,
 ):

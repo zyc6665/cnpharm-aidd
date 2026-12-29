@@ -25,6 +25,7 @@ from app.models.artifacts import (
     ArtifactVersion,
     ArtifactVersionFile,
 )
+from app.models.tasks import Task
 from app.models.traceability import TaskInputSnapshot
 from app.services.artifact_identity import resolve_identity_full
 
@@ -261,6 +262,9 @@ async def upsert_artifact(
     standard_version: int | None = None,
     description: str | None = None,
     match_name: bool = False,
+    source_task_id: str | None = None,
+    tool_id: str | None = None,
+    exclude_task_artifacts: bool = False,
 ) -> tuple[Artifact, bool]:
     """Find-or-create the Artifact row that owns versions of one logical asset.
 
@@ -272,8 +276,11 @@ async def upsert_artifact(
 
     ``match_name`` opts callers that can emit several same-type assets in one run
     (e.g. standard artifacts: many ligands) into treating ``name`` as part of the
-    identity.  Default ``False`` keeps the historical type-only identity for the
-    generic call sites.
+    identity.  ``tool_id`` scopes matching to artifacts produced by the same tool
+    so distinct tools emitting generic names (``ligands`` / ``report``) never share
+    one Artifact row or version sequence.  ``exclude_task_artifacts`` scopes upload
+    and standardization paths to non-task artifacts (``source_task_id IS NULL``) so
+    manual/direct uploads never overwrite tool-produced artifacts.
 
     Returns ``(artifact, created)``.
     """
@@ -292,6 +299,13 @@ async def upsert_artifact(
     )
     if match_name:
         statement = statement.where(Artifact.name == name)
+    if exclude_task_artifacts:
+        statement = statement.where(Artifact.source_task_id.is_(None))
+    elif tool_id:
+        tool_task_ids = select(Task.id).where(Task.tool_id == tool_id)
+        statement = statement.where(Artifact.source_task_id.in_(tool_task_ids))
+    elif source_task_id:
+        statement = statement.where(Artifact.source_task_id == source_task_id)
     statement = statement.where(
         Artifact.standard_type.is_(None)
         if standard_type is None
@@ -317,6 +331,7 @@ async def upsert_artifact(
         standard_version=standard_version,
         name=name,
         description=description,
+        source_task_id=source_task_id,
     )
     db.add(artifact)
     await db.flush()

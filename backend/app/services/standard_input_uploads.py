@@ -78,6 +78,8 @@ async def materialize_standard_input_uploads(
             standard_type=resolved_standard,
             standard_version=resolved_version,
             created_by=str(current_user.id),
+            match_name=True,
+            exclude_task_artifacts=True,
         )
         role_files = await _build_role_files(
             db,
