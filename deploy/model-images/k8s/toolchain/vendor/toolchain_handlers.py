@@ -1367,6 +1367,7 @@ def _run_rdkit_properties_tool(
         smiles_field=smiles_field,
         molecule_id_field=molecule_id_field,
         backend=_rdkit_descriptor_backend(),
+        filter_params=params,
     )
     metadata.update(
         {
@@ -1384,6 +1385,10 @@ def _run_rdkit_properties_tool(
         "row_count": metadata["row_count"],
         "valid_molecule_count": metadata["valid_molecule_count"],
         "invalid_molecule_count": metadata["invalid_molecule_count"],
+        "filter_enabled": metadata["filter_enabled"],
+        "filtered_in_count": metadata["filtered_in_count"],
+        "filtered_out_count": metadata["filtered_out_count"],
+        "filter_rules": metadata["filter_rules"],
         "backend_name": metadata["backend_name"],
         "backend_version": metadata["backend_version"],
     }
@@ -1484,12 +1489,69 @@ def _normalize_smiles_list(text: str) -> str:
     return "smiles\n" + "\n".join(smiles) + "\n"
 
 
+def _parse_optional_float_param(params: dict[str, Any], key: str) -> float | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValidationException(f"RDKit properties 参数 {key} 必须为数字") from exc
+
+
+def _resolve_rdkit_filter_rules(filter_params: dict[str, Any] | None) -> tuple[bool, dict[str, float]]:
+    params = filter_params if isinstance(filter_params, dict) else {}
+    enabled = bool(params.get("enable_filter", False))
+    rules: dict[str, float] = {}
+    if not enabled:
+        return False, rules
+    for key in (
+        "min_mw",
+        "max_mw",
+        "max_logp",
+        "max_tpsa",
+        "max_hbd",
+        "max_hba",
+        "min_qed",
+        "max_lipinski_violations",
+    ):
+        value = _parse_optional_float_param(params, key)
+        if value is not None:
+            rules[key] = value
+    return True, rules
+
+
+def _passes_rdkit_filter_rules(descriptors: dict[str, float | int], rules: dict[str, float]) -> bool:
+    mw = float(descriptors["molecular_weight"])
+    if "min_mw" in rules and mw < rules["min_mw"]:
+        return False
+    if "max_mw" in rules and mw > rules["max_mw"]:
+        return False
+    if "max_logp" in rules and float(descriptors["logp"]) > rules["max_logp"]:
+        return False
+    if "max_tpsa" in rules and float(descriptors["tpsa"]) > rules["max_tpsa"]:
+        return False
+    if "max_hbd" in rules and float(descriptors["hbd"]) > rules["max_hbd"]:
+        return False
+    if "max_hba" in rules and float(descriptors["hba"]) > rules["max_hba"]:
+        return False
+    if "min_qed" in rules and float(descriptors["qed"]) < rules["min_qed"]:
+        return False
+    if (
+        "max_lipinski_violations" in rules
+        and float(descriptors["lipinski_violations"]) > rules["max_lipinski_violations"]
+    ):
+        return False
+    return True
+
+
 def _rdkit_properties_csv_content(
     csv_path: Path,
     *,
     smiles_field: str,
     molecule_id_field: str,
     backend: Any,
+    filter_params: dict[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     text = _normalize_smiles_list(csv_path.read_text(encoding="utf-8"))
     reader = csv.DictReader(io.StringIO(text))
@@ -1500,6 +1562,7 @@ def _rdkit_properties_csv_content(
     if smiles_column is None:
         raise ValidationException("RDKit properties 输入 CSV 缺少 SMILES 列")
     molecule_id_column = _resolve_molecule_id_column(fieldnames, molecule_id_field)
+    filter_enabled, filter_rules = _resolve_rdkit_filter_rules(filter_params)
     output_fieldnames = [
         *fieldnames,
         *[column for column in _RDKIT_PROPERTY_COLUMNS if column not in fieldnames],
@@ -1508,6 +1571,8 @@ def _rdkit_properties_csv_content(
     rows = list(reader)
     valid_count = 0
     invalid_count = 0
+    filtered_in_count = 0
+    filtered_out_count = 0
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=output_fieldnames, lineterminator="\n")
     writer.writeheader()
@@ -1517,6 +1582,9 @@ def _rdkit_properties_csv_content(
         molecule = backend.molecule_from_smiles(smiles) if smiles else None
         if molecule is None:
             invalid_count += 1
+            if filter_enabled:
+                filtered_out_count += 1
+                continue
             for column in _RDKIT_PROPERTY_COLUMNS:
                 output_row[column] = ""
             output_row["rdkit_status"] = "invalid_smiles"
@@ -1524,6 +1592,10 @@ def _rdkit_properties_csv_content(
             continue
         descriptors = backend.descriptors(molecule)
         valid_count += 1
+        if filter_enabled and not _passes_rdkit_filter_rules(descriptors, filter_rules):
+            filtered_out_count += 1
+            continue
+        filtered_in_count += 1
         for column in _RDKIT_PROPERTY_COLUMNS:
             output_row[column] = _format_rdkit_property(descriptors[column])
         output_row["rdkit_status"] = "ok"
@@ -1535,6 +1607,10 @@ def _rdkit_properties_csv_content(
         "row_count": len(rows),
         "valid_molecule_count": valid_count,
         "invalid_molecule_count": invalid_count,
+        "filter_enabled": filter_enabled,
+        "filtered_in_count": filtered_in_count,
+        "filtered_out_count": filtered_out_count,
+        "filter_rules": filter_rules,
         "property_columns": list(_RDKIT_PROPERTY_COLUMNS),
         "backend_name": str(backend.name),
         "backend_version": str(backend.version),
