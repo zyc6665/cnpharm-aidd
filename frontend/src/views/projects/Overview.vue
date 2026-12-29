@@ -116,6 +116,74 @@
           <span>{{ artifactsHint }}</span>
         </router-link>
 
+        <!-- 已有项目：直接按历史产物与具体版本继续使用工具，保留 project/artifact/version 上下文。 -->
+        <div
+          v-if="reusableArtifactEntries.length"
+          class="reuse-panel"
+          data-testid="project-reusable-artifacts"
+        >
+          <div class="start-tools__head">
+            <h3>{{ t('projectWorkspace.overview.reuseArtifactsTitle') }}</h3>
+            <span>{{ t('projectWorkspace.overview.reuseArtifactsHint') }}</span>
+          </div>
+          <div class="reuse-list">
+            <article
+              v-for="entry in reusableArtifactEntries"
+              :key="entry.artifact.id"
+              class="reuse-item"
+              :data-testid="`project-reuse-artifact-${entry.artifact.id}`"
+            >
+              <div class="reuse-item__head">
+                <strong>{{ entry.name }}</strong>
+                <span>{{ entry.typeLabel }}</span>
+              </div>
+              <ul class="reuse-versions">
+                <li v-for="version in entry.versions" :key="version.versionId">
+                  <router-link
+                    v-if="version.eligible && version.link"
+                    :to="version.link"
+                    class="reuse-version-link"
+                    :data-testid="version.testId"
+                  >
+                    <span>
+                      {{
+                        t('projectWorkspace.overview.reuseVersionEntry', {
+                          version: version.versionNumber,
+                          filename: version.filename
+                        })
+                      }}
+                    </span>
+                    <span v-if="version.isLatest" class="reuse-version-badge">
+                      {{ t('projectWorkspace.overview.reuseLatest') }}
+                    </span>
+                    <span class="reuse-version-action">
+                      {{ t('projectWorkspace.overview.reuseOpenTool') }}
+                    </span>
+                  </router-link>
+                  <span
+                    v-else
+                    class="reuse-version-blocked"
+                    :data-testid="`${version.testId}-blocked`"
+                  >
+                    {{
+                      t('projectWorkspace.overview.reuseVersionEntry', {
+                        version: version.versionNumber,
+                        filename: version.filename
+                      })
+                    }}
+                    ·
+                    {{
+                      t('projectWorkspace.overview.reuseBlocked', {
+                        reasons: version.reasonText
+                      })
+                    }}
+                  </span>
+                </li>
+              </ul>
+            </article>
+          </div>
+        </div>
+
         <div class="start-tools">
           <div class="start-tools__head">
             <h3>{{ t('projectWorkspace.overview.toolsTitle') }}</h3>
@@ -345,7 +413,31 @@
     type ProjectArtifactFilterPreset
   } from '@/domain/projects'
   import type { ProjectOverview } from '@/types/projects'
-  import type { TypedArtifact } from '@/types/artifacts'
+  import type { ArtifactVersion, TypedArtifact } from '@/types/artifacts'
+  import {
+    evaluateArtifactVersionEligibility,
+    getArtifactLatestVersion,
+    getArtifactVersions,
+    type ArtifactVersionEligibilityReason
+  } from '@/domain/tools'
+
+  interface OverviewReuseVersionEntry {
+    versionId: string
+    versionNumber: number
+    filename: string
+    isLatest: boolean
+    eligible: boolean
+    reasonText: string
+    link?: string
+    testId: string
+  }
+
+  interface OverviewReuseArtifactEntry {
+    artifact: TypedArtifact
+    name: string
+    typeLabel: string
+    versions: OverviewReuseVersionEntry[]
+  }
 
   const route = useRoute()
   const router = useRouter()
@@ -433,6 +525,60 @@
   const displayedArtifacts = computed(
     () => artifactItems.value ?? overview.value?.artifacts ?? []
   )
+
+  function buildReuseVersionLink(artifact: TypedArtifact, version: ArtifactVersion): string {
+    const sourceTaskId = version.source_task_id?.trim()
+    const sourceTask = sourceTaskId
+      ? overview.value?.tasks.find(task => task.id === sourceTaskId)
+      : undefined
+    const toolTarget = sourceTask?.tool_slug?.trim() || sourceTask?.tool_id?.trim()
+    const params = new URLSearchParams()
+    params.set('project_id', projectId.value)
+    params.set('artifact_id', artifact.id)
+    params.set('version_id', version.id)
+    if (toolTarget) {
+      return `/tools/${encodeURIComponent(toolTarget)}?${params.toString()}`
+    }
+    return `/projects/${encodeURIComponent(projectId.value)}/assets?${params.toString()}`
+  }
+
+  function reasonText(reasons: readonly ArtifactVersionEligibilityReason[]): string {
+    const separator = t('tools.versionAvailability.reasonsSeparator')
+    return reasons
+      .map(reason => t(`tools.versionAvailability.reasons.${reason}`))
+      .join(separator)
+  }
+
+  /**
+   * 历史产物继续入口：按 latest 指针标记最新版本，逐版本校验可读性；
+   * 不可用版本直接展示阻断原因，绝不静默替换成其他版本。
+   */
+  const reusableArtifactEntries = computed<OverviewReuseArtifactEntry[]>(() => {
+    if (!overview.value || projectIsEmpty.value) return []
+    return displayedArtifacts.value.slice(0, 6).map((artifact) => {
+      const versions = getArtifactVersions(artifact).map((version) => {
+        const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
+        return {
+          versionId: version.id,
+          versionNumber: version.version,
+          filename: version.filename,
+          isLatest: eligibility.isLatest,
+          eligible: eligibility.available,
+          reasonText: reasonText(eligibility.reasons),
+          ...(eligibility.available
+            ? { link: buildReuseVersionLink(artifact, version) }
+            : {}),
+          testId: `project-reuse-version-${artifact.id}-${version.id}`
+        }
+      })
+      return {
+        artifact,
+        name: artifact.name || artifact.latest_version.filename,
+        typeLabel: getProjectArtifactTypeLabel(artifact),
+        versions
+      }
+    })
+  })
   /** 把「没有匹配」退回「最近」——空状态里的按钮要有真实动作，不能只是装饰。 */
   function clearArtifactFilter() {
     void selectArtifactFilter(PROJECT_ARTIFACT_FILTER_PRESETS[0]!)
@@ -520,7 +666,8 @@
       const response = await getProjectArtifacts(projectId.value, {
         ...(preset.params ?? {}),
         page: 1,
-        page_size: artifactPageSize
+        page_size: artifactPageSize,
+        include_versions: true
       })
       // 迟到响应不能覆盖当前筛选：序号或激活筛选已变化时直接丢弃。
       if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
@@ -564,7 +711,8 @@
       const response = await getProjectArtifacts(projectId.value, {
         ...(preset.params ?? {}),
         page_size: artifactPageSize,
-        cursor: artifactNextCursor.value
+        cursor: artifactNextCursor.value,
+        include_versions: true
       })
       if (!artifactRequests.isCurrent(seq) || activeArtifactFilterKey.value !== presetKey) return
       const state = mergeCursorPage(
@@ -603,7 +751,10 @@
   )
 
   const artifactDownloadUrl = (artifact: TypedArtifact) =>
-    buildArtifactVersionDownloadUrl(artifact.id, artifact.latest_version.id)
+    buildArtifactVersionDownloadUrl(
+      artifact.id,
+      getArtifactLatestVersion(artifact)?.id ?? artifact.latest_version.id
+    )
   const artifactTypeLabel = getProjectArtifactTypeLabel
   const formatTime = formatProjectResourceTime
   const formatSize = formatProjectResourceSize
@@ -721,6 +872,81 @@
     margin-top: 2px;
     color: @text-secondary;
     font-size: @font-size-sm;
+  }
+  .reuse-panel {
+    margin-bottom: @spacing-md;
+    padding-top: @spacing-sm;
+    border-top: 1px solid @border-color;
+  }
+  .reuse-list {
+    display: flex;
+    flex-direction: column;
+    gap: @spacing-sm;
+  }
+  .reuse-item {
+    padding: @spacing-sm @spacing-md;
+    border: 1px solid @border-color;
+    border-radius: @border-radius-base;
+    background: @bg-elevated;
+  }
+  .reuse-item__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: @spacing-sm;
+  }
+  .reuse-item__head strong {
+    color: @text-primary;
+    font-size: @font-size-sm;
+  }
+  .reuse-item__head span {
+    color: @text-tertiary;
+    font-size: @font-size-xs;
+  }
+  .reuse-versions {
+    margin: @spacing-xs 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .reuse-versions li + li {
+    margin-top: 4px;
+  }
+  .reuse-version-link,
+  .reuse-version-blocked {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: @spacing-xs;
+    padding: 4px 8px;
+    border-radius: @border-radius-base;
+    font-size: @font-size-xs;
+  }
+  .reuse-version-link {
+    color: @text-secondary;
+    border: 1px solid @border-color;
+    text-decoration: none;
+  }
+  .reuse-version-link:hover {
+    color: @accent-color;
+    border-color: @accent-color;
+    background: @accent-color-light;
+  }
+  .reuse-version-blocked {
+    color: @error-color;
+    border: 1px dashed @border-color;
+  }
+  .reuse-version-badge {
+    padding: 0 6px;
+    color: @accent-color;
+    border-radius: @border-radius-base;
+    background: @accent-color-light;
+  }
+  .reuse-version-action {
+    margin-left: auto;
+    color: @accent-color;
+  }
+  .start-tools {
+    margin-top: @spacing-md;
   }
   .start-tools__head {
     display: flex;

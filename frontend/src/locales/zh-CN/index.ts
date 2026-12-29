@@ -4992,7 +4992,15 @@ export default {
       workflow: '打开工作流画布',
       workflowHint: '用画布把多个工具串成自定义流程。',
       guided: '按流程引导',
-      guidedHint: '可从任意一步开始，也可以随时退出。'
+      guidedHint: '可从任意一步开始，也可以随时退出。',
+      reuseArtifactsTitle: '继续使用历史产物',
+      reuseArtifactsHint: '选择具体历史产物与版本继续使用工具，跳转时保留项目、产物与版本上下文。',
+      reuseLatest: '最新',
+      reuseOpenTool: '继续使用',
+      reuseOpenAssets: '在数据资产中查看',
+      reuseBlocked: '不可用：{reasons}',
+      reuseNoVersions: '暂无可继续使用的版本',
+      reuseVersionEntry: 'v{version} · {filename}'
     },
     pipeline: {
       shortcutsTitle: '直接使用工具',
