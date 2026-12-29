@@ -39,6 +39,7 @@ export interface ToolDetailSubmissionOptions {
   standardInputSlots: MaybeRef<readonly StandardArtifactInputSlot[]>
   standardInputFileFieldBindings: MaybeRef<Record<string, string>>
   selectedStandardArtifacts: Record<string, TypedArtifact | undefined>
+  selectedStandardVersionIds?: Record<string, string | undefined>
   standardInputFileList: Record<string, UploadFile[] | undefined>
   executorType: MaybeRef<string | undefined>
   missingRequiredStandardSlots: MaybeRef<readonly StandardArtifactInputSlot[]>
@@ -104,6 +105,7 @@ export function useToolDetailSubmission(options: ToolDetailSubmissionOptions) {
         standardInputSlots: unref(options.standardInputSlots),
         standardInputFileFieldBindings: unref(options.standardInputFileFieldBindings),
         selectedStandardArtifacts: options.selectedStandardArtifacts,
+        selectedStandardVersionIds: options.selectedStandardVersionIds,
         standardInputFileList: options.standardInputFileList,
         executorType: unref(options.executorType),
         uploadFile: options.api.uploadFile,

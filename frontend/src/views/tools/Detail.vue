@@ -336,6 +336,7 @@
     fileList,
     selectedArtifacts,
     selectedStandardArtifacts,
+    selectedStandardVersionIds,
     standardInputFileList,
     exampleFiles,
     convertedFiles,
@@ -508,6 +509,7 @@
     standardInputSlots,
     standardInputFileFieldBindings,
     selectedStandardArtifacts,
+    selectedStandardVersionIds,
     standardInputFileList,
     executorType,
     missingRequiredStandardSlots,
@@ -551,7 +553,11 @@
       standardSlots: standardInputSlots.value.map(slot => [slot.name, slot.type, Boolean(slot.required)]),
       selectedStandardArtifacts: Object.keys(selectedStandardArtifacts)
         .sort()
-        .map(key => [key, selectedStandardArtifacts[key]?.latest_version?.id ?? '']),
+        .map(key => [
+          key,
+          selectedStandardArtifacts[key]?.id ?? '',
+          selectedStandardVersionIds[key] ?? selectedStandardArtifacts[key]?.latest_version?.id ?? '',
+        ]),
       standardInputFileList: listSig(standardInputFileList),
       exampleFiles: Object.keys(exampleFiles)
         .sort()

@@ -9,7 +9,10 @@ type MaybeRef<T> = T | Ref<T>
 export type ProjectArtifactsError = 'not_found' | 'forbidden' | 'unknown'
 
 export interface ToolDetailStandardArtifactApi {
-  getAllProjectArtifacts: (projectId: string) => Promise<ApiResponse<ArtifactListResponse>>
+  getAllProjectArtifacts: (
+    projectId: string,
+    params?: { include_versions?: boolean },
+  ) => Promise<ApiResponse<ArtifactListResponse>>
 }
 
 export interface ToolDetailStandardArtifactsOptions {
@@ -43,7 +46,7 @@ export function useToolDetailStandardArtifacts(options: ToolDetailStandardArtifa
     standardArtifactsLoading.value = true
     standardArtifactsError.value = undefined
     try {
-      const res = await options.api.getAllProjectArtifacts(projectId)
+      const res = await options.api.getAllProjectArtifacts(projectId, { include_versions: true })
       if (currentRequestId === requestId) {
         standardProjectArtifacts.value = res.data.items
         standardArtifactsError.value = undefined

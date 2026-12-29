@@ -37,6 +37,7 @@ export interface BuildToolRunTaskPayloadOptions {
   standardInputSlots: readonly StandardArtifactInputSlot[]
   standardInputFileFieldBindings: Record<string, string>
   selectedStandardArtifacts: Record<string, TypedArtifact | undefined>
+  selectedStandardVersionIds?: Record<string, string | undefined>
   standardInputFileList: Record<string, UploadFile[] | undefined>
   executorType?: string
   uploadFile: ToolRunUploadFile
@@ -48,6 +49,7 @@ export interface ToolRunStandardInputOptions {
   selectedArtifacts: Record<string, ArtifactFile | undefined>
   uploadedFiles: Record<string, UploadedToolFile | undefined>
   selectedStandardArtifacts: Record<string, TypedArtifact | undefined>
+  selectedStandardVersionIds?: Record<string, string | undefined>
   directStandardInputUploads: Record<string, string>
 }
 
@@ -176,7 +178,10 @@ export function resolveToolRunStandardInputs(
   if (!usesConcreteStandardInputFields) {
     return {
       usesConcreteStandardInputFields: false,
-      inputBindings: buildStandardInputBindings(options.selectedStandardArtifacts),
+      inputBindings: buildStandardInputBindings(
+        options.selectedStandardArtifacts,
+        options.selectedStandardVersionIds,
+      ),
       standardInputUploads: options.directStandardInputUploads,
       boundFieldKeys: [],
     }
@@ -219,6 +224,7 @@ export async function buildToolRunTaskPayload(
     selectedArtifacts: options.selectedArtifacts,
     uploadedFiles,
     selectedStandardArtifacts: options.selectedStandardArtifacts,
+    selectedStandardVersionIds: options.selectedStandardVersionIds,
     directStandardInputUploads: usesConcreteStandardInputFields
       ? {}
       : await collectStandardInputUploads(options),

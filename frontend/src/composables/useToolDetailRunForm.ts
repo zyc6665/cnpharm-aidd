@@ -33,6 +33,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
   const fileList = reactive<Record<string, UploadFile[]>>({})
   const selectedArtifacts = reactive<Record<string, ArtifactFile | undefined>>({})
   const selectedStandardArtifacts = reactive<Record<string, TypedArtifact | undefined>>({})
+  const selectedStandardVersionIds = reactive<Record<string, string | undefined>>({})
   const standardInputFileList = reactive<Record<string, UploadFile[]>>({})
   const exampleFiles = reactive<Record<string, FileUploadResponse | undefined>>({})
   const convertedFiles = reactive<Record<string, FileUploadResponse | undefined>>({})
@@ -52,6 +53,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
       fileFieldBindings: standardInputFileFieldBindings.value,
       selectedArtifacts,
       selectedStandardArtifacts,
+      selectedStandardVersionIds,
       hasUpload: (slotName, context) => {
         if (context.usesConcreteStandardInputFields) {
           return hasConcreteStandardInputUploadSelection({
@@ -93,6 +95,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     replaceRecord(sdfConversionLoading, state.sdfConversionLoading)
     replaceRecord(sdfConversionErrors, state.sdfConversionErrors)
     replaceRecord(selectedStandardArtifacts, state.selectedStandardArtifacts)
+    replaceRecord(selectedStandardVersionIds, {})
     replaceRecord(standardInputFileList, state.standardInputFileList)
   }
 
@@ -106,6 +109,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     replaceRecord(fileList, {})
     replaceRecord(selectedArtifacts, {})
     replaceRecord(selectedStandardArtifacts, {})
+    replaceRecord(selectedStandardVersionIds, {})
     replaceRecord(standardInputFileList, {})
     replaceRecord(exampleFiles, {})
     replaceRecord(convertedFiles, {})
@@ -118,10 +122,17 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     versionId: string | undefined,
     projectArtifacts: readonly TypedArtifact[],
   ) {
-    selectedStandardArtifacts[slotName] = versionId
-      ? projectArtifacts.find(artifact => artifact.latest_version.id === versionId)
+    // 兼容历史非最新版本：既匹配 latest_version.id，也匹配 versions[] 中的任一版本 id。
+    const matched = versionId
+      ? projectArtifacts.find(
+          artifact =>
+            artifact.latest_version?.id === versionId ||
+            Boolean(artifact.versions?.some(version => version.id === versionId)),
+        )
       : undefined
-    if (selectedStandardArtifacts[slotName]) {
+    selectedStandardArtifacts[slotName] = matched
+    selectedStandardVersionIds[slotName] = matched ? versionId : undefined
+    if (matched) {
       standardInputFileList[slotName] = []
     }
   }
@@ -130,6 +141,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     standardInputFileList[slotName] = files
     if (files.length > 0) {
       selectedStandardArtifacts[slotName] = undefined
+      selectedStandardVersionIds[slotName] = undefined
     }
   }
 
@@ -256,6 +268,7 @@ export function useToolDetailRunForm(options: ToolDetailRunFormOptions) {
     fileList,
     selectedArtifacts,
     selectedStandardArtifacts,
+    selectedStandardVersionIds,
     standardInputFileList,
     exampleFiles,
     convertedFiles,
