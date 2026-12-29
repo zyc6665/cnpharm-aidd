@@ -105,6 +105,7 @@ export default {
     workspace: '工作台',
     tools: '工具',
     tasks: '任务',
+    structureViewer: '三维结构分析',
     workflow: '工作流',
     designFlow: '设计流程',
     achievements: '项目成果',
@@ -5077,6 +5078,97 @@ export default {
       invalidProjectHint: '项目 {projectId} 不存在、已归档或当前账号无权访问。请从上方选择可访问的项目，或返回工作台。',
       retryProjects: '重试项目列表',
       projectUnconfirmedHint: '暂时无法确认该项目的访问权限，请重试项目列表；确认前不会加载阶段统计或生成项目入口。'
+    }
+  },
+
+  viewer: {
+    kicker: '分子结构比较与叠合',
+    title: '三维结构叠合与分析',
+    importFromProject: '导入项目结构',
+    openLocalFile: '打开本地文件',
+    collapsePanel: '收起面板',
+    expandPanel: '展开面板',
+    resetCamera: '重置视角',
+    spin: '自转',
+    lightBg: '浅色背景',
+    darkBg: '深色背景',
+    localSource: '本地文件',
+    unsupportedFormat: '不支持的文件格式：{name}（支持 PDB / mmCIF / SDF / MOL2）',
+    importedCount: '已导入 {count} 个结构',
+    types: {
+      protein: '蛋白结构',
+      pocket: '结合口袋',
+      ligand: '配体结构'
+    },
+    representations: {
+      cartoon: '飘带 (Cartoon)',
+      stick: '球棍 (Stick)',
+      surface: '分子表面 (Surface)'
+    },
+    colorModes: {
+      uniform: '单色',
+      chain: '按链着色',
+      element: '按元素着色'
+    },
+    align: {
+      title: '结构叠合',
+      referencePlaceholder: '选择参考结构（固定坐标）',
+      mobilePlaceholder: '选择待叠合结构（刚体变换）',
+      run: '执行叠合',
+      reset: '还原坐标',
+      hint: '至少加载 2 个结构以执行刚体叠合',
+      success: '叠合完成（RMSD {rmsd} Å，{aligned}/{total} Cα）',
+      resetDone: '已还原原始坐标'
+    },
+    objects: {
+      title: '结构对象 ({count})',
+      clearAll: '清空',
+      empty: '暂无结构对象',
+      pickColor: '自定义颜色',
+      hide: '隐藏',
+      show: '显示',
+      focus: '聚焦',
+      opacity: '透明度',
+      alignedTag: '已叠合 · RMSD {rmsd} Å ({aligned}/{total} Cα)',
+      ligandsLabel: '配体组分',
+      proteinOnly: '仅蛋白',
+      pocketTitle: '结合口袋残基 ({radius} Å · {count})',
+      pocketLabels: '标签',
+      pocketClear: '关闭口袋',
+      pinnedLabel: '重点残基',
+      saveToProject: '保存至项目',
+      exported: '已导出：{filename}',
+      savedToProject: '已保存至项目：{filename}'
+    },
+    selection: {
+      ligandTag: '配体',
+      residueTag: '残基',
+      atomCount: '{count} 原子',
+      alignedCoords: '已叠合坐标',
+      showPocket: '结合口袋 {radius} Å',
+      hidePocket: '隐藏口袋',
+      pinResidue: '突出显示',
+      unpinResidue: '取消突出',
+      exportLigandPdb: '导出配体 PDB',
+      exportLigandCif: '导出配体 mmCIF',
+      exportResiduePdb: '导出残基 PDB',
+      exportResidueCif: '导出残基 mmCIF',
+      exportProteinPdb: '导出蛋白 PDB',
+      saveLigand: '保存配体至项目',
+      clear: '取消选中',
+      clickHint: '提示：点击配体可查看结合口袋残基或单独导出坐标；点击氨基酸残基可突出显示或导出'
+    },
+    importModal: {
+      title: '导入项目结构',
+      selectProject: '选择项目',
+      searchPlaceholder: '搜索产物名称或文件名',
+      empty: '该项目暂无可导入的 PDB / mmCIF / SDF / MOL2 结构文件',
+      confirm: '导入选中 ({count})',
+      emptyFileSkipped: '已跳过空文件：{name}'
+    },
+    empty: {
+      title: '三维结构叠合与结合模式分析',
+      description: '支持导入项目或本地的蛋白质与小分子结构，进行构象叠合、结合口袋分析、显示样式定制与组分独立导出。'
     }
   },
 
