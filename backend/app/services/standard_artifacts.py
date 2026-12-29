@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 from inspect import isawaitable
 from dataclasses import dataclass, field
@@ -294,7 +295,7 @@ async def _persist_artifact(
         file_records[0],
     )
     attempt_id = (task.extra_data or {}).get("execution_attempt_id")
-    enriched_summary = _enrich_artifact_summary(
+    enriched_summary = await _enrich_artifact_summary(
         resolved_type=resolved_type,
         primary_file=primary_file,
         primary_file_record=primary_file_record,
@@ -347,7 +348,16 @@ async def _persist_artifact(
     )
 
 
-def _enrich_artifact_summary(
+def _read_summary_text(file_path: Path) -> str | None:
+    if not file_path.is_file():
+        return None
+    try:
+        return file_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+
+
+async def _enrich_artifact_summary(
     *,
     resolved_type: str,
     primary_file: ParsedStandardFile,
@@ -369,15 +379,11 @@ def _enrich_artifact_summary(
         return summary
 
     file_path = Path(primary_file.path)
-    if not file_path.is_file():
+    text = await asyncio.to_thread(_read_summary_text, file_path)
+    if text is None:
         return summary
 
     suffix = (primary_file_record.filename or file_path.name).lower()
-    try:
-        text = file_path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return summary
-
     if resolved_type == "molecule_table":
         lines = [line for line in text.splitlines() if line.strip()]
         if not lines:
@@ -391,9 +397,10 @@ def _enrich_artifact_summary(
         summary["row_count"] = count
         summary["molecule_count"] = count
     elif resolved_type == "ligand_structure" and suffix.endswith((".sdf", ".sd")):
-        blocks = text.count("$$$$")
-        count = blocks if blocks > 0 else (1 if text.strip() else 0)
-        summary["molecule_count"] = count
+        # 按 $$$$ 分段统计非空块，兼容末尾缺少 $$$$ 分隔符的 SDF 文件
+        summary["molecule_count"] = sum(
+            1 for chunk in text.split("$$$$") if chunk.strip()
+        )
     return summary
 
 
