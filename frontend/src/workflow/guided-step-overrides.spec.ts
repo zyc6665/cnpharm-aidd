@@ -98,4 +98,31 @@ describe('guided-step-overrides', () => {
       })
     ).toBe(true)
   })
+
+  it('四个可跳过步骤全部跳过且仅填可选直传输入时，无孤立 input 节点残留', () => {
+    const allSkipped = [
+      'tool-protein-preparation',
+      'tool-pocket-exploration',
+      'tool-rdkit-properties',
+      'tool-molp-pc-admet'
+    ]
+    const nextDeNovo = buildPresetWithOverrides(DE_NOVO_DESIGN_CANVAS_PRESET, {
+      skippedNodeIds: allSkipped,
+      directInputTypes: ['binding_pocket@1']
+    })
+    const deNovoSourceIds = new Set(nextDeNovo.edges.map(edge => edge.source))
+    expect(nextDeNovo.nodes.filter(node => node.type === 'input').every(node => deNovoSourceIds.has(node.id))).toBe(true)
+    expect(nextDeNovo.nodes.some(node => node.id === 'input-protein')).toBe(true)
+    expect(nextDeNovo.nodes.some(node => node.id === 'input-pocket')).toBe(true)
+
+    const nextFrag = buildPresetWithOverrides(FRAGMENT_TEMPLATE_DOCKING_CANVAS_PRESET, {
+      skippedNodeIds: allSkipped,
+      directInputTypes: ['binding_pocket@1', 'ligand_structure@1']
+    })
+    const fragSourceIds = new Set(nextFrag.edges.map(edge => edge.source))
+    expect(nextFrag.nodes.filter(node => node.type === 'input').every(node => fragSourceIds.has(node.id))).toBe(true)
+    expect(nextFrag.nodes.some(node => node.id === 'input-protein')).toBe(true)
+    expect(nextFrag.nodes.some(node => node.id === 'input-pocket')).toBe(true)
+    expect(nextFrag.nodes.some(node => node.id === 'input-reference-ligand')).toBe(true)
+  })
 })

@@ -5,6 +5,7 @@ import type {
   WorkflowCanvasNode,
   WorkflowCanvasPreset
 } from './canvas-types'
+import { DIRECT_REFERENCE_LIGAND_SLOT_NAMES } from './workflow-definitions'
 
 export const SKIPPABLE_PRESET_NODE_IDS = [
   'tool-protein-preparation',
@@ -29,7 +30,7 @@ export interface GuidedOptionalDirectInput {
   hintKey: string
 }
 
-const DIRECT_REFERENCE_LIGAND_SLOTS = new Set(['ref_ligand', 'template_ligand'])
+const DIRECT_REFERENCE_LIGAND_SLOTS = new Set<string>(DIRECT_REFERENCE_LIGAND_SLOT_NAMES)
 
 function cloneNode(node: WorkflowCanvasNode): WorkflowCanvasNode {
   return {

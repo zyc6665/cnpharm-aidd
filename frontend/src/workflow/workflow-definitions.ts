@@ -3,6 +3,8 @@ import { sortArtifactsByCreatedAtDesc } from '../utils/artifact-sorting'
 
 const WORKFLOW_INPUT_PREFIX = 'workflow_input:'
 
+export const DIRECT_REFERENCE_LIGAND_SLOT_NAMES = ['ref_ligand', 'template_ligand'] as const
+
 export interface WorkflowInputRequirement {
   readonly key: string
   readonly semanticType: string
