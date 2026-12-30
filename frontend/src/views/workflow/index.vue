@@ -19,6 +19,7 @@
           @auto-fill="autofillWorkflowInputSelections"
           @select-input="handleWorkflowInputSelect"
           @upload-input="handleWorkflowInputUpload"
+          @toggle-skip-step="handleToggleSkipStep"
           @save="handleSaveWorkflow"
           @run="handleRunWorkflowDefinition"
           @sync-run="handleSyncWorkflowRun"
@@ -275,7 +276,7 @@
   import WorkflowWorkbenchRail from '@/components/workflow/WorkflowWorkbenchRail.vue'
   import { useWorkflowCanvas } from '@/composables/useWorkflowCanvas'
   import { useWorkflowNodeTaskPolling } from '@/composables/useWorkflowNodeTaskPolling'
-  import { useWorkflowPersistence } from '@/composables/useWorkflowPersistence'
+  import { buildWorkflowPersistenceLabels, useWorkflowPersistence } from '@/composables/useWorkflowPersistence'
   import { useWorkflowWorkbenchLayout } from '@/composables/useWorkflowWorkbenchLayout'
   import {
     buildWorkflowDefinitionListParams,
@@ -322,6 +323,7 @@
     readyCount: readyNodeCount.value,
     blockedCount: blockedNodeCount.value,
     selectedToolByNode: workflowStore.selectedToolByNode,
+    nodeFormDrafts: workflowStore.nodeFormDrafts,
     availableTools: availableWorkflowTools.value,
     inputRequirements: workflowInputRequirements.value,
     artifactRequirements: workflowInputRequirementDetails.value,
@@ -331,6 +333,7 @@
     hasInputOptions: hasWorkflowInputOptions.value,
     canUpload: userStore.isLoggedIn,
     uploadingKey: uploadingWorkflowInputKey.value,
+    selectedFileNames: uploadedInputFileNames.value,
     saving: workflowDefinitionsStore.saving,
     running: workflowStore.isRunningWorkflowDefinition,
     activeRun: workflowStore.activeWorkflowRun,
@@ -401,23 +404,9 @@
     return accumulator
   }, {}))
 
-  const workflowPersistenceLabels = computed(() => ({
-    untitledWorkflow: t('workflow.persistence.untitledWorkflow'),
-    duplicateName: (name: string) => t('workflow.persistence.duplicateName', { name }),
-    saved: t('workflow.persistence.saved'),
-    duplicated: t('workflow.persistence.duplicated'),
-    archived: t('workflow.persistence.archived'),
-    deleted: t('workflow.persistence.deleted'),
-    draftSaved: t('workflow.persistence.draftSaved'),
-    runCanceled: t('workflow.persistence.runCanceled'),
-    nodeRetried: t('workflow.persistence.nodeRetried'),
-    loaded: t('workflow.persistence.loaded'),
-    discardUnsavedTitle: t('workflow.persistence.discardUnsavedTitle'),
-    discardUnsavedContent: t('workflow.persistence.discardUnsavedContent'),
-    discardUnsavedConfirm: t('workflow.persistence.discardUnsavedConfirm'),
-    discardUnsavedCancel: t('workflow.persistence.discardUnsavedCancel'),
-    missingInputs: (inputs: string[]) => t('workflow.canvasPresets.missingInputs', { inputs: inputs.join(', ') }),
-  }))
+  const workflowPersistenceLabels = computed(() =>
+    buildWorkflowPersistenceLabels((key, params) => t(key, params ?? {}))
+  )
 
   const workflowPreflightLabels = computed(() => buildWorkflowPreflightLabels((key, params) => t(key, params ?? {})))
 
@@ -439,6 +428,7 @@
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    uploadedInputFileNames,
     projectWorkflowArtifacts,
     savedWorkflowOptions,
     selectedWorkflowInputFiles,
@@ -463,6 +453,7 @@
     autofillWorkflowInputSelections,
     handleWorkflowInputSelect,
     handleWorkflowInputUpload,
+    handleToggleSkipStep,
     scheduleWorkflowRunAutoSync,
     clearWorkflowRunAutoSync,
     restoreActiveWorkflowRun,

@@ -203,6 +203,20 @@ export const useWorkflowCanvasStore = defineStore(
       }, {})
     }
 
+    function replaceGraph(nodes: WorkflowCanvasNode[], edges: WorkflowCanvasEdge[]) {
+      canvasNodes.value = nodes.map(node => ({ ...node, position: { ...node.position } }))
+      canvasEdges.value = edges.map(edge => ({ ...edge }))
+      nodePositionById.value = nodes.reduce<Record<string, WorkflowCanvasPosition>>((positions, node) => {
+        positions[node.id] = { ...node.position }
+        return positions
+      }, {})
+      if (activeNodeId.value && !nodes.some(node => node.id === activeNodeId.value)) {
+        activeNodeId.value = nodes[0]?.id ?? null
+      }
+      hasCanvasOverride.value = true
+      syncNodeSemanticTypes()
+    }
+
     function ensureCanvasFromPreset(preset: CanvasWorkflowPreset) {
       if (hasCanvasOverride.value) return
 
@@ -443,6 +457,7 @@ export const useWorkflowCanvasStore = defineStore(
       moveNode,
       updateNode,
       setNodePositions,
+      replaceGraph,
       ensureCanvasFromPreset,
       syncNodeSemanticTypes,
       addNode,
