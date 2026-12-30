@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { message } from 'ant-design-vue'
 import ToolDetail from './Detail.vue'
 import { getToolDetail, getToolExample } from '@/api/tools'
-import { createTask, prepareTaskRun } from '@/api/tasks'
+import { createTask, fetchAllProjectTaskNames, prepareTaskRun } from '@/api/tasks'
 import { uploadFile } from '@/api/files'
 import { getAllProjectArtifacts } from '@/api/artifacts'
 import { listProjects } from '@/api/projects'
@@ -61,6 +61,7 @@ vi.mock('@/api/projects', () => ({
 
 vi.mock('@/api/tasks', () => ({
   getTaskList: vi.fn(),
+  fetchAllProjectTaskNames: vi.fn(),
   getTaskDetail: vi.fn(),
   createTask: vi.fn(),
   cancelTask: vi.fn(),
@@ -373,6 +374,8 @@ describe('ToolDetail run preparation preview', () => {
       message: 'ok',
       data: { items: [] },
     } as never)
+    vi.mocked(fetchAllProjectTaskNames).mockReset()
+    vi.mocked(fetchAllProjectTaskNames).mockResolvedValue({})
     vi.mocked(listProjects).mockReset()
     vi.mocked(listProjects).mockResolvedValue({
       code: 200,

@@ -60,7 +60,7 @@
             <a-tag v-if="record.artifacts.length > 2">+{{ record.artifacts.length - 2 }}</a-tag>
             <router-link
               v-if="canOpenTaskResult(record)"
-              :to="taskResultRoute(record.taskId!)"
+              :to="taskResultRoute(record)"
               class="report-result-link"
               :data-testid="`workflow-report-task-result-${record.nodeId}`"
             >
@@ -95,8 +95,8 @@
     return Boolean(row.taskId && row.status === 'completed')
   }
 
-  function taskResultRoute(taskId: string): string {
-    const base = `/tasks/${encodeURIComponent(taskId)}/result`
+  function taskResultRoute(row: WorkflowReportRow): string {
+    const base = `/tasks/${encodeURIComponent(row.taskId ?? '')}/result`
     return props.projectId
       ? `${base}?project_id=${encodeURIComponent(props.projectId)}`
       : base

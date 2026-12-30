@@ -1597,6 +1597,12 @@ export default {
     fileSourceArtifact: 'My Artifacts',
     selectArtifact: 'Select Artifact',
     selectProjectArtifact: 'Select a project file',
+    dockingAutoBox: {
+      templateLigandHint: 'Template ligand provided: the docking box will be derived automatically (--autobox_ligand). Manual center coordinates are optional.',
+      bindingPocketHint: 'Binding pocket provided: the docking box will be centered on the pocket automatically. Manual center coordinates are optional.',
+      expandManual: 'Specify box center manually (optional override)',
+      collapseManual: 'Hide manual box center',
+    },
     artifactOption: {
       receptorPdbqt: 'has receptor_pdbqt',
       preparedPdb: 'has prepared_pdb',

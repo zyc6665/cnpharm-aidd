@@ -169,6 +169,7 @@
                 :available-tools="availableTools"
                 :recommended-artifacts="[]"
                 :parameters-only="true"
+                :auto-box-source="resolveGuidedNodeAutoBoxSource(node.id)"
               />
             </div>
           </div>
@@ -431,6 +432,25 @@
 
   function isTemplateDockWarningNode(nodeId: string): boolean {
     return nodeId === 'tool-template-docking' && isTemplateDockMissingRef.value
+  }
+
+  function resolveGuidedNodeAutoBoxSource(nodeId: string): 'template_ligand' | 'binding_pocket' | null {
+    const incoming = basePreset.value.edges.filter(edge => edge.target === nodeId)
+    const hasTemplateLigandEdge = incoming.some(edge =>
+      edge.artifactType === 'ligand_structure@1' &&
+      edge.targetSlot === 'template_ligand' &&
+      (!skippedNodeIdSet.value.has(edge.source) || Boolean(props.inputSelections['ligand_structure@1']))
+    )
+    if (hasTemplateLigandEdge) return 'template_ligand'
+    if (nodeId === 'tool-template-docking' && Boolean(props.inputSelections['ligand_structure@1'])) {
+      return 'template_ligand'
+    }
+    const hasPocketEdge = incoming.some(edge =>
+      edge.artifactType === 'binding_pocket@1' &&
+      (!skippedNodeIdSet.value.has(edge.source) || Boolean(props.inputSelections['binding_pocket@1']))
+    )
+    if (hasPocketEdge) return 'binding_pocket'
+    return null
   }
 
   watch(

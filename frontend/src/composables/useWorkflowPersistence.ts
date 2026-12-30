@@ -4,7 +4,7 @@ import { parseServerDate } from '@/utils/datetime'
 import { computed, ref, watch, type ComputedRef } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
-import { getTaskDetail, getTaskList } from '@/api/tasks'
+import { fetchAllProjectTaskNames, getTaskDetail } from '@/api/tasks'
 import { getAllProjectArtifacts, uploadProjectArtifact } from '@/api/artifacts'
 import { uploadFile } from '@/api/files'
 import type { WorkflowDefinitionPayload } from '@/api/workflows'
@@ -274,30 +274,15 @@ export function useWorkflowPersistence(input: {
       return
     }
 
-    try {
-      const maybeTasks = typeof getTaskList === 'function'
-        ? getTaskList({ project_id: currentProjectId, page: 1, page_size: 100 })
-        : undefined
-      if (maybeTasks && typeof maybeTasks.then === 'function') {
-        void maybeTasks
-          .then(res => {
-            if (requestId !== artifactRequestId) return
-            const nextMap: Record<string, string> = {}
-            for (const task of res?.data?.items ?? []) {
-              const title = (task.name || '').trim()
-              if (task.id && title) {
-                nextMap[task.id] = title
-              }
-            }
-            projectTaskNameById.value = nextMap
-          })
-          .catch(() => {
-            // Task names are optional display enrichment.
-          })
-      }
-    } catch {
-      // Task names are optional display enrichment.
-    }
+    void fetchAllProjectTaskNames(currentProjectId)
+      .then(nextMap => {
+        if (requestId === artifactRequestId) {
+          projectTaskNameById.value = nextMap
+        }
+      })
+      .catch(() => {
+        // Task names are optional display enrichment.
+      })
 
     projectWorkflowArtifactsLoading.value = true
     try {

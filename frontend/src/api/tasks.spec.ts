@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { get, post } from './request'
-import { getTaskCounts, getTaskList, prepareTaskRun } from './tasks'
+import { fetchAllProjectTaskNames, getTaskCounts, getTaskList, prepareTaskRun } from './tasks'
 
 vi.mock('./request', () => ({
   get: vi.fn(),
@@ -104,5 +104,49 @@ describe('prepareTaskRun', () => {
 
     expect(post).toHaveBeenCalledWith('/tasks/prepare-preview', payload)
     expect(response.data).toEqual(preview)
+  })
+})
+
+describe('fetchAllProjectTaskNames', () => {
+  it('分页拉取全部任务名称并尊重 maxPages 上限', async () => {
+    vi.mocked(get).mockReset()
+    vi.mocked(get)
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        data: {
+          items: [
+            { id: 't1', name: '蛋白准备任务' },
+            { id: 't2', name: '   ' },
+          ],
+          total: 5,
+          page: 1,
+          page_size: 2,
+        },
+      } as never)
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        data: {
+          items: [
+            { id: 't3', name: '分子生成任务' },
+            { id: 't4', name: 'GNINA 模板对接' },
+          ],
+          total: 5,
+          page: 2,
+          page_size: 2,
+        },
+      } as never)
+
+    const map = await fetchAllProjectTaskNames('project-1', { pageSize: 2, maxPages: 2 })
+
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenNthCalledWith(1, '/tasks', { project_id: 'project-1', page: 1, page_size: 2 }, undefined)
+    expect(get).toHaveBeenNthCalledWith(2, '/tasks', { project_id: 'project-1', page: 2, page_size: 2 }, undefined)
+    expect(map).toEqual({
+      t1: '蛋白准备任务',
+      t3: '分子生成任务',
+      t4: 'GNINA 模板对接',
+    })
   })
 })

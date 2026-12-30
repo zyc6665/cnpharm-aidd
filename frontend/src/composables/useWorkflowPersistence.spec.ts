@@ -8,6 +8,7 @@ import { mapWorkflowDefinitionToCanvasPayload, useWorkflowPersistence } from './
 
 vi.mock('@/api/tasks', () => ({
   getTaskDetail: vi.fn(),
+  fetchAllProjectTaskNames: vi.fn().mockResolvedValue({}),
 }))
 
 describe('mapWorkflowDefinitionToCanvasPayload', () => {
