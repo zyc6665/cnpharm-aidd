@@ -276,7 +276,7 @@
   import WorkflowWorkbenchRail from '@/components/workflow/WorkflowWorkbenchRail.vue'
   import { useWorkflowCanvas } from '@/composables/useWorkflowCanvas'
   import { useWorkflowNodeTaskPolling } from '@/composables/useWorkflowNodeTaskPolling'
-  import { useWorkflowPersistence } from '@/composables/useWorkflowPersistence'
+  import { buildWorkflowPersistenceLabels, useWorkflowPersistence } from '@/composables/useWorkflowPersistence'
   import { useWorkflowWorkbenchLayout } from '@/composables/useWorkflowWorkbenchLayout'
   import {
     buildWorkflowDefinitionListParams,
@@ -404,27 +404,9 @@
     return accumulator
   }, {}))
 
-  const workflowPersistenceLabels = computed(() => ({
-    untitledWorkflow: t('workflow.persistence.untitledWorkflow'),
-    duplicateName: (name: string) => t('workflow.persistence.duplicateName', { name }),
-    saved: t('workflow.persistence.saved'),
-    duplicated: t('workflow.persistence.duplicated'),
-    archived: t('workflow.persistence.archived'),
-    deleted: t('workflow.persistence.deleted'),
-    draftSaved: t('workflow.persistence.draftSaved'),
-    runCanceled: t('workflow.persistence.runCanceled'),
-    nodeRetried: t('workflow.persistence.nodeRetried'),
-    loaded: t('workflow.persistence.loaded'),
-    discardUnsavedTitle: t('workflow.persistence.discardUnsavedTitle'),
-    discardUnsavedContent: t('workflow.persistence.discardUnsavedContent'),
-    discardUnsavedConfirm: t('workflow.persistence.discardUnsavedConfirm'),
-    discardUnsavedCancel: t('workflow.persistence.discardUnsavedCancel'),
-    missingInputs: (inputs: string[]) => t('workflow.canvasPresets.missingInputs', { inputs: inputs.join(', ') }),
-    artifactRoleReceptorPdbqt: t('workflow.guidedRun.artifactRoleReceptorPdbqt'),
-    artifactRolePreparedPdb: t('workflow.guidedRun.artifactRolePreparedPdb'),
-    artifactRoleUpload: t('workflow.guidedRun.artifactRoleUpload'),
-    artifactRoleTask: (id: string) => t('workflow.guidedRun.artifactRoleTask', { id }),
-  }))
+  const workflowPersistenceLabels = computed(() =>
+    buildWorkflowPersistenceLabels((key, params) => t(key, params ?? {}))
+  )
 
   const workflowPreflightLabels = computed(() => buildWorkflowPreflightLabels((key, params) => t(key, params ?? {})))
 

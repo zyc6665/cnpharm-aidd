@@ -75,6 +75,33 @@ export interface WorkflowPersistenceLabels {
   artifactRoleTask?: (id: string) => string
 }
 
+export function buildWorkflowPersistenceLabels(
+  translate: (key: string, params?: Record<string, unknown>) => string
+): WorkflowPersistenceLabels {
+  return {
+    untitledWorkflow: translate('workflow.persistence.untitledWorkflow'),
+    duplicateName: (name: string) => translate('workflow.persistence.duplicateName', { name }),
+    saved: translate('workflow.persistence.saved'),
+    duplicated: translate('workflow.persistence.duplicated'),
+    archived: translate('workflow.persistence.archived'),
+    deleted: translate('workflow.persistence.deleted'),
+    draftSaved: translate('workflow.persistence.draftSaved'),
+    runCanceled: translate('workflow.persistence.runCanceled'),
+    nodeRetried: translate('workflow.persistence.nodeRetried'),
+    loaded: translate('workflow.persistence.loaded'),
+    discardUnsavedTitle: translate('workflow.persistence.discardUnsavedTitle'),
+    discardUnsavedContent: translate('workflow.persistence.discardUnsavedContent'),
+    discardUnsavedConfirm: translate('workflow.persistence.discardUnsavedConfirm'),
+    discardUnsavedCancel: translate('workflow.persistence.discardUnsavedCancel'),
+    missingInputs: (inputs: string[]) =>
+      translate('workflow.canvasPresets.missingInputs', { inputs: inputs.join(', ') }),
+    artifactRoleReceptorPdbqt: translate('workflow.guidedRun.artifactRoleReceptorPdbqt'),
+    artifactRolePreparedPdb: translate('workflow.guidedRun.artifactRolePreparedPdb'),
+    artifactRoleUpload: translate('workflow.guidedRun.artifactRoleUpload'),
+    artifactRoleTask: (id: string) => translate('workflow.guidedRun.artifactRoleTask', { id }),
+  }
+}
+
 const DEFAULT_WORKFLOW_PERSISTENCE_LABELS: WorkflowPersistenceLabels = {
   untitledWorkflow: 'Untitled Workflow',
   duplicateName: name => `${name} Copy`,
