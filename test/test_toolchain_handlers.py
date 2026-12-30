@@ -346,6 +346,80 @@ def test_rdkit_properties_toolchain_filters_rows_when_enabled(
     assert report["filtered_in_count"] == 1
     assert report["filtered_out_count"] == 3
     assert report["row_count"] == 4
+    assert report["warnings"] == []
+    assert report["filter_rules"]["max_hbd"] == 5 and isinstance(report["filter_rules"]["max_hbd"], int)
+    assert report["filter_rules"]["max_hba"] == 10 and isinstance(report["filter_rules"]["max_hba"], int)
+    assert (
+        report["filter_rules"]["max_lipinski_violations"] == 1
+        and isinstance(report["filter_rules"]["max_lipinski_violations"], int)
+    )
+
+
+def test_rdkit_properties_filter_emits_warnings_for_empty_rules_and_zero_hits(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    class FakeBackend:
+        name = "FakeRDKit"
+        version = "0.0-test"
+
+        def molecule_from_smiles(self, smiles: str):
+            return None if smiles == "invalid" else {"smiles": smiles}
+
+        def descriptors(self, molecule):
+            return {
+                "molecular_weight": 600.0,
+                "logp": 6.0,
+                "tpsa": 160.0,
+                "hbd": 6,
+                "hba": 11,
+                "rotatable_bonds": 5,
+                "heavy_atoms": 40,
+                "qed": 0.2,
+                "lipinski_violations": 4,
+            }
+
+    monkeypatch.setattr(handlers, "_rdkit_descriptor_backend", lambda: FakeBackend())
+    csv_path = tmp_path / "candidates.csv"
+    csv_path.write_text("molecule_id,SMILES\nmol_1,CCO\nbad,invalid\n", encoding="utf-8")
+    input_file = handlers.ToolchainInputFile(
+        file_id="file-smiles",
+        filename="candidates.csv",
+        path=csv_path,
+        content_type="text/csv",
+    )
+
+    empty_rule_result = handlers._run_rdkit_properties_tool(
+        {"smiles_csv": input_file},
+        params={"enable_filter": True},
+    )
+    empty_report = json.loads(
+        {a.filename: a for a in empty_rule_result.artifacts}["rdkit_properties_report.json"].content.decode("utf-8")
+    )
+    assert empty_report["filtered_in_count"] == 1
+    assert empty_report["filtered_out_count"] == 1
+    assert any("未设置任何阈值" in item for item in empty_report["warnings"])
+
+    zero_hit_result = handlers._run_rdkit_properties_tool(
+        {"smiles_csv": input_file},
+        params={"enable_filter": True, "max_mw": 500},
+    )
+    zero_report = json.loads(
+        {a.filename: a for a in zero_hit_result.artifacts}["rdkit_properties_report.json"].content.decode("utf-8")
+    )
+    assert zero_report["filtered_in_count"] == 0
+    assert any("均未通过理化阈值筛选" in item for item in zero_report["warnings"])
+
+
+def test_rdkit_filter_rules_skips_missing_descriptor_key() -> None:
+    assert handlers._passes_rdkit_filter_rules(
+        {"molecular_weight": 300.0},
+        {"max_mw": 500.0, "max_logp": 5.0, "min_qed": 0.3},
+    ) is True
+    assert handlers._passes_rdkit_filter_rules(
+        {"molecular_weight": 600.0},
+        {"max_mw": 500.0},
+    ) is False
 
 
 def test_rdkit_properties_toolchain_emits_property_table_and_standard_result(
