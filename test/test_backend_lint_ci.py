@@ -66,3 +66,30 @@ def test_migrations_are_verified_on_postgres():
     assert str(services["postgres"]["image"]).startswith("postgres:")
     assert any("alembic upgrade head" in command for command in commands)
     assert any("alembic downgrade base" in command for command in commands)
+
+
+def test_required_status_check_jobs_have_no_job_level_if():
+    """分支保护必需检查作业不得改名或添加作业级 if，防止跳过时悬挂在 Expected 锁死 PR。"""
+    required_names = {
+        "后端规范检查",
+        "后端测试",
+        "前端构建",
+        "前端单元测试",
+        "离线合规扫描",
+        "部署配置校验",
+        "文档链接检查",
+    }
+    jobs_by_name = {
+        job.get("name"): (job_key, job)
+        for job_key, job in _workflow()["jobs"].items()
+    }
+
+    missing = required_names - jobs_by_name.keys()
+    assert not missing, f"缺少分支保护必需检查作业: {sorted(missing)}"
+
+    for name in sorted(required_names):
+        job_key, job = jobs_by_name[name]
+        assert "if" not in job, (
+            f"必需检查作业 {job_key} ({name}) 不得添加作业级 if；"
+            "请把条件判定下沉到 step 级，确保作业始终上报"
+        )
