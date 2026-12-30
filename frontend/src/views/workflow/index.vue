@@ -221,7 +221,7 @@
                   @retry-node="handleRetryWorkflowRunNode"
                 />
 
-                  <WorkflowResultsReportPanel :workflow-name="workflowName" :rows="workflowReportRows" />
+                  <WorkflowResultsReportPanel :workflow-name="workflowName" :rows="workflowReportRows" :project-id="routeProjectId" />
                 </template>
 
                 <template #artifacts>

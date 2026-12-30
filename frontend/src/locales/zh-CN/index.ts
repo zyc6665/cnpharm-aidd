@@ -848,6 +848,8 @@ export default {
       reportTitleSuffix: '报告',
       decisionSummary: '决策摘要',
       export: '导出报告',
+      openCandidates: '前往候选与决策',
+      openTaskResult: '查看结果 / 存候选集',
       nodeResults: '节点结果',
       successNodes: '成功节点',
       failedNodes: '失败节点',

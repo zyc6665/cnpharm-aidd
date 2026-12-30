@@ -227,7 +227,7 @@
             @cancel="emit('cancel-run')"
             @retry-node="emit('retry-node', $event)"
           />
-          <WorkflowResultsReportPanel :workflow-name="workflowName" :rows="reportRows" />
+          <WorkflowResultsReportPanel :workflow-name="workflowName" :rows="reportRows" :project-id="projectId" />
         </div>
       </article>
     </div>

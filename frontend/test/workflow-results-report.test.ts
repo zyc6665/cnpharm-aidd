@@ -16,9 +16,13 @@ test('workflow results report panel exposes summary and export surface', () => {
     'exportWorkflowReportMarkdown',
     'useI18n',
     'workflow.resultsReport.export',
+    'workflow.resultsReport.openCandidates',
+    'workflow.resultsReport.openTaskResult',
     'workflow.resultsReport.nodeResults',
     'workflow.resultsReport.artifactSummary',
-    'workflow.resultsReport.decisionSummary'
+    'workflow.resultsReport.decisionSummary',
+    'candidatesRoute',
+    'taskResultRoute'
   ]) {
     assert.equal(source.includes(marker), true, `missing ${marker}`)
   }
@@ -41,7 +45,8 @@ test('workflow results report panel exposes summary and export surface', () => {
   }
 
   assert.equal(source.includes("table.task"), false)
-  assert.equal(source.includes("record.taskId"), false)
+  assert.equal(source.includes("dataIndex: 'taskId'"), false)
+  assert.equal(source.includes("{{ record.taskId }}"), false)
 })
 
 test('workflow markdown report should use injected labels', async () => {
@@ -58,6 +63,7 @@ test('workflow markdown report should use injected labels', async () => {
       },
       {
         nodeId: 'score',
+        taskId: 'task-1',
         nodeTitle: 'Scoring',
         status: 'completed',
         statusLabel: 'Completed',

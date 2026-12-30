@@ -301,6 +301,7 @@ export function useWorkflowCanvas(input: {
       return {
         nodeId: node.id,
         nodeTitle: formatKey(node.titleKey),
+        ...(task?.id ? { taskId: task.id } : {}),
         status: nodeStatuses.value[node.id] ?? 'idle',
         statusLabel: resolveNodeStatusReason(node.id),
         artifacts

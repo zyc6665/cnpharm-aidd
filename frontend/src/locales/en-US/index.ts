@@ -850,6 +850,8 @@ export default {
       reportTitleSuffix: 'Report',
       decisionSummary: 'Decision Summary',
       export: 'Export Report',
+      openCandidates: 'Open Candidates',
+      openTaskResult: 'View Results / Save Set',
       nodeResults: 'Node Results',
       successNodes: 'Successful Nodes',
       failedNodes: 'Failed Nodes',
