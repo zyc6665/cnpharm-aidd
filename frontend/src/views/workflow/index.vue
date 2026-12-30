@@ -19,6 +19,7 @@
           @auto-fill="autofillWorkflowInputSelections"
           @select-input="handleWorkflowInputSelect"
           @upload-input="handleWorkflowInputUpload"
+          @toggle-skip-step="handleToggleSkipStep"
           @save="handleSaveWorkflow"
           @run="handleRunWorkflowDefinition"
           @sync-run="handleSyncWorkflowRun"
@@ -331,6 +332,7 @@
     hasInputOptions: hasWorkflowInputOptions.value,
     canUpload: userStore.isLoggedIn,
     uploadingKey: uploadingWorkflowInputKey.value,
+    selectedFileNames: uploadedInputFileNames.value,
     saving: workflowDefinitionsStore.saving,
     running: workflowStore.isRunningWorkflowDefinition,
     activeRun: workflowStore.activeWorkflowRun,
@@ -439,6 +441,7 @@
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    uploadedInputFileNames,
     projectWorkflowArtifacts,
     savedWorkflowOptions,
     selectedWorkflowInputFiles,
@@ -463,6 +466,7 @@
     autofillWorkflowInputSelections,
     handleWorkflowInputSelect,
     handleWorkflowInputUpload,
+    handleToggleSkipStep,
     scheduleWorkflowRunAutoSync,
     clearWorkflowRunAutoSync,
     restoreActiveWorkflowRun,

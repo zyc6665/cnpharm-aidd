@@ -378,7 +378,21 @@ export default {
       runResultsTitle: 'Run Progress & Report',
       expandStep: 'Configure',
       collapseStep: 'Collapse',
-      draftTag: 'Unpublished'
+      draftTag: 'Unpublished',
+      skipStep: 'Skip (have artifact)',
+      skippedTag: 'Skipped',
+      skippedHint: 'Skipped. Downstream steps will reuse the upstream input or artifact you provide in Step 1.',
+      optionalTag: 'Optional',
+      optionalPocketLabel: 'Binding Pocket (Optional)',
+      optionalPocketHint: 'Leave blank to skip pocket input; pick from project data or upload a .pdb file.',
+      optionalRefLigandLabel: 'Reference Ligand / Core (Optional)',
+      optionalRefLigandHint: 'Leave blank to omit; pick from project data or upload an .sdf file.',
+      optionalRefLigandOverrideHint: 'Leave blank to reuse the co-crystallized ligand extracted by protein preparation; choosing one overrides it.',
+      vinaReceptorHint: 'AutoDock Vina is selected: when skipping protein preparation, choose a prepared project artifact containing receptor_pdbqt. Raw .pdb uploads will be blocked.',
+      uploadSelectedFile: 'Selected: {name}',
+      noProjectDataHint: 'No compatible project artifacts yet. Switch to Local Upload to upload a file.',
+      noProjectContextHint: 'No project selected. Switch to Local Upload or open this workflow inside a project.',
+      clearSelection: 'Clear'
     },
     statusSummary: {
       ready: 'Ready',

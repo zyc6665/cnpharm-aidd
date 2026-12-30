@@ -48,12 +48,20 @@ describe('WorkflowGuidedRunView', () => {
           AInput: { template: '<input />' },
           ATag: { template: '<span class="stub-tag"><slot /></span>' },
           ASpace: { template: '<div><slot /></div>' },
+          ASwitch: {
+            props: ['checked'],
+            emits: ['change'],
+            template: '<input type="checkbox" :checked="checked" @change="$emit(\'change\', $event.target.checked)" />',
+          },
           AButton: {
             props: ['disabled'],
             emits: ['click'],
             template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
           },
-          WorkflowRunInputPanel: { template: '<div data-testid="stub-run-input-panel" />' },
+          WorkflowRunInputPanel: {
+            props: ['artifactRequirements', 'hasProject'],
+            template: '<div data-testid="stub-run-input-panel">{{ (artifactRequirements || []).map(r => r.key).join(",") }}</div>',
+          },
           WorkflowNodeRunPanel: {
             props: ['nodeId', 'selectedToolSlug'],
             template: '<div data-testid="stub-node-run-panel">{{ nodeId }}:{{ selectedToolSlug }}</div>',
@@ -87,5 +95,17 @@ describe('WorkflowGuidedRunView', () => {
 
     await wrapper.get('[data-testid="guided-start-full-run"]').trigger('click')
     expect(wrapper.emitted('run')).toHaveLength(1)
+  })
+
+  it('在片段预设中暴露可选口袋与参考配体输入，并支持触发跳过蛋白准备事件', async () => {
+    const wrapper = mountGuided()
+
+    const inputsText = wrapper.get('[data-testid="stub-run-input-panel"]').text()
+    expect(inputsText).toContain('protein_structure@1')
+    expect(inputsText).toContain('binding_pocket@1')
+    expect(inputsText).toContain('ligand_structure@1')
+
+    await wrapper.get('[data-testid="guided-step-skip-tool-protein-preparation"]').setValue(true)
+    expect(wrapper.emitted('toggle-skip-step')?.[0]).toEqual(['tool-protein-preparation', true])
   })
 })

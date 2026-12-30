@@ -8,6 +8,9 @@ export interface WorkflowInputRequirement {
   readonly semanticType: string
   readonly slotName?: string
   readonly label: string
+  readonly optional?: boolean
+  readonly accept?: string
+  readonly hint?: string
 }
 
 function normalizeSemanticType(value: unknown): string | null {

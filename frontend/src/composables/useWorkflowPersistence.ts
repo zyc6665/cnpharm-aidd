@@ -12,6 +12,12 @@ import {
   buildWorkflowInputFileMap,
   findLatestArtifactForSemanticType
 } from '@/workflow/workflow-definitions'
+import { getWorkflowCanvasPresetById } from '@/workflow/canvas-presets'
+import {
+  buildPresetWithOverrides,
+  inferSkippedNodeIdsFromCanvas,
+  listPresetOptionalDirectInputs
+} from '@/workflow/guided-step-overrides'
 import { buildWorkflowRunListParams } from '@/workflow/project-context'
 import { shouldAutoSyncWorkflowRun } from '@/workflow/workflow-runs'
 import { resolveWorkflowControlNodeTitleKey } from '@/workflow/control-nodes'
@@ -115,6 +121,7 @@ export function useWorkflowPersistence(input: {
   const workflowName = ref(persistenceLabels.value.untitledWorkflow)
   const selectedSavedWorkflowId = ref<string | undefined>()
   const workflowRunInputSelections = ref<Record<string, string | undefined>>({})
+  const uploadedInputFileNames = ref<Record<string, string | undefined>>({})
   const projectWorkflowArtifacts = ref<TypedArtifact[]>([])
   const projectWorkflowArtifactsLoading = ref(false)
   const uploadingWorkflowInputKey = ref<string | null>(null)
@@ -185,7 +192,15 @@ export function useWorkflowPersistence(input: {
   )
 
   const artifactOptionsBySemanticType = computed(() => {
-    return workflowInputRequirements.value.reduce<
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    const semanticTypes = new Set<string>(workflowInputRequirements.value)
+    if (basePreset) {
+      const skipped = inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes)
+      for (const opt of listPresetOptionalDirectInputs(basePreset, skipped)) {
+        semanticTypes.add(opt.semanticType)
+      }
+    }
+    return [...semanticTypes].reduce<
       Record<string, Array<{ value: string; label: string }>>
     >((accumulator, semanticType) => {
       if (projectId?.value) {
@@ -264,6 +279,7 @@ export function useWorkflowPersistence(input: {
     selectedSavedWorkflowId.value = undefined
     workflowName.value = persistenceLabels.value.untitledWorkflow
     workflowRunInputSelections.value = {}
+    uploadedInputFileNames.value = {}
     markWorkflowClean()
   }
 
@@ -486,10 +502,49 @@ export function useWorkflowPersistence(input: {
     workflowRunInputSelections.value = nextSelections
   }
 
+  function syncGuidedPresetOverrides(skippedOverride?: Set<string>) {
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    if (!basePreset) return
+    const skipped =
+      skippedOverride ??
+      new Set(inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes))
+    const directInputTypes = listPresetOptionalDirectInputs(basePreset, skipped)
+      .filter(opt => Boolean(workflowRunInputSelections.value[opt.key]))
+      .map(opt => opt.semanticType)
+    const nextPreset = buildPresetWithOverrides(basePreset, {
+      skippedNodeIds: skipped,
+      directInputTypes
+    })
+    workflowStore.replaceCanvasGraph(nextPreset.nodes, nextPreset.edges)
+  }
+
+  function handleToggleSkipStep(nodeId: string, skipped: boolean) {
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    if (!basePreset) return
+    const nextSkipped = new Set(
+      inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes)
+    )
+    if (skipped) {
+      nextSkipped.add(nodeId)
+    } else {
+      nextSkipped.delete(nodeId)
+    }
+    syncGuidedPresetOverrides(nextSkipped)
+  }
+
   function handleWorkflowInputSelect(semanticType: string, artifactId: string | undefined) {
     workflowRunInputSelections.value = {
       ...workflowRunInputSelections.value,
       [semanticType]: artifactId
+    }
+    if (!artifactId) {
+      uploadedInputFileNames.value = {
+        ...uploadedInputFileNames.value,
+        [semanticType]: undefined
+      }
+    }
+    if (semanticType === 'binding_pocket@1' || semanticType === 'ligand_structure@1') {
+      syncGuidedPresetOverrides()
     }
   }
 
@@ -519,12 +574,20 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
           standardize: false,
         })
         await loadProjectWorkflowArtifacts()
+        uploadedInputFileNames.value = {
+          ...uploadedInputFileNames.value,
+          [semanticType]: file.name
+        }
         handleWorkflowInputSelect(
           semanticType,
           `artifact_version:${artifact.data.latest_version.id}`
         )
       } else {
         const uploaded = await uploadFile(file)
+        uploadedInputFileNames.value = {
+          ...uploadedInputFileNames.value,
+          [semanticType]: file.name
+        }
         handleWorkflowInputSelect(semanticType, uploaded.data.id)
       }
     } catch {
@@ -736,6 +799,7 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    uploadedInputFileNames,
     projectWorkflowArtifacts,
     workflowRunAutoSyncTimer,
     savedWorkflowOptions,
@@ -762,6 +826,7 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
     autofillWorkflowInputSelections,
     handleWorkflowInputSelect,
     handleWorkflowInputUpload,
+    handleToggleSkipStep,
     scheduleWorkflowRunAutoSync,
     clearWorkflowRunAutoSync,
     restoreActiveWorkflowRun,

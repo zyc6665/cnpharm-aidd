@@ -173,6 +173,10 @@ export const useWorkflowStore = defineStore(
       canvas.ensureCanvasFromPreset(preset)
       touchSession()
     }
+    const replaceCanvasGraph = (nodes: WorkflowCanvasNode[], edges: WorkflowCanvasEdge[]) => {
+      canvas.replaceGraph(nodes, edges)
+      touchSession()
+    }
     const syncCanvasNodeSemanticTypes = () => canvas.syncNodeSemanticTypes()
     const exportWorkflowNodes = (n: WorkflowCanvasNode[]) => canvas.exportNodes(n)
     const exportWorkflowEdges = (e: WorkflowCanvasEdge[]) => canvas.exportEdges(e)
@@ -391,6 +395,7 @@ export const useWorkflowStore = defineStore(
       updateCanvasNode,
       setNodePositions,
       ensureCanvasFromPreset,
+      replaceCanvasGraph,
       syncCanvasNodeSemanticTypes,
       addToolNode,
       addControlNode,

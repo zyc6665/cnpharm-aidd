@@ -25,11 +25,14 @@
     </div>
 
     <div class="guided-pipeline-strip" :aria-label="t('workflow.guidedRun.pipelineFlowLabel')">
-      <template v-for="(node, index) in preset.nodes" :key="node.id">
-        <span class="guided-pipeline-pill" :class="`is-${nodeStatuses[node.id] ?? 'idle'}`">
+      <template v-for="(node, index) in pipelineNodes" :key="node.id">
+        <span
+          class="guided-pipeline-pill"
+          :class="isNodeSkipped(node.id) ? 'is-skipped' : `is-${nodeStatuses[node.id] ?? 'idle'}`"
+        >
           {{ formatNodeTitle(node.titleKey) }}
         </span>
-        <span v-if="index < preset.nodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
+        <span v-if="index < pipelineNodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
       </template>
     </div>
 
@@ -43,15 +46,17 @@
         </header>
         <div class="guided-step-card__body">
           <WorkflowRunInputPanel
-            v-if="inputRequirements.length"
-            :requirements="inputRequirements"
-            :artifact-requirements="artifactRequirements"
+            v-if="mergedInputRequirements.length"
+            :requirements="mergedInputRequirements.map(item => item.key)"
+            :artifact-requirements="mergedInputRequirements"
             :selections="inputSelections"
             :options-by-semantic-type="optionsBySemanticType"
             :loading="inputOptionsLoading"
             :auto-fill-disabled="inputOptionsLoading || !hasInputOptions"
             :can-upload="canUpload"
             :uploading-key="uploadingKey"
+            :has-project="isProjectScoped"
+            :selected-file-names="selectedFileNames"
             @auto-fill="emit('auto-fill')"
             @select="(key, value) => emit('select-input', key, value)"
             @upload="(key, file) => emit('upload-input', key, file)"
@@ -66,43 +71,72 @@
             <h3>{{ t('workflow.guidedRun.step2Title') }}</h3>
             <p>{{ t('workflow.guidedRun.step2Desc') }}</p>
           </div>
-          <a-tag>{{ t('workflow.guidedRun.stepCount', { count: toolNodes.length }) }}</a-tag>
+          <a-tag>{{ t('workflow.guidedRun.stepCount', { count: activeToolNodes.length }) }}</a-tag>
         </header>
         <div class="guided-step-card__body guided-tool-list">
           <div
             v-for="(node, index) in toolNodes"
             :key="node.id"
             class="guided-tool-item"
-            :class="{ 'is-expanded': expandedNodeId === node.id }"
+            :class="{
+              'is-expanded': expandedNodeId === node.id && !isNodeSkipped(node.id),
+              'is-skipped': isNodeSkipped(node.id)
+            }"
           >
-            <button
-              type="button"
-              class="guided-tool-item__summary"
-              :data-testid="`guided-step-toggle-${node.id}`"
-              :aria-expanded="expandedNodeId === node.id"
-              @click="toggleStep(node.id)"
-            >
-              <span class="guided-tool-item__index">{{ index + 1 }}</span>
-              <span class="guided-tool-item__copy">
-                <span class="guided-tool-item__title-row">
-                  <strong>{{ formatNodeTitle(node.titleKey) }}</strong>
-                  <a-tag v-if="isToolUnavailable(node.id)" color="orange">
-                    {{ t('workflow.guidedRun.draftTag') }}
-                  </a-tag>
+            <div class="guided-tool-item__summary-row">
+              <button
+                type="button"
+                class="guided-tool-item__summary"
+                :data-testid="`guided-step-toggle-${node.id}`"
+                :aria-expanded="expandedNodeId === node.id && !isNodeSkipped(node.id)"
+                :disabled="isNodeSkipped(node.id)"
+                @click="toggleStep(node.id)"
+              >
+                <span class="guided-tool-item__index">{{ index + 1 }}</span>
+                <span class="guided-tool-item__copy">
+                  <span class="guided-tool-item__title-row">
+                    <strong>{{ formatNodeTitle(node.titleKey) }}</strong>
+                    <a-tag v-if="isNodeSkipped(node.id)">
+                      {{ t('workflow.guidedRun.skippedTag') }}
+                    </a-tag>
+                    <a-tag v-else-if="isToolUnavailable(node.id)" color="orange">
+                      {{ t('workflow.guidedRun.draftTag') }}
+                    </a-tag>
+                  </span>
+                  <span v-if="isNodeSkipped(node.id)" class="guided-tool-item__desc">
+                    {{ t('workflow.guidedRun.skippedHint') }}
+                  </span>
+                  <span v-else-if="node.descriptionKey" class="guided-tool-item__desc">
+                    {{ formatNodeTitle(node.descriptionKey) }}
+                  </span>
                 </span>
-                <span v-if="node.descriptionKey" class="guided-tool-item__desc">
-                  {{ formatNodeTitle(node.descriptionKey) }}
+                <span class="guided-tool-item__right">
+                  <WorkflowNodeStatusBadge
+                    v-if="!isNodeSkipped(node.id)"
+                    :status="nodeStatuses[node.id] ?? 'idle'"
+                  />
+                  <span v-if="!isNodeSkipped(node.id)" class="guided-tool-item__action">
+                    {{ expandedNodeId === node.id ? t('workflow.guidedRun.collapseStep') : t('workflow.guidedRun.expandStep') }}
+                  </span>
                 </span>
-              </span>
-              <span class="guided-tool-item__right">
-                <WorkflowNodeStatusBadge :status="nodeStatuses[node.id] ?? 'idle'" />
-                <span class="guided-tool-item__action">
-                  {{ expandedNodeId === node.id ? t('workflow.guidedRun.collapseStep') : t('workflow.guidedRun.expandStep') }}
-                </span>
-              </span>
-            </button>
+              </button>
 
-            <div v-if="expandedNodeId === node.id" class="guided-tool-item__panel">
+              <label
+                v-if="isSkippablePresetNode(node.id)"
+                class="guided-tool-item__skip-control"
+                :data-testid="`guided-step-skip-wrap-${node.id}`"
+              >
+                <a-switch
+                  size="small"
+                  :checked="isNodeSkipped(node.id)"
+                  :data-testid="`guided-step-skip-${node.id}`"
+                  @change="(checked: boolean | string | number) => handleToggleSkip(node.id, Boolean(checked))"
+                />
+                <span>{{ t('workflow.guidedRun.skipStep') }}</span>
+              </label>
+            </div>
+
+            <div v-if="expandedNodeId === node.id && !isNodeSkipped(node.id)" class="guided-tool-item__panel">
               <WorkflowNodeRunPanel
                 :node-id="node.id"
                 :project-id="projectId"
@@ -183,6 +217,14 @@
   import type { WorkflowInputRequirement } from '@/workflow/workflow-definitions'
   import type { WorkflowReportRow } from '@/workflow/report'
   import { resolveWorkflowLabel } from '@/workflow/i18n-utils'
+  import { getWorkflowCanvasPresetById } from '@/workflow/canvas-presets'
+  import {
+    inferSkippedNodeIdsFromCanvas,
+    isSkippablePresetNode,
+    isVinaReceptorPrepHintNeeded,
+    listPresetOptionalDirectInputs
+  } from '@/workflow/guided-step-overrides'
+  import { getStandardArtifactTypeLabelKey } from '@/domain/tools'
   import type { WorkflowAvailableTool } from '@/composables/useWorkflowNodeSelectedTool'
   import WorkflowNodeRunPanel from './WorkflowNodeRunPanel.vue'
   import WorkflowNodeStatusBadge from './WorkflowNodeStatusBadge.vue'
@@ -215,6 +257,7 @@
     hasInputOptions: boolean
     canUpload: boolean
     uploadingKey?: string | null
+    selectedFileNames?: Record<string, string | undefined>
     saving: boolean
     running: boolean
     activeRun?: WorkflowRun | null
@@ -232,6 +275,7 @@
     'auto-fill': []
     'select-input': [key: string, value: string | undefined]
     'upload-input': [key: string, file: File]
+    'toggle-skip-step': [nodeId: string, skipped: boolean]
     save: []
     run: []
     'sync-run': []
@@ -248,9 +292,59 @@
   const presetDescription = computed(() =>
     props.preset.descriptionKey ? resolveWorkflowLabel(props.preset.descriptionKey, t, te, '') : ''
   )
-  const toolNodes = computed(() =>
-    props.preset.nodes.filter(node => node.type === 'tool')
+  const basePreset = computed(
+    () => getWorkflowCanvasPresetById(props.canvasPresetId) ?? props.preset
   )
+  const skippedNodeIdSet = computed(
+    () => new Set(inferSkippedNodeIdsFromCanvas(basePreset.value, props.preset.nodes))
+  )
+  const pipelineNodes = computed(() => basePreset.value.nodes)
+  const toolNodes = computed(() =>
+    basePreset.value.nodes.filter(node => node.type === 'tool')
+  )
+  const activeToolNodes = computed(() =>
+    toolNodes.value.filter(node => !skippedNodeIdSet.value.has(node.id))
+  )
+  const vinaReceptorHint = computed(() =>
+    isVinaReceptorPrepHintNeeded(basePreset.value, skippedNodeIdSet.value, props.selectedToolByNode)
+      ? t('workflow.guidedRun.vinaReceptorHint')
+      : undefined
+  )
+  const mergedInputRequirements = computed<WorkflowInputRequirement[]>(() => {
+    const byKey = new Map<string, WorkflowInputRequirement>()
+    for (const item of props.artifactRequirements) {
+      const labelKey = getStandardArtifactTypeLabelKey(item.semanticType)
+      const hint =
+        item.semanticType === 'protein_structure@1' ? vinaReceptorHint.value : item.hint
+      byKey.set(item.key, {
+        ...item,
+        label: labelKey && te(labelKey) ? t(labelKey) : item.label,
+        hint
+      })
+    }
+    for (const semanticType of props.inputRequirements) {
+      if (byKey.has(semanticType)) continue
+      const labelKey = getStandardArtifactTypeLabelKey(semanticType)
+      byKey.set(semanticType, {
+        key: semanticType,
+        semanticType,
+        label: labelKey && te(labelKey) ? t(labelKey) : semanticType,
+        hint: semanticType === 'protein_structure@1' ? vinaReceptorHint.value : undefined
+      })
+    }
+    for (const opt of listPresetOptionalDirectInputs(basePreset.value, skippedNodeIdSet.value)) {
+      if (byKey.has(opt.key)) continue
+      byKey.set(opt.key, {
+        key: opt.key,
+        semanticType: opt.semanticType,
+        label: t(opt.labelKey),
+        accept: opt.accept,
+        optional: true,
+        hint: t(opt.hintKey)
+      })
+    }
+    return [...byKey.values()]
+  })
 
   watch(
     () => props.preset.id,
@@ -258,6 +352,17 @@
       expandedNodeId.value = null
     }
   )
+
+  function isNodeSkipped(nodeId: string): boolean {
+    return skippedNodeIdSet.value.has(nodeId)
+  }
+
+  function handleToggleSkip(nodeId: string, skipped: boolean) {
+    if (skipped && expandedNodeId.value === nodeId) {
+      expandedNodeId.value = null
+    }
+    emit('toggle-skip-step', nodeId, skipped)
+  }
 
   function resolveNodeToolSlug(node: WorkflowCanvasNode): string | null {
     return props.selectedToolByNode[node.id] ?? node.toolSlugs?.[0] ?? null
@@ -273,6 +378,7 @@
   }
 
   function toggleStep(nodeId: string) {
+    if (isNodeSkipped(nodeId)) return
     expandedNodeId.value = expandedNodeId.value === nodeId ? null : nodeId
   }
 </script>
@@ -372,6 +478,12 @@
     color: @error-color;
   }
 
+  .guided-pipeline-pill.is-skipped {
+    opacity: 0.55;
+    text-decoration: line-through;
+    border-style: dashed;
+  }
+
   .guided-pipeline-arrow {
     color: @text-color-light-tertiary;
     font-size: @font-size-xs;
@@ -438,8 +550,21 @@
     border-color: @accent-color-border;
   }
 
+  .guided-tool-item.is-skipped {
+    opacity: 0.72;
+    background: @bg-light-secondary;
+  }
+
+  .guided-tool-item__summary-row {
+    display: flex;
+    align-items: center;
+    gap: @spacing-sm;
+    padding-right: @spacing-md;
+  }
+
   .guided-tool-item__summary {
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: @spacing-sm;
@@ -451,8 +576,23 @@
     cursor: pointer;
   }
 
-  .guided-tool-item__summary:hover {
+  .guided-tool-item__summary:disabled {
+    cursor: default;
+  }
+
+  .guided-tool-item__summary:not(:disabled):hover {
     background: @bg-light-secondary;
+  }
+
+  .guided-tool-item__skip-control {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: @spacing-xs;
+    font-size: @font-size-xs;
+    color: @text-color-light-secondary;
+    white-space: nowrap;
+    cursor: pointer;
   }
 
   .guided-tool-item__index {

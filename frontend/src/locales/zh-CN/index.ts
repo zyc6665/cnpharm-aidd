@@ -377,7 +377,21 @@ export default {
       runResultsTitle: '运行进度与结果报告',
       expandStep: '调整参数',
       collapseStep: '收起',
-      draftTag: '未发布'
+      draftTag: '未发布',
+      skipStep: '已有产物，跳过',
+      skippedTag: '已跳过',
+      skippedHint: '已跳过此步骤，下游将直接衔接前置输入或你在第 1 步提供的产物。',
+      optionalTag: '可选',
+      optionalPocketLabel: '结合口袋（可选）',
+      optionalPocketHint: '留空则不指定口袋；可从项目数据选取或直接上传 .pdb 文件。',
+      optionalRefLigandLabel: '参考配体 / 母核（可选）',
+      optionalRefLigandHint: '留空则不传参考配体；可从项目数据选取或直接上传 .sdf 文件。',
+      optionalRefLigandOverrideHint: '留空则沿用蛋白准备拆出的共晶母核；上传或选取后将覆盖母核。',
+      vinaReceptorHint: '当前对接工具为 AutoDock Vina：跳过蛋白准备时，请在「项目数据」中选择含 receptor_pdbqt 的制备产物；仅上传 .pdb 会被校验拦截。',
+      uploadSelectedFile: '已选文件：{name}',
+      noProjectDataHint: '当前项目暂无兼容产物，可切换至「本地上传」直接上传。',
+      noProjectContextHint: '未关联项目时，可切换至「本地上传」或先在项目内打开工作流。',
+      clearSelection: '清除'
     },
     statusSummary: {
       ready: '可运行',
