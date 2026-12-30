@@ -308,25 +308,32 @@
         taskLoader = undefined
       }
       if (typeof taskLoader === 'function') {
-        void (taskLoader as typeof tasksApi.getTaskList)({
-          project_id: projectId,
-          page: 1,
-          page_size: 100,
-        })
-          .then((res) => {
-            if (seq !== versionsLoadSeq) return
-            const nextMap: Record<string, string> = {}
-            for (const task of res?.data?.items ?? []) {
-              const title = (task.name || '').trim()
-              if (task.id && title) {
-                nextMap[task.id] = title
-              }
-            }
-            taskNameById.value = nextMap
+        try {
+          const maybePromise = (taskLoader as typeof tasksApi.getTaskList)({
+            project_id: projectId,
+            page: 1,
+            page_size: 100,
           })
-          .catch(() => {
-            // Task names are optional display enrichment.
-          })
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            void maybePromise
+              .then((res) => {
+                if (seq !== versionsLoadSeq) return
+                const nextMap: Record<string, string> = {}
+                for (const task of res?.data?.items ?? []) {
+                  const title = (task.name || '').trim()
+                  if (task.id && title) {
+                    nextMap[task.id] = title
+                  }
+                }
+                taskNameById.value = nextMap
+              })
+              .catch(() => {
+                // Task names are optional display enrichment.
+              })
+          }
+        } catch {
+          // Task names are optional display enrichment.
+        }
       }
       let loader: unknown
       try {
