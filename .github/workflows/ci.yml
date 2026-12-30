@@ -12,6 +12,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# 约束（由 test/test_backend_lint_ci.py 锁定）：
+# 以下 7 个作业位于 main 分支保护 required_status_checks，禁止修改 display name 或添加作业级 `if:`：
+# 后端规范检查 / 后端测试 / 前端构建 / 前端单元测试 / 离线合规扫描 / 部署配置校验 / 文档链接检查
+# 如需按路径跳过重任务，请把 `if:` 下沉到 step 级，确保作业始终上报 success（否则 PR 会悬挂在 Expected）。
 jobs:
   changes:
     name: 变更范围检测
