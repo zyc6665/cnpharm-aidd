@@ -434,6 +434,8 @@
     return nodeId === 'tool-template-docking' && isTemplateDockMissingRef.value
   }
 
+  const POCKET_TARGET_SLOTS = new Set(['binding_pocket', 'pocket'])
+
   function resolveGuidedNodeAutoBoxSource(nodeId: string): 'template_ligand' | 'binding_pocket' | null {
     const incoming = basePreset.value.edges.filter(edge => edge.target === nodeId)
     const hasTemplateLigandEdge = incoming.some(edge =>
@@ -447,6 +449,7 @@
     }
     const hasPocketEdge = incoming.some(edge =>
       edge.artifactType === 'binding_pocket@1' &&
+      POCKET_TARGET_SLOTS.has(edge.targetSlot ?? '') &&
       (!skippedNodeIdSet.value.has(edge.source) || Boolean(props.inputSelections['binding_pocket@1']))
     )
     if (hasPocketEdge) return 'binding_pocket'

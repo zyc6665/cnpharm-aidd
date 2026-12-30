@@ -108,8 +108,9 @@ describe('prepareTaskRun', () => {
 })
 
 describe('fetchAllProjectTaskNames', () => {
-  it('分页拉取全部任务名称并尊重 maxPages 上限', async () => {
+  it('并发分页拉取全部任务名称并尊重 maxPages 上限', async () => {
     vi.mocked(get).mockReset()
+    const inFlight: Array<() => void> = []
     vi.mocked(get)
       .mockResolvedValueOnce({
         code: 200,
@@ -119,34 +120,66 @@ describe('fetchAllProjectTaskNames', () => {
             { id: 't1', name: '蛋白准备任务' },
             { id: 't2', name: '   ' },
           ],
-          total: 5,
+          total: 9,
           page: 1,
           page_size: 2,
         },
       } as never)
-      .mockResolvedValueOnce({
-        code: 200,
-        message: 'ok',
-        data: {
-          items: [
-            { id: 't3', name: '分子生成任务' },
-            { id: 't4', name: 'GNINA 模板对接' },
-          ],
-          total: 5,
-          page: 2,
-          page_size: 2,
-        },
-      } as never)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            inFlight.push(() =>
+              resolve({
+                code: 200,
+                message: 'ok',
+                data: {
+                  items: [
+                    { id: 't3', name: '分子生成任务' },
+                    { id: 't4', name: 'GNINA 模板对接' },
+                  ],
+                  total: 9,
+                  page: 2,
+                  page_size: 2,
+                },
+              } as never)
+            )
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            inFlight.push(() =>
+              resolve({
+                code: 200,
+                message: 'ok',
+                data: {
+                  items: [{ id: 't5', name: 'ADMET 预测任务' }],
+                  total: 9,
+                  page: 3,
+                  page_size: 2,
+                },
+              } as never)
+            )
+          })
+      )
 
-    const map = await fetchAllProjectTaskNames('project-1', { pageSize: 2, maxPages: 2 })
+    const promise = fetchAllProjectTaskNames('project-1', { pageSize: 2, maxPages: 3 })
+    await Promise.resolve()
+    // 首页返回后，第 2、3 页应同时发出而非串行等待
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(inFlight).toHaveLength(2)
+    inFlight.forEach(done => done())
 
-    expect(get).toHaveBeenCalledTimes(2)
+    const map = await promise
+
     expect(get).toHaveBeenNthCalledWith(1, '/tasks', { project_id: 'project-1', page: 1, page_size: 2 }, undefined)
     expect(get).toHaveBeenNthCalledWith(2, '/tasks', { project_id: 'project-1', page: 2, page_size: 2 }, undefined)
+    expect(get).toHaveBeenNthCalledWith(3, '/tasks', { project_id: 'project-1', page: 3, page_size: 2 }, undefined)
     expect(map).toEqual({
       t1: '蛋白准备任务',
       t3: '分子生成任务',
       t4: 'GNINA 模板对接',
+      t5: 'ADMET 预测任务',
     })
   })
 })
