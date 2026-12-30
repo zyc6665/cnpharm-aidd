@@ -59,23 +59,28 @@ export async function fetchAllProjectTaskNames(
   const maxPages = options?.maxPages ?? DEFAULT_TASK_NAME_MAX_PAGES
   const names: Record<string, string> = {}
 
-  const firstPage = await getTaskList({ project_id: projectId, page: 1, page_size: pageSize })
-  for (const task of firstPage?.data?.items ?? []) {
-    const title = (task.name || '').trim()
-    if (task.id && title) {
-      names[task.id] = title
-    }
-  }
-
-  const total = Number(firstPage?.data?.total ?? 0)
-  const pageCount = Math.min(maxPages, Math.ceil(total / pageSize))
-  for (let page = 2; page <= pageCount; page += 1) {
-    const res = await getTaskList({ project_id: projectId, page, page_size: pageSize })
-    for (const task of res?.data?.items ?? []) {
+  const collectNames = (items?: Task[]) => {
+    for (const task of items ?? []) {
       const title = (task.name || '').trim()
       if (task.id && title) {
         names[task.id] = title
       }
+    }
+  }
+
+  const firstPage = await getTaskList({ project_id: projectId, page: 1, page_size: pageSize })
+  collectNames(firstPage?.data?.items)
+
+  const total = Number(firstPage?.data?.total ?? 0)
+  const pageCount = Math.min(maxPages, Math.ceil(total / pageSize))
+  if (pageCount > 1) {
+    const restPages = await Promise.all(
+      Array.from({ length: pageCount - 1 }, (_, index) =>
+        getTaskList({ project_id: projectId, page: index + 2, page_size: pageSize })
+      )
+    )
+    for (const res of restPages) {
+      collectNames(res?.data?.items)
     }
   }
 
