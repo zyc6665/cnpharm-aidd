@@ -6,9 +6,18 @@
         <h3>{{ workflowName || t('workflow.resultsReport.workflowNameFallback') }}</h3>
         <p><strong>{{ t('workflow.resultsReport.decisionSummary') }}</strong>: {{ decisionSummary }}</p>
       </div>
-      <a-button type="primary" ghost :disabled="rows.length === 0" @click="exportWorkflowReportMarkdown">
-        {{ t('workflow.resultsReport.export') }}
-      </a-button>
+      <a-space size="small" wrap>
+        <router-link
+          v-if="candidatesRoute"
+          :to="candidatesRoute"
+          data-testid="workflow-report-open-candidates"
+        >
+          <a-button>{{ t('workflow.resultsReport.openCandidates') }}</a-button>
+        </router-link>
+        <a-button type="primary" ghost :disabled="rows.length === 0" @click="exportWorkflowReportMarkdown">
+          {{ t('workflow.resultsReport.export') }}
+        </a-button>
+      </a-space>
     </div>
 
     <div class="report-metrics">
@@ -43,12 +52,20 @@
           <a-tag :color="statusColor(record.status)">{{ record.statusLabel || record.status }}</a-tag>
         </template>
         <template v-else-if="column.key === 'results'">
-          <span v-if="record.artifacts.length === 0" class="muted-text">{{ t('workflow.resultsReport.noArtifacts') }}</span>
+          <span v-if="record.artifacts.length === 0 && !canOpenTaskResult(record)" class="muted-text">{{ t('workflow.resultsReport.noArtifacts') }}</span>
           <div v-else class="report-result-list">
             <span v-for="artifact in record.artifacts.slice(0, 2)" :key="artifact.id" class="report-result-name">
               {{ artifact.filename }}
             </span>
             <a-tag v-if="record.artifacts.length > 2">+{{ record.artifacts.length - 2 }}</a-tag>
+            <router-link
+              v-if="canOpenTaskResult(record)"
+              :to="taskResultRoute(record.taskId!)"
+              class="report-result-link"
+              :data-testid="`workflow-report-task-result-${record.nodeId}`"
+            >
+              {{ t('workflow.resultsReport.openTaskResult') }}
+            </router-link>
           </div>
         </template>
       </template>
@@ -65,9 +82,25 @@
   const props = defineProps<{
     workflowName: string
     rows: WorkflowReportRow[]
+    projectId?: string | null
   }>()
 
   const { t } = useI18n()
+
+  const candidatesRoute = computed(() =>
+    props.projectId ? `/projects/${encodeURIComponent(props.projectId)}/candidates` : null
+  )
+
+  function canOpenTaskResult(row: WorkflowReportRow): boolean {
+    return Boolean(row.taskId && row.status === 'completed')
+  }
+
+  function taskResultRoute(taskId: string): string {
+    const base = `/tasks/${encodeURIComponent(taskId)}/result`
+    return props.projectId
+      ? `${base}?project_id=${encodeURIComponent(props.projectId)}`
+      : base
+  }
 
   const columns = computed(() => [
     { title: t('workflow.resultsReport.table.node'), dataIndex: 'nodeTitle', key: 'nodeTitle' },
@@ -219,6 +252,13 @@
     color: @text-color-light-primary;
     font-size: @font-size-xs;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .report-result-link {
+    font-size: @font-size-xs;
+    font-weight: 600;
+    color: @primary-color;
     white-space: nowrap;
   }
 

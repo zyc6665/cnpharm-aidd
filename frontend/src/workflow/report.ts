@@ -7,6 +7,7 @@ export interface WorkflowReportArtifactLink {
 export interface WorkflowReportRow {
   nodeId: string
   nodeTitle: string
+  taskId?: string
   status: string
   statusLabel: string
   artifacts: WorkflowReportArtifactLink[]
