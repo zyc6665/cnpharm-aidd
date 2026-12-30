@@ -347,8 +347,6 @@ export default {
       moreActions: 'More'
     },
     viewMode: {
-      guided: 'Guided Run',
-      canvas: 'Canvas Editor',
       switchToCanvas: 'Switch to Canvas Editor (Advanced)',
       switchToGuided: 'Back to 3-step guide'
     },
@@ -384,7 +382,6 @@ export default {
     },
     statusSummary: {
       ready: 'Ready',
-      blocked: 'Blocked',
       running: 'Running',
       completed: 'Completed',
       failed: 'Failed'
