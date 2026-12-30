@@ -13,25 +13,115 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: 变更范围检测
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      migrations: ${{ steps.detect.outputs.migrations }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      deploy: ${{ steps.detect.outputs.deploy }}
+      deps: ${{ steps.detect.outputs.deps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 按改动路径判定需要执行的重任务
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "backend=true"
+              echo "migrations=true"
+              echo "frontend=true"
+              echo "deploy=true"
+              echo "deps=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null); then
+            {
+              echo "backend=true"
+              echo "migrations=true"
+              echo "frontend=true"
+              echo "deploy=true"
+              echo "deps=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$FILES"
+
+          NON_DOC_FILES="$(echo "$FILES" | grep -Ev '(\.md$|^backend/\.env\.example$)' || true)"
+
+          BACKEND=false
+          MIGRATIONS=false
+          FRONTEND=false
+          DEPLOY=false
+          DEPS=false
+
+          if echo "$NON_DOC_FILES" | grep -Eq '^(backend/|test/|pytest\.ini$|\.github/workflows/ci\.yml$)'; then
+            BACKEND=true
+          fi
+          if echo "$NON_DOC_FILES" | grep -Eq '^(backend/(alembic/|alembic\.ini$|app/models/|requirements)|\.github/workflows/ci\.yml$)'; then
+            MIGRATIONS=true
+          fi
+          if echo "$FILES" | grep -Eq '^(frontend/|\.github/workflows/ci\.yml$)'; then
+            FRONTEND=true
+          fi
+          if echo "$NON_DOC_FILES" | grep -Eq '^(deploy/|backend/|\.github/workflows/ci\.yml$)'; then
+            DEPLOY=true
+          fi
+          if echo "$FILES" | grep -Eq '^(backend/requirements|frontend/package|\.github/workflows/ci\.yml$)'; then
+            DEPS=true
+          fi
+
+          {
+            echo "backend=$BACKEND"
+            echo "migrations=$MIGRATIONS"
+            echo "frontend=$FRONTEND"
+            echo "deploy=$DEPLOY"
+            echo "deps=$DEPS"
+          } >> "$GITHUB_OUTPUT"
+
   backend-lint:
     name: 后端规范检查
     runs-on: ubuntu-latest
+    needs: changes
+    # 通过 outputs 把 backend 变更标记透传给 backend-test，既保留 needs: backend-lint 契约，
+    # 又确保必需检查作业始终上报 success（不靠作业级 if 跳过）。
+    outputs:
+      backend: ${{ needs.changes.outputs.backend }}
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.backend == 'true'
 
       - uses: actions/setup-python@v5
+        if: needs.changes.outputs.backend == 'true'
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
 
       - name: 安装依赖
+        if: needs.changes.outputs.backend == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
       - name: 未使用导入检查（F401）
+        if: needs.changes.outputs.backend == 'true'
         run: python -m flake8 backend/app --select F401
 
       - name: 语法检查（F821 未定义名 / E9 语法错误）
+        if: needs.changes.outputs.backend == 'true'
         run: python -m flake8 backend/app --select F821,E9
 
   backend-test:
@@ -40,27 +130,35 @@ jobs:
     needs: backend-lint
     steps:
       - uses: actions/checkout@v4
+        if: needs.backend-lint.outputs.backend == 'true'
 
       - uses: actions/setup-python@v5
+        if: needs.backend-lint.outputs.backend == 'true'
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
 
       - name: 安装依赖
+        if: needs.backend-lint.outputs.backend == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
       - name: 运行 pytest
+        if: needs.backend-lint.outputs.backend == 'true'
         # `timeout` 是硬兜底，不是优化：整个作业曾因一个 `while True` 的巡检循环
         # 占满事件循环而空转 45 分钟（asyncio 的 cancel/超时都投递不进去，pytest
-        # 内部的任何超时机制同样失效）。正常情况下全量约 3 分钟，20 分钟足够，
-        # 超时后 `timeout` 会杀掉进程让作业立刻变红，而不是无声挂着。
+        # 内部的任何超时机制同样失效）。正常情况下全量约 7 分钟（3,700+ 条用例），
+        # 20 分钟足够，超时后 `timeout` 会杀掉进程让作业立刻变红，而不是无声挂着。
         timeout-minutes: 20
         run: timeout 900 python -m pytest test/ -v --tb=short
 
   migrations-postgres:
     name: 迁移链（PostgreSQL）
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.migrations == 'true'
     # SQLite 不校验外键目标是否存在、也不做跨表依赖检查，迁移链里的悬空外键
     # 与删除顺序问题在 SQLite 上全部是绿灯。交付环境按 docs/13 用 PostgreSQL，
     # 所以这里必须有一个真 PG 的作业：`upgrade head` 与 `downgrade base` 双向
@@ -87,6 +185,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
 
       - name: 安装依赖
         run: |
@@ -139,50 +239,61 @@ jobs:
   frontend-build:
     name: 前端构建
     runs-on: ubuntu-latest
+    needs: changes
     defaults:
       run:
         working-directory: ./frontend
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.frontend == 'true'
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.frontend == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: 安装依赖
+        if: needs.changes.outputs.frontend == 'true'
         run: npm ci
 
       - name: 类型检查与构建
+        if: needs.changes.outputs.frontend == 'true'
         run: npm run build
 
   frontend-test:
     name: 前端单元测试
     runs-on: ubuntu-latest
+    needs: changes
     defaults:
       run:
         working-directory: ./frontend
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.frontend == 'true'
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.frontend == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: 安装依赖
+        if: needs.changes.outputs.frontend == 'true'
         run: npm ci
 
       - name: 运行 vitest
+        if: needs.changes.outputs.frontend == 'true'
         run: npm run test
 
   frontend-e2e:
     name: 前端 E2E
     runs-on: ubuntu-latest
-    # E2E 较慢，只在主干与发布分支跑，功能分支靠单元测试把关
-    if: github.event_name == 'push' || github.base_ref == 'main'
+    needs: changes
+    # 仅在前端有改动的主干推送或合入 main 的 PR 上执行，避免纯后端/文档改动空跑 Playwright
+    if: needs.changes.outputs.frontend == 'true' && (github.event_name == 'push' || github.base_ref == 'main')
     defaults:
       run:
         working-directory: ./frontend
@@ -216,6 +327,7 @@ jobs:
   compose-check:
     name: 部署配置校验
     runs-on: ubuntu-latest
+    needs: changes
     env:
       POSTGRES_PASSWORD: ci-only-postgres-password
       REDIS_PASSWORD: ci-only-redis-password
@@ -227,18 +339,25 @@ jobs:
       CORS_ORIGINS: '["https://ci.example.invalid"]'
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.deploy == 'true'
 
       - uses: docker/setup-buildx-action@v3
+        if: needs.changes.outputs.deploy == 'true'
 
       - name: 校验生产 compose 配置
+        if: needs.changes.outputs.deploy == 'true'
         run: docker compose -f deploy/compose/docker-compose.prod.yml config --quiet
 
       - name: 构建后端镜像
+        if: needs.changes.outputs.deploy == 'true'
         run: docker compose -f deploy/compose/docker-compose.prod.yml build backend
 
   dependency-audit:
     name: 依赖漏洞审计（报告）
     runs-on: ubuntu-latest
+    needs: changes
+    # 仅在依赖文件变更或主干/发布分支推送时运行以节省 PR 耗时；push 仍全量复查 CVE。
+    if: needs.changes.outputs.deps == 'true'
     # 先以“报告”形态接入：python-jose 存在上游暂无修复版本的告警；
     # 待依赖清单收敛后，用实测 pip-audit 结果确认告警情况，再改为阻断式门禁。
     continue-on-error: true
@@ -255,6 +374,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
 
       - name: 安装依赖
         run: |
