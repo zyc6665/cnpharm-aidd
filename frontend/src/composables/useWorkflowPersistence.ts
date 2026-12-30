@@ -12,6 +12,12 @@ import {
   buildWorkflowInputFileMap,
   findLatestArtifactForSemanticType
 } from '@/workflow/workflow-definitions'
+import { getWorkflowCanvasPresetById } from '@/workflow/canvas-presets'
+import {
+  buildPresetWithOverrides,
+  inferSkippedNodeIdsFromCanvas,
+  listPresetOptionalDirectInputs
+} from '@/workflow/guided-step-overrides'
 import { buildWorkflowRunListParams } from '@/workflow/project-context'
 import { shouldAutoSyncWorkflowRun } from '@/workflow/workflow-runs'
 import { resolveWorkflowControlNodeTitleKey } from '@/workflow/control-nodes'
@@ -63,6 +69,37 @@ export interface WorkflowPersistenceLabels {
   discardUnsavedConfirm: string
   discardUnsavedCancel: string
   missingInputs: (inputs: string[]) => string
+  artifactRoleReceptorPdbqt?: string
+  artifactRolePreparedPdb?: string
+  artifactRoleUpload?: string
+  artifactRoleTask?: (id: string) => string
+}
+
+export function buildWorkflowPersistenceLabels(
+  translate: (key: string, params?: Record<string, unknown>) => string
+): WorkflowPersistenceLabels {
+  return {
+    untitledWorkflow: translate('workflow.persistence.untitledWorkflow'),
+    duplicateName: (name: string) => translate('workflow.persistence.duplicateName', { name }),
+    saved: translate('workflow.persistence.saved'),
+    duplicated: translate('workflow.persistence.duplicated'),
+    archived: translate('workflow.persistence.archived'),
+    deleted: translate('workflow.persistence.deleted'),
+    draftSaved: translate('workflow.persistence.draftSaved'),
+    runCanceled: translate('workflow.persistence.runCanceled'),
+    nodeRetried: translate('workflow.persistence.nodeRetried'),
+    loaded: translate('workflow.persistence.loaded'),
+    discardUnsavedTitle: translate('workflow.persistence.discardUnsavedTitle'),
+    discardUnsavedContent: translate('workflow.persistence.discardUnsavedContent'),
+    discardUnsavedConfirm: translate('workflow.persistence.discardUnsavedConfirm'),
+    discardUnsavedCancel: translate('workflow.persistence.discardUnsavedCancel'),
+    missingInputs: (inputs: string[]) =>
+      translate('workflow.canvasPresets.missingInputs', { inputs: inputs.join(', ') }),
+    artifactRoleReceptorPdbqt: translate('workflow.guidedRun.artifactRoleReceptorPdbqt'),
+    artifactRolePreparedPdb: translate('workflow.guidedRun.artifactRolePreparedPdb'),
+    artifactRoleUpload: translate('workflow.guidedRun.artifactRoleUpload'),
+    artifactRoleTask: (id: string) => translate('workflow.guidedRun.artifactRoleTask', { id }),
+  }
 }
 
 const DEFAULT_WORKFLOW_PERSISTENCE_LABELS: WorkflowPersistenceLabels = {
@@ -115,6 +152,7 @@ export function useWorkflowPersistence(input: {
   const workflowName = ref(persistenceLabels.value.untitledWorkflow)
   const selectedSavedWorkflowId = ref<string | undefined>()
   const workflowRunInputSelections = ref<Record<string, string | undefined>>({})
+  const uploadedInputFileNames = ref<Record<string, string | undefined>>({})
   const projectWorkflowArtifacts = ref<TypedArtifact[]>([])
   const projectWorkflowArtifactsLoading = ref(false)
   const uploadingWorkflowInputKey = ref<string | null>(null)
@@ -185,7 +223,15 @@ export function useWorkflowPersistence(input: {
   )
 
   const artifactOptionsBySemanticType = computed(() => {
-    return workflowInputRequirements.value.reduce<
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    const semanticTypes = new Set<string>(workflowInputRequirements.value)
+    if (basePreset) {
+      const skipped = inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes)
+      for (const opt of listPresetOptionalDirectInputs(basePreset, skipped)) {
+        semanticTypes.add(opt.semanticType)
+      }
+    }
+    return [...semanticTypes].reduce<
       Record<string, Array<{ value: string; label: string }>>
     >((accumulator, semanticType) => {
       if (projectId?.value) {
@@ -193,7 +239,7 @@ export function useWorkflowPersistence(input: {
           .filter(artifact => isProjectArtifactUsableForInput(artifact, semanticType))
           .map(artifact => ({
             value: `artifact_version:${artifact.latest_version.id}`,
-            label: `${artifact.name} · v${artifact.latest_version.version}`
+            label: formatProjectArtifactOptionLabel(artifact, persistenceLabels.value)
           }))
       } else {
         accumulator[semanticType] = artifactsStore.items
@@ -264,6 +310,7 @@ export function useWorkflowPersistence(input: {
     selectedSavedWorkflowId.value = undefined
     workflowName.value = persistenceLabels.value.untitledWorkflow
     workflowRunInputSelections.value = {}
+    uploadedInputFileNames.value = {}
     markWorkflowClean()
   }
 
@@ -474,7 +521,13 @@ export function useWorkflowPersistence(input: {
       if (projectId?.value) {
         const artifact = [...projectWorkflowArtifacts.value]
           .filter(item => isProjectArtifactUsableForInput(item, semanticType))
-          .sort((left, right) => right.updated_at.localeCompare(left.updated_at))[0]
+          .sort((left, right) => {
+            if (normalizeWorkflowSemanticType(semanticType) === 'protein_structure@1') {
+              const rankDiff = proteinArtifactPreferenceRank(right) - proteinArtifactPreferenceRank(left)
+              if (rankDiff !== 0) return rankDiff
+            }
+            return right.updated_at.localeCompare(left.updated_at)
+          })[0]
         nextSelections[semanticType] = artifact
           ? `artifact_version:${artifact.latest_version.id}`
           : undefined
@@ -486,10 +539,49 @@ export function useWorkflowPersistence(input: {
     workflowRunInputSelections.value = nextSelections
   }
 
+  function syncGuidedPresetOverrides(skippedOverride?: Set<string>) {
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    if (!basePreset) return
+    const skipped =
+      skippedOverride ??
+      new Set(inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes))
+    const directInputTypes = listPresetOptionalDirectInputs(basePreset, skipped)
+      .filter(opt => Boolean(workflowRunInputSelections.value[opt.key]))
+      .map(opt => opt.semanticType)
+    const nextPreset = buildPresetWithOverrides(basePreset, {
+      skippedNodeIds: skipped,
+      directInputTypes
+    })
+    workflowStore.replaceCanvasGraph(nextPreset.nodes, nextPreset.edges)
+  }
+
+  function handleToggleSkipStep(nodeId: string, skipped: boolean) {
+    const basePreset = getWorkflowCanvasPresetById(workflowStore.canvasPresetId)
+    if (!basePreset) return
+    const nextSkipped = new Set(
+      inferSkippedNodeIdsFromCanvas(basePreset, editableCanvasPreset.value.nodes)
+    )
+    if (skipped) {
+      nextSkipped.add(nodeId)
+    } else {
+      nextSkipped.delete(nodeId)
+    }
+    syncGuidedPresetOverrides(nextSkipped)
+  }
+
   function handleWorkflowInputSelect(semanticType: string, artifactId: string | undefined) {
     workflowRunInputSelections.value = {
       ...workflowRunInputSelections.value,
       [semanticType]: artifactId
+    }
+    if (!artifactId) {
+      uploadedInputFileNames.value = {
+        ...uploadedInputFileNames.value,
+        [semanticType]: undefined
+      }
+    }
+    if (semanticType === 'binding_pocket@1' || semanticType === 'ligand_structure@1') {
+      syncGuidedPresetOverrides()
     }
   }
 
@@ -519,12 +611,20 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
           standardize: false,
         })
         await loadProjectWorkflowArtifacts()
+        uploadedInputFileNames.value = {
+          ...uploadedInputFileNames.value,
+          [semanticType]: file.name
+        }
         handleWorkflowInputSelect(
           semanticType,
           `artifact_version:${artifact.data.latest_version.id}`
         )
       } else {
         const uploaded = await uploadFile(file)
+        uploadedInputFileNames.value = {
+          ...uploadedInputFileNames.value,
+          [semanticType]: file.name
+        }
         handleWorkflowInputSelect(semanticType, uploaded.data.id)
       }
     } catch {
@@ -736,6 +836,7 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
     workflowName,
     selectedSavedWorkflowId,
     workflowRunInputSelections,
+    uploadedInputFileNames,
     projectWorkflowArtifacts,
     workflowRunAutoSyncTimer,
     savedWorkflowOptions,
@@ -762,6 +863,7 @@ async function handleWorkflowInputUpload(semanticType: string, file: File) {
     autofillWorkflowInputSelections,
     handleWorkflowInputSelect,
     handleWorkflowInputUpload,
+    handleToggleSkipStep,
     scheduleWorkflowRunAutoSync,
     clearWorkflowRunAutoSync,
     restoreActiveWorkflowRun,
@@ -1046,6 +1148,39 @@ function resolveWorkflowNodePosition(node: WorkflowDefinitionNode) {
 
 function resolveWorkflowEdgeId(edgeId: unknown, index: number): string {
   return typeof edgeId === 'string' && edgeId ? edgeId : `edge-${index}`
+}
+
+function proteinArtifactPreferenceRank(artifact: TypedArtifact): number {
+  const roles = new Set((artifact.latest_version?.files ?? []).map(file => file.role))
+  if (roles.has('receptor_pdbqt')) return 2
+  if (roles.has('prepared_pdb')) return 1
+  return 0
+}
+
+function formatProjectArtifactOptionLabel(
+  artifact: TypedArtifact,
+  labels: WorkflowPersistenceLabels
+): string {
+  const version = artifact.latest_version
+  const parts = [`${artifact.name} · v${version.version}`]
+  if (version.filename && version.filename !== artifact.name) {
+    parts.push(version.filename)
+  }
+  const roles = new Set((version.files ?? []).map(file => file.role).filter(Boolean))
+  if (roles.has('receptor_pdbqt')) {
+    parts.push(labels.artifactRoleReceptorPdbqt ?? 'receptor_pdbqt')
+  } else if (roles.has('prepared_pdb')) {
+    parts.push(labels.artifactRolePreparedPdb ?? 'prepared_pdb')
+  } else if (!version.source_task_id) {
+    parts.push(labels.artifactRoleUpload ?? 'upload')
+  }
+  if (version.source_task_id) {
+    const shortId = version.source_task_id.slice(0, 8)
+    parts.push(labels.artifactRoleTask ? labels.artifactRoleTask(shortId) : `#${shortId}`)
+  } else if (artifact.updated_at) {
+    parts.push(artifact.updated_at.slice(0, 10))
+  }
+  return parts.join(' · ')
 }
 
 function isProjectArtifactUsableForInput(artifact: TypedArtifact, semanticType: string): boolean {

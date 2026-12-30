@@ -331,7 +331,8 @@ describe('useWorkflowPersistence API', () => {
     expect(source).toContain('WorkflowPersistenceLabels')
     expect(source).toContain('DEFAULT_WORKFLOW_PERSISTENCE_LABELS')
     expect(pageSource).toContain('workflowPersistenceLabels')
-    expect(pageSource).toContain('workflow.persistence.untitledWorkflow')
+    expect(pageSource).toContain('buildWorkflowPersistenceLabels')
+    expect(source).toContain('workflow.persistence.untitledWorkflow')
 
     for (const literal of [
       '未命名流程',

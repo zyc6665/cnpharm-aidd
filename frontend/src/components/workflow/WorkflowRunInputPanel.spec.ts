@@ -23,6 +23,17 @@ function mountPanel() {
     global: {
       plugins: [i18n],
       stubs: {
+        ATag: { template: '<span class="stub-tag"><slot /></span>' },
+        AUpload: { template: '<div class="stub-upload"><slot /></div>' },
+        ARadioGroup: {
+          props: ['value'],
+          emits: ['update:value'],
+          template: '<div class="stub-radio-group"><slot /></div>'
+        },
+        ARadioButton: {
+          props: ['value'],
+          template: '<button type="button" class="stub-radio-btn"><slot /></button>'
+        },
         AButton: {
           emits: ['click'],
           template: '<button @click="$emit(\'click\')"><slot /></button>'
@@ -72,6 +83,10 @@ describe('WorkflowRunInputPanel', () => {
       global: {
         plugins: [i18n],
         stubs: {
+          ATag: true,
+          AUpload: true,
+          ARadioGroup: true,
+          ARadioButton: true,
           AButton: true,
           ASelect: true,
           AEmpty: { props: ['description'], template: '<div class="empty-state">{{ description }}</div>' }

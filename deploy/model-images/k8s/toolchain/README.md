@@ -3,13 +3,38 @@
 承载原平台内置的 7 个轻量工具（配体/蛋白准备、RDKit 构象/性质、SDF 转换、Vina 对接），
 平台进程不再执行任何工具。
 
+## 当前已验证镜像（4090 私有仓）
+
+- Tag：`10.202.2.228:30500/aidd/toolchain:1.1.0`
+- Digest：`sha256:7feb18597b60aae8f74e352c5734f3d5ca6113a77ff93de1842939832de9cf0a`
+- 旧版 `1.0.0` 已在 `1.1.0` 非 root（UID `1000:1000`）冒烟与页面联调通过后从 4090 registry 移除。
+
 ## 构建与推送（本地构建后上传，不在 K8s/CI 现场构建）
 
 ```bash
 bash deploy/model-images/k8s/toolchain/build.sh \
-  -t 10.202.2.228:30500/aidd/toolchain:1.0.0
-docker push 10.202.2.228:30500/aidd/toolchain:1.0.0
+  -t 10.202.2.228:30500/aidd/toolchain:1.1.0
+docker push 10.202.2.228:30500/aidd/toolchain:1.1.0
 ```
+
+> **已知构建基线差异（重要）**
+>
+> 当前 `Dockerfile` 里的 `pip install pdbfixer==1.9` 在 PyPI 不存在（PyPI 仅提供 `1.12.0`）。
+> 4090 上实际运行的 `1.1.0` 镜像基于原有 conda `/opt/toolchain-env` 基线（含
+> `pdbfixer==1.9.0`、`openmm==8.1.1`、`obabel`、`/usr/local/bin/vina`（`AutoDock Vina 1.2.7`）
+> 与 `setuptools<81`）薄层叠加 `backend/app`、`toolchain_handlers.py`、`runner` 与
+> `entrypoint.sh` 构建，并将以下 3 个包入口替换为不引入 DB/API 依赖的轻量 `__init__.py` 存根：
+>
+> - `backend/app/execution/__init__.py`
+> - `backend/app/schemas/__init__.py`
+> - `backend/app/tools/__init__.py`
+>
+> 在 4090 或其他有 Docker 的主机完成离线全量重建验证前，请勿直接用当前 `Dockerfile`
+> 的 `pip install pdbfixer==1.9` 行从零重编替代基线；后续如需从零复现，请先将
+> `Dockerfile` 切换为 conda 基线并完成完整构建 + UID `1000:1000` 冒烟。
+> 另外，4090 Docker insecure registry 仅放行 `127.0.0.0/8`，在 4090 本机 `docker push` /
+> `pull` 时使用 `127.0.0.1:30500/aidd/toolchain:...`，外部与后端配置仍引用
+> `10.202.2.228:30500/aidd/toolchain@sha256:...`。
 
 ## 运行时协议
 

@@ -21,14 +21,14 @@
             :file-list="fileList"
             :selected-artifacts="selectedArtifacts"
             :standard-input-slots="standardInputSlots"
-            :show-standard-artifact-inputs="inputSurface.showStandardArtifactInputs"
+            :show-standard-artifact-inputs="!parametersOnly && inputSurface.showStandardArtifactInputs"
             :current-project-id="projectId ?? undefined"
             :project-artifacts="standardProjectArtifacts"
             :standard-artifacts-loading="standardArtifactsLoading"
             :project-artifact-placeholder="t('tools.selectProjectArtifact')"
             :selected-standard-artifacts="selectedStandardArtifacts"
             :standard-input-file-list="standardInputFileList"
-            :hidden-field-keys="autoBoundFieldKeys"
+            :hidden-field-keys="effectiveHiddenFieldKeys"
             :allow-artifacts="userStore.isLoggedIn"
             :allow-uploads="true"
             :tool-id="selectedTool?.id"
@@ -64,6 +64,7 @@
 
           <div class="node-run-actions">
             <a-button
+              v-if="!parametersOnly"
               type="primary"
               data-testid="run-current-node"
               :loading="submitting"
@@ -124,6 +125,7 @@
     availableTools?: WorkflowAvailableTool[]
     toolsLoadError?: boolean
     recommendedArtifacts?: WorkflowNodeArtifactRecommendation[]
+    parametersOnly?: boolean
   }>()
 
   const { t } = useI18n()
@@ -246,6 +248,11 @@
   )
 
   const autoBoundFieldKeys = computed(() => Object.keys(autoBoundArtifactByField))
+  const effectiveHiddenFieldKeys = computed(() =>
+    props.parametersOnly
+      ? Array.from(new Set([...autoBoundFieldKeys.value, ...fileFieldKeys.value]))
+      : autoBoundFieldKeys.value
+  )
 
   const autoBoundArtifactCards = computed(() => buildAutoBoundArtifactCards({
     autoBoundArtifactByField,
