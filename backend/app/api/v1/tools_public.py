@@ -142,8 +142,11 @@ async def list_tools(
     elif status:
         query = query.where(Tool.status == status)
     else:
-        # 管理员未指定 status/view 时默认隐藏已废弃工具，仍可通过 ?status=deprecated 显式查看。
-        query = query.where(Tool.status != ToolStatus.DEPRECATED.value)
+        # 管理员未指定 status/view 时默认隐藏已废弃工具，仍可通过 ?status=deprecated 显式查看；
+        # 显式保留 status IS NULL 的历史行，避免 SQL 三值逻辑将其静默滤掉。
+        query = query.where(
+            or_(Tool.status.is_(None), Tool.status != ToolStatus.DEPRECATED.value)
+        )
     if category:
         query = query.where(
             or_(
