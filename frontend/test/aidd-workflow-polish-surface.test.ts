@@ -10,12 +10,12 @@ function readSource(relativePath: string): string {
   return readFileSync(resolve(rootDir, relativePath), 'utf8')
 }
 
-test('工作台左栏应展示画布节点摘要与工具库入口', () => {
+test('工作台左栏应展示流程模式切换与可折叠工具库入口', () => {
   const source = readSource('src/components/workflow/WorkflowWorkbenchRail.vue')
 
   assert.equal(existsSync(resolve(rootDir, 'src/components/workflow/WorkflowStepSidebar.vue')), false)
-  assert.equal(source.includes('workflow-status-summary'), true)
-  assert.equal(source.includes('canvas-node-list'), true)
+  assert.equal(source.includes('workflow-preset-select'), true)
+  assert.equal(source.includes('rail-advanced-section'), true)
   assert.equal(source.includes('WorkflowToolPalette'), true)
 })
 

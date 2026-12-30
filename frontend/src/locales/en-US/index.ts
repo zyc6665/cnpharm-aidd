@@ -333,8 +333,8 @@ export default {
       actionFailed: 'Action failed'
     },
     advanced: {
-      title: 'Advanced Orchestration (Custom Workflow)',
-      subtitle: 'Compose tools freely into a DAG workflow with branching, loops and parallelism — for advanced users who need custom pipelines'
+      title: 'Research Workflows',
+      subtitle: 'Pick a preset to run in three steps, or switch to Canvas mode to customize nodes and branches'
     },
     title: 'Tool Workbench',
     subtitle: 'Browse tools by research group, reuse historical artifacts, and launch the next task from one workspace',
@@ -343,7 +343,44 @@ export default {
     },
     workbenchHeader: {
       kicker: 'Workflow Workbench',
-      titleFallback: 'Untitled Workflow'
+      titleFallback: 'Untitled Workflow',
+      moreActions: 'More'
+    },
+    viewMode: {
+      guided: 'Guided Run',
+      canvas: 'Canvas Editor',
+      switchToCanvas: 'Switch to Canvas Editor (Advanced)',
+      switchToGuided: 'Back to 3-step guide'
+    },
+    nodeStatus: {
+      idle: 'Idle',
+      ready: 'Ready',
+      running: 'Running',
+      completed: 'Done',
+      failed: 'Failed',
+      invalidated: 'Stale',
+      needs_tool_selection: 'Select tool'
+    },
+    workbenchRail: {
+      advancedTools: 'Advanced: Add Nodes / Tools',
+      presetGuideHint: 'Recommended defaults are prefilled. Click a node to adjust, or switch back to Guided Run.',
+      freeCanvasHint: 'Drag or click below to add tools and control nodes, wire them together, then run.'
+    },
+    guidedRun: {
+      step1Title: '1. Select Input Files',
+      step1Desc: 'Pick compatible artifacts from this project or upload local files.',
+      step2Title: '2. Tune Step Parameters (Defaults Prefilled)',
+      step2Desc: 'Recommended defaults are ready to go. Expand any step to adjust parameters or filter thresholds.',
+      step3Title: '3. Review & Run',
+      step3Desc: 'Steps execute automatically in order with artifacts passed downstream.',
+      stepCount: '{count} compute steps',
+      readySummary: '{ready} ready · {blocked} waiting',
+      noInputsRequired: 'This preset needs no upfront inputs — review parameters and run.',
+      pipelineFlowLabel: 'Pipeline overview',
+      runResultsTitle: 'Run Progress & Report',
+      expandStep: 'Configure',
+      collapseStep: 'Collapse',
+      draftTag: 'Unpublished'
     },
     statusSummary: {
       ready: 'Ready',
@@ -815,9 +852,9 @@ export default {
     },
     resultsSidebar: {
       tabs: {
-        node: 'Node Results',
-        inputs: 'Run Inputs',
-        preflight: 'Preflight',
+        node: 'Node',
+        inputs: 'Inputs',
+        preflight: 'Check',
         report: 'Report',
         artifacts: 'Artifacts',
         history: 'History'

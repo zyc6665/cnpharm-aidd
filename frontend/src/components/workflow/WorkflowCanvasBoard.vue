@@ -118,6 +118,7 @@
           :selected="node.id === activeNodeId"
           :deletable="node.type !== 'input'"
           :scale="zoom"
+          :show-preview="Boolean(taskByNode?.[node.id])"
           @select-node="$emit('select-node', $event)"
           @move-node="$emit('move-node', $event.nodeId, $event.position)"
           @delete-node="$emit('delete-node', $event)"
@@ -140,7 +141,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import { message } from 'ant-design-vue'
   import { FullscreenOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons-vue'
   import { useCanvasViewport } from '@/composables/useCanvasViewport'
@@ -156,7 +157,12 @@
 
   const NODE_WIDTH = 420
   const NODE_HEIGHT = 340
+  const COMPACT_NODE_HEIGHT = 164
   const CANVAS_PADDING = 96
+
+  function nodeHeightFor(nodeId: string): number {
+    return props.taskByNode?.[nodeId] ? NODE_HEIGHT : COMPACT_NODE_HEIGHT
+  }
   const { t, te } = useI18n()
   const { zoom, zoomIn, zoomOut, resetZoom, setZoom, surfaceStyle } = useCanvasViewport()
   const boardViewportStyle = {
@@ -214,11 +220,11 @@
 
   const canvasSize = computed(() => {
     const maxX = Math.max(...resolvedNodes.value.map(node => node.position.x), 0)
-    const maxY = Math.max(...resolvedNodes.value.map(node => node.position.y), 0)
+    const maxY = Math.max(...resolvedNodes.value.map(node => node.position.y + nodeHeightFor(node.id)), 0)
 
     return {
       width: maxX + NODE_WIDTH + CANVAS_PADDING,
-      height: maxY + NODE_HEIGHT + CANVAS_PADDING
+      height: Math.max(maxY, COMPACT_NODE_HEIGHT) + CANVAS_PADDING
     }
   })
 
@@ -242,11 +248,11 @@
         id: edge.id,
         source: {
           x: sourceNode.position.x + NODE_WIDTH,
-          y: sourceNode.position.y + NODE_HEIGHT / 2
+          y: sourceNode.position.y + nodeHeightFor(sourceNode.id) / 2
         },
         target: {
           x: targetNode.position.x,
-          y: targetNode.position.y + NODE_HEIGHT / 2
+          y: targetNode.position.y + nodeHeightFor(targetNode.id) / 2
         },
         label: resolveEdgeLabel(edge.artifactType, sourceNode, targetNode, edge.branch),
         active: sourceNode.id === props.activeNodeId || targetNode.id === props.activeNodeId
@@ -267,7 +273,7 @@
     return {
       source: {
         x: sourceNode.position.x + NODE_WIDTH,
-        y: sourceNode.position.y + NODE_HEIGHT / 2,
+        y: sourceNode.position.y + nodeHeightFor(sourceNode.id) / 2,
       },
       target: connectionCursor.value,
     }
@@ -493,6 +499,17 @@
       requestAnimationFrame(fitView)
     }
   })
+
+  watch(
+    () => [props.preset.id, props.preset.nodes.length] as const,
+    () => {
+      void nextTick(() => {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(fitView)
+        }
+      })
+    }
+  )
 
   onBeforeUnmount(() => {
     stopPan()

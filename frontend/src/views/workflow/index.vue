@@ -10,7 +10,24 @@
       />
 
       <div class="workflow-deck">
-          <WorkflowWorkbenchShell
+        <WorkflowGuidedRunView
+          v-if="showGuidedPresetView"
+          v-bind="guidedViewProps"
+          @update:canvas-preset-id="handleCanvasPresetChangeGuarded"
+          @update:workflow-name="workflowName = $event"
+          @switch-to-canvas="workflowViewMode = 'canvas'"
+          @auto-fill="autofillWorkflowInputSelections"
+          @select-input="handleWorkflowInputSelect"
+          @upload-input="handleWorkflowInputUpload"
+          @save="handleSaveWorkflow"
+          @run="handleRunWorkflowDefinition"
+          @sync-run="handleSyncWorkflowRun"
+          @cancel-run="handleCancelWorkflowRun"
+          @retry-node="handleRetryWorkflowRunNode"
+        />
+
+        <WorkflowWorkbenchShell
+          v-else
             :workflow-name="workflowName"
             :ready-count="readyNodeCount"
             :running-count="runningNodeCount"
@@ -26,6 +43,13 @@
             @update:right-collapsed="rightWorkbenchCollapsed = $event"
           >
             <template #actions>
+              <a-button
+                v-if="workflowStore.canvasPresetId !== 'free-canvas'"
+                data-testid="switch-to-guided-mode"
+                @click="workflowViewMode = 'guided'"
+              >
+                {{ t('workflow.viewMode.switchToGuided') }}
+              </a-button>
               <a-input
                 :value="workflowName"
                 class="workflow-name-input"
@@ -41,16 +65,6 @@
                 :options="savedWorkflowOptions"
                 @change="selectedSavedWorkflowId = $event"
               />
-              <a-button @click="handleNewWorkflow">
-                {{ t('workflow.definition.new') }}
-              </a-button>
-              <a-button
-                type="primary"
-                :loading="workflowDefinitionsStore.saving"
-                @click="handleSaveWorkflow"
-              >
-                {{ t('workflow.definition.save') }}
-              </a-button>
               <a-button
                 :disabled="!selectedSavedWorkflowId"
                 :loading="workflowDefinitionsStore.loading"
@@ -59,42 +73,23 @@
                 {{ t('workflow.definition.load') }}
               </a-button>
               <a-button
-                :disabled="!selectedSavedWorkflowId"
                 :loading="workflowDefinitionsStore.saving"
-                @click="handleDuplicateWorkflow"
+                @click="handleSaveWorkflow"
               >
-                {{ t('workflow.definition.duplicate') }}
+                {{ t('workflow.definition.save') }}
               </a-button>
-              <a-popconfirm
-                :title="t('workflow.definition.archiveConfirm')"
-                :ok-text="t('workflow.definition.archive')"
-                :cancel-text="t('common.cancel')"
-                @confirm="handleArchiveWorkflow"
-              >
-                <a-button
-                  :disabled="!selectedSavedWorkflowId"
-                  :loading="workflowDefinitionsStore.loading"
-                >
-                  {{ t('workflow.definition.archive') }}
-                </a-button>
-              </a-popconfirm>
-              <a-popconfirm
-                :title="t('workflow.canvasPresets.deleteConfirm')"
-                :ok-text="t('common.delete')"
-                :cancel-text="t('common.cancel')"
-                ok-type="danger"
-                @confirm="handleDeleteWorkflow"
-              >
-                <a-button
-                  danger
-                  :disabled="!selectedSavedWorkflowId"
-                  :loading="workflowDefinitionsStore.loading"
-                >
-                  {{ t('workflow.definition.delete') }}
-                </a-button>
-              </a-popconfirm>
+              <WorkflowMoreActionsMenu
+                :has-selected="Boolean(selectedSavedWorkflowId)"
+                :saving="workflowDefinitionsStore.saving"
+                :loading="workflowDefinitionsStore.loading"
+                @new="handleNewWorkflow"
+                @duplicate="handleDuplicateWorkflow"
+                @archive="handleArchiveWorkflow"
+                @delete="handleDeleteWorkflow"
+              />
               <a-tag v-if="routeProjectId" color="blue">{{ t('workflow.definition.projectScoped') }}</a-tag>
               <a-button
+                type="primary"
                 :disabled="workflowStore.isRunningWorkflowDefinition"
                 :loading="workflowStore.isRunningWorkflowDefinition"
                 @click="handleRunWorkflowDefinition"
@@ -273,6 +268,8 @@
   import WorkflowRunInputPanel from '@/components/workflow/WorkflowRunInputPanel.vue'
   import WorkflowRunStatusPanel from '@/components/workflow/WorkflowRunStatusPanel.vue'
   import WorkflowCanvasBoard from '@/components/workflow/WorkflowCanvasBoard.vue'
+  import WorkflowGuidedRunView from '@/components/workflow/WorkflowGuidedRunView.vue'
+  import WorkflowMoreActionsMenu from '@/components/workflow/WorkflowMoreActionsMenu.vue'
   import WorkflowResultsSidebar from '@/components/workflow/WorkflowResultsSidebar.vue'
   import WorkflowWorkbenchShell from '@/components/workflow/WorkflowWorkbenchShell.vue'
   import WorkflowWorkbenchRail from '@/components/workflow/WorkflowWorkbenchRail.vue'
@@ -308,6 +305,41 @@
   const projectScopedArtifacts = ref<ArtifactFile[]>([])
 
   workflowStore.normalizeSessionShape()
+  const workflowViewMode = ref<'guided' | 'canvas'>(
+    workflowStore.canvasPresetId === 'free-canvas' ? 'canvas' : 'guided'
+  )
+  const showGuidedPresetView = computed(
+    () => workflowViewMode.value === 'guided' && workflowStore.canvasPresetId !== 'free-canvas'
+  )
+  const guidedViewProps = computed(() => ({
+    preset: editableCanvasPreset.value,
+    canvasPresetId: workflowStore.canvasPresetId,
+    canvasPresetOptions: canvasPresetOptions.value,
+    workflowName: workflowName.value,
+    projectId: routeProjectId.value,
+    isProjectScoped: Boolean(routeProjectId.value),
+    nodeStatuses: nodeStatuses.value,
+    readyCount: readyNodeCount.value,
+    blockedCount: blockedNodeCount.value,
+    selectedToolByNode: workflowStore.selectedToolByNode,
+    availableTools: availableWorkflowTools.value,
+    inputRequirements: workflowInputRequirements.value,
+    artifactRequirements: workflowInputRequirementDetails.value,
+    inputSelections: workflowRunInputSelections.value,
+    optionsBySemanticType: artifactOptionsBySemanticType.value,
+    inputOptionsLoading: workflowInputOptionsLoading.value,
+    hasInputOptions: hasWorkflowInputOptions.value,
+    canUpload: userStore.isLoggedIn,
+    uploadingKey: uploadingWorkflowInputKey.value,
+    saving: workflowDefinitionsStore.saving,
+    running: workflowStore.isRunningWorkflowDefinition,
+    activeRun: workflowStore.activeWorkflowRun,
+    syncingRun: workflowStore.isSyncingWorkflowRun || workflowStore.isLoadingWorkflowRun,
+    cancelingRun: workflowStore.isCancelingWorkflowRun,
+    retryingNodeId: workflowStore.retryingWorkflowRunNodeId,
+    reportRows: workflowReportRows.value,
+    formatNodeTitle: formatKey,
+  }))
 
   const routeProjectId = computed(() =>
     resolveWorkflowRouteProjectId({
@@ -514,6 +546,7 @@
     if (typeof canvasPresetId !== 'string') return
     if (!await confirmDiscardWorkflowChanges()) return
     setCanvasPreset(canvasPresetId)
+    workflowViewMode.value = canvasPresetId === 'free-canvas' ? 'canvas' : 'guided'
   }
 
   async function handleConfigureWorkflowNode(nodeId: string) {
@@ -613,41 +646,12 @@
     box-shadow: inset 0 1px 0 @border-color-hover;
   }
 
-  .workflow-mode-tabs {
-    min-height: calc(100vh - @header-height);
-
-    :deep(.ant-tabs-nav) {
-      margin: 0;
-      padding: 0 @spacing-md;
-      background: @bg-surface;
-      border-bottom: 1px solid @border-color-light;
-    }
-
-    :deep(.ant-tabs-content-holder),
-    :deep(.ant-tabs-content),
-    :deep(.ant-tabs-tabpane) {
-      min-height: 0;
-    }
-
-    :deep(.ant-tabs-tab) {
-      padding: @spacing-sm @spacing-md;
-      color: @text-color-light-secondary;
-      font-weight: 600;
-      letter-spacing: 0;
-    }
-
-    :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) {
-      color: @primary-color;
-      font-weight: 700;
-    }
-  }
-
   .workflow-name-input {
-    width: min(280px, 100%);
+    width: min(145px, 100%);
   }
 
   .workflow-load-select {
-    width: min(320px, 100%);
+    width: min(165px, 100%);
   }
 
   .workflow-workbench :deep(.workflow-results-sidebar) {

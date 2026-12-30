@@ -17,6 +17,17 @@ import {
 const push = vi.fn()
 let routeQuery: Record<string, string | undefined> = {}
 
+vi.mock('ant-design-vue', async importOriginal => {
+  const actual = await importOriginal<typeof import('ant-design-vue')>()
+  return {
+    ...actual,
+    Modal: {
+      ...actual.Modal,
+      confirm: vi.fn((options?: { onOk?: () => unknown }) => options?.onOk?.()),
+    },
+  }
+})
+
 vi.mock('vue-router', async importOriginal => {
   const actual = await importOriginal<typeof import('vue-router')>()
   return {
@@ -76,6 +87,14 @@ const stubs = {
     template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
   },
   ATag: { template: '<span><slot /></span>' },
+  ADropdown: { template: '<div><slot /><slot name="overlay" /></div>' },
+  AMenu: { template: '<div><slot /></div>' },
+  AMenuItem: {
+    props: ['disabled'],
+    emits: ['click'],
+    template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+  },
+  AMenuDivider: true,
   APopconfirm: {
     emits: ['confirm'],
     template: '<span class="popconfirm" @click="$emit(\'confirm\')"><slot /></span>',

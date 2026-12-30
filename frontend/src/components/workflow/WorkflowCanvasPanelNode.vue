@@ -5,7 +5,7 @@
     :aria-label="`${title}. ${status}`"
     :aria-grabbed="isDragging"
     class="workflow-canvas-panel-node"
-    :class="[`is-${node.type}`, `status-${status}`, { 'is-selected': selected, 'is-dragging': isDragging }]"
+    :class="[`is-${node.type}`, `status-${status}`, { 'is-selected': selected, 'is-dragging': isDragging, 'is-compact': !showPreview }]"
     :style="{ left: `${node.position.x}px`, top: `${node.position.y}px` }"
     @click="handleClick"
     @keydown.enter.prevent="$emit('select-node', node.id)"
@@ -77,7 +77,7 @@
         </slot>
       </div>
 
-      <div class="panel-node-preview">
+      <div v-if="showPreview" class="panel-node-preview">
         <slot name="preview">
           <span class="panel-node-muted">{{ t('workflow.canvasNode.previewHint') }}</span>
         </slot>
@@ -98,7 +98,7 @@ import type { WorkflowStepStatus } from '@/workflow/artifact-types'
 import type { WorkflowCanvasNode } from '@/workflow/canvas-types'
 import WorkflowNodeStatusBadge from './WorkflowNodeStatusBadge.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   node: WorkflowCanvasNode
   title: string
   subtitle?: string
@@ -106,7 +106,10 @@ const props = defineProps<{
   selected?: boolean
   deletable?: boolean
   scale?: number
-}>()
+  showPreview?: boolean
+}>(), {
+  showPreview: true,
+})
 
 const { t } = useI18n()
 
@@ -219,6 +222,10 @@ function handlePointerDown(event: PointerEvent) {
     transform @transition-fast,
     border-color @transition-fast,
     box-shadow @transition-fast;
+}
+
+.workflow-canvas-panel-node.is-compact {
+  height: 164px;
 }
 
 .workflow-canvas-panel-node:hover,

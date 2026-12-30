@@ -87,8 +87,9 @@
   }
 
   .edge-path-shadow {
-    stroke: @border-color-hover;
-    stroke-width: 9;
+    stroke: transparent;
+    stroke-width: 14;
+    pointer-events: stroke;
   }
 
   .edge-label {
@@ -98,6 +99,15 @@
     paint-order: stroke;
     stroke: @bg-surface;
     stroke-width: 4px;
+    opacity: 0;
+    transition: opacity @transition-fast;
+    pointer-events: none;
+  }
+
+  .workflow-canvas-edge:hover .edge-label,
+  .workflow-canvas-edge.is-active .edge-label,
+  .edge-path.is-preview ~ .edge-label {
+    opacity: 1;
   }
 
   .is-active .edge-path {

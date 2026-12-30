@@ -48,7 +48,7 @@ test('workflow page exposes a sidebar tool library and run summary', () => {
     assert.equal(pageSource.includes(marker), true, `missing ${marker}`)
   }
 
-  assert.equal(railSource.includes('workflow-status-summary'), true)
+  assert.equal(railSource.includes('rail-advanced-section'), true)
   assert.equal(railSource.includes('WorkflowToolPalette'), true)
   assert.equal(shellSource.includes('WorkflowWorkbenchHeader'), true)
 
@@ -121,7 +121,6 @@ test('workflow workbench chrome status copy should use locale keys', () => {
     'workflow.workbenchHeader.kicker',
     'workflow.workbenchHeader.titleFallback',
     'workflow.statusSummary.ready',
-    'workflow.statusSummary.blocked',
     'workflow.statusSummary.running',
     'workflow.statusSummary.completed',
     'workflow.statusSummary.failed'

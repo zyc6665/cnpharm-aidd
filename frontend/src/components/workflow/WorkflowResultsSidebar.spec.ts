@@ -43,8 +43,8 @@ describe('WorkflowResultsSidebar', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('节点结果')
-    expect(wrapper.text()).toContain('结果报告')
+    expect(wrapper.text()).toContain('节点')
+    expect(wrapper.text()).toContain('报告')
     expect(wrapper.text()).toContain('产物')
     expect(wrapper.text()).toContain('历史')
     expect(wrapper.find('[data-testid="node-result"]').exists()).toBe(true)
