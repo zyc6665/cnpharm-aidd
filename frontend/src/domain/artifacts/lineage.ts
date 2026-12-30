@@ -35,6 +35,7 @@ export interface LineageSummaryBreakdown {
   producedByEdges: number
   hasVersionEdges: number
   runsTaskEdges: number
+  /** 包含 `describes` 等非 `derived_from` 的 `ArtifactLineage` 关系边计数；与 `derivedFromEdges` 之和对齐后端 `lineage_edges`。 */
   otherEdges: number
   totalEdges: number
   danglingEdges: number
