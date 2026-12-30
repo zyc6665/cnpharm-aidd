@@ -556,6 +556,7 @@ export default {
       reset: 'Reset',
       selectToolFirst: 'Select a real tool before configuring this node',
       toolUnavailable: 'Tool "{slug}" is not published or currently unavailable; its parameter form cannot be loaded',
+      toolsLoadFailed: 'Failed to load tool catalog; refresh the page or check sign-in status and retry',
       standardArtifactDescription: 'Standard artifact type: {artifactType}',
       upstreamNodeFallback: 'Upstream node'
     },

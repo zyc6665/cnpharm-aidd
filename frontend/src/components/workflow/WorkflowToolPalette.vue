@@ -222,8 +222,9 @@ const toolGroups = computed(() => {
     .sort(compareToolGroups)
     .map(([key, tools]) => {
       const label = formatGroupLabel(key)
-      // 隐藏内部 `category:` 前缀，避免向用户暴露实现键名。
-      const rawSublabel = key.startsWith('category:') ? '' : key
+      // 隐藏内部 `category:` 前缀以及已本地化的能力族 slug，避免向用户暴露英文实现键名。
+      const hideSublabel = key.startsWith('category:') || Boolean(modelFamilyLabelKey(key))
+      const rawSublabel = hideSublabel ? '' : key
       return {
         key,
         label,
@@ -268,6 +269,10 @@ function localizeCategoryLabel(raw: string): string {
 function formatGroupLabel(key: string): string {
   if (key.startsWith('category:')) {
     return localizeCategoryLabel(key.slice('category:'.length))
+  }
+  const familyKey = modelFamilyLabelKey(key)
+  if (familyKey && te(familyKey)) {
+    return t(familyKey)
   }
   const labelKey = `workflow.palette.categories.${key}`
   return te(labelKey) ? t(labelKey) : humanizeKey(key)
