@@ -29,6 +29,7 @@
             :selected-standard-artifacts="selectedStandardArtifacts"
             :standard-input-file-list="standardInputFileList"
             :hidden-field-keys="effectiveHiddenFieldKeys"
+            :auto-box-source="autoBoxSource"
             :allow-artifacts="userStore.isLoggedIn"
             :allow-uploads="true"
             :tool-id="selectedTool?.id"
@@ -126,6 +127,7 @@
     toolsLoadError?: boolean
     recommendedArtifacts?: WorkflowNodeArtifactRecommendation[]
     parametersOnly?: boolean
+    autoBoxSource?: 'template_ligand' | 'binding_pocket' | null
   }>()
 
   const { t } = useI18n()

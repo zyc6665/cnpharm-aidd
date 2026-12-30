@@ -1593,6 +1593,12 @@ export default {
     fileSourceArtifact: '我的产物',
     selectArtifact: '选择历史产物',
     selectProjectArtifact: '选择项目中的文件',
+    dockingAutoBox: {
+      templateLigandHint: '已提供参考/模板配体，将自动按配体开盒（--autobox_ligand），无需手动填写盒子中心坐标。',
+      bindingPocketHint: '已提供结合口袋，将自动按口袋中心开盒，无需手动填写盒子中心坐标。',
+      expandManual: '手动指定盒子中心（可选覆盖）',
+      collapseManual: '收起手动盒子中心',
+    },
     artifactOption: {
       receptorPdbqt: '含 receptor_pdbqt',
       preparedPdb: '含 prepared_pdb',

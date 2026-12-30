@@ -11,8 +11,16 @@ const artifactsApi = vi.hoisted(() => ({
   getProjectArtifacts: vi.fn(),
 }))
 
+const tasksApi = vi.hoisted(() => ({
+  fetchAllProjectTaskNames: vi.fn(),
+}))
+
 vi.mock('@/api/artifacts', () => ({
   getProjectArtifacts: artifactsApi.getProjectArtifacts,
+}))
+
+vi.mock('@/api/tasks', () => ({
+  fetchAllProjectTaskNames: tasksApi.fetchAllProjectTaskNames,
 }))
 
 function makeArtifact(overrides: Partial<TypedArtifact> = {}): TypedArtifact {
@@ -131,6 +139,7 @@ describe('StandardArtifactInputs', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     artifactsApi.getProjectArtifacts.mockResolvedValue({ data: { items: [] } })
+    tasksApi.fetchAllProjectTaskNames.mockResolvedValue({})
   })
 
   it('renders direct upload controls without a project context', async () => {

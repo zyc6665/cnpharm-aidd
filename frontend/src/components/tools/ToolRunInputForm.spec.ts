@@ -19,8 +19,8 @@ describe('ToolRunInputForm', () => {
       template: '<div class="standard-artifact-inputs">standard {{ slots.length }}</div>',
     },
     ToolParameterForm: {
-      props: ['schema'],
-      template: '<div class="tool-parameter-form">{{ Object.keys(schema.properties).join(",") }}<slot name="file-field-extra" field-key="protein_pdb" :property="schema.properties.protein_pdb" /></div>',
+      props: ['schema', 'autoBoxSource'],
+      template: '<div class="tool-parameter-form" :data-autobox="autoBoxSource || \'\'">{{ Object.keys(schema.properties).join(",") }}<slot name="file-field-extra" field-key="protein_pdb" :property="schema.properties.protein_pdb" /></div>',
     },
   }
 
@@ -68,5 +68,43 @@ describe('ToolRunInputForm', () => {
     expect(wrapper.find('.standard-artifact-inputs').exists()).toBe(false)
     expect(wrapper.find('.tool-parameter-form').exists()).toBe(true)
     expect(wrapper.find('.field-extra').exists()).toBe(true)
+  })
+
+  it('automatically derives autoBoxSource from template_ligand or binding_pocket inputs', () => {
+    const withTemplate = mount(ToolRunInputForm, {
+      props: {
+        schema,
+        formState: {},
+        fileList: {},
+        selectedArtifacts: {},
+        standardInputSlots: [],
+        showStandardArtifactInputs: false,
+        projectArtifacts: [],
+        selectedStandardArtifacts: {},
+        standardInputFileList: {
+          template_ligand: [{ uid: '1', name: 'ref.sdf' }],
+        },
+      },
+      global: { stubs },
+    })
+    expect(withTemplate.find('.tool-parameter-form').attributes('data-autobox')).toBe('template_ligand')
+
+    const withPocket = mount(ToolRunInputForm, {
+      props: {
+        schema,
+        formState: {},
+        fileList: {},
+        selectedArtifacts: {},
+        standardInputSlots: [],
+        showStandardArtifactInputs: false,
+        projectArtifacts: [],
+        selectedStandardArtifacts: {},
+        standardInputFileList: {
+          binding_pocket: [{ uid: '2', name: 'pocket.pdb' }],
+        },
+      },
+      global: { stubs },
+    })
+    expect(withPocket.find('.tool-parameter-form').attributes('data-autobox')).toBe('binding_pocket')
   })
 })

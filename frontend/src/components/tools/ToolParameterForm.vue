@@ -1,6 +1,24 @@
 <template>
   <template v-for="(prop, key) in visibleProperties" :key="key">
+    <div
+      v-if="shouldShowAutoBoxBanner && String(key) === firstBoxCenterKey"
+      class="docking-autobox-banner"
+      data-testid="docking-autobox-banner"
+    >
+      <a-alert type="info" show-icon :message="autoBoxHintText" />
+      <a-button
+        v-if="!hasManualBoxValue"
+        type="link"
+        size="small"
+        class="docking-autobox-toggle"
+        data-testid="docking-autobox-toggle"
+        @click="manualBoxExpanded = !manualBoxExpanded"
+      >
+        {{ manualBoxExpanded ? t('tools.dockingAutoBox.collapseManual') : t('tools.dockingAutoBox.expandManual') }}
+      </a-button>
+    </div>
     <a-form-item
+      v-if="!(shouldHideBoxCenterFields && isBoxCenterKey(String(key)))"
       :name="key"
       :label="prop.title"
       :rules="fieldRules(String(key), prop)"
@@ -73,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed } from 'vue'
+  import { computed, ref } from 'vue'
   import { useI18n } from 'vue-i18n'
   import type { UploadFile } from 'ant-design-vue'
   import type { Rule } from 'ant-design-vue/es/form'
@@ -96,6 +114,7 @@
       preferredToolSlug?: string | null
       externalSelectionPath?: WorkflowArtifactSelectionPath | null
       hiddenFieldKeys?: string[]
+      autoBoxSource?: 'template_ligand' | 'binding_pocket' | null
       getFileAccept?: (key: string, property: SchemaProperty) => string | undefined
       isFileFieldSatisfied?: (key: string, property: SchemaProperty) => boolean
       requiredMessage?: (title: string) => string
@@ -111,6 +130,7 @@
       preferredToolSlug: null,
       externalSelectionPath: null,
       hiddenFieldKeys: () => [],
+      autoBoxSource: null,
       getFileAccept: undefined,
       isFileFieldSatisfied: undefined,
       requiredMessage: (title: string) => `${title} is required`,
@@ -151,6 +171,41 @@
       Object.entries(props.schema.properties).filter(([key]) => !hidden.has(key))
     )
   })
+
+  const BOX_CENTER_KEYS = new Set(['center_x', 'center_y', 'center_z'])
+  const manualBoxExpanded = ref(false)
+
+  function isBoxCenterKey(key: string): boolean {
+    return BOX_CENTER_KEYS.has(key)
+  }
+
+  function hasFiniteNumericValue(value: unknown): boolean {
+    if (typeof value === 'number') return Number.isFinite(value)
+    if (typeof value === 'string' && value.trim() !== '') return Number.isFinite(Number(value))
+    return false
+  }
+
+  const firstBoxCenterKey = computed(() =>
+    Object.keys(visibleProperties.value).find(key => BOX_CENTER_KEYS.has(key)) ?? null
+  )
+
+  const hasManualBoxValue = computed(() =>
+    ['center_x', 'center_y', 'center_z'].some(key => hasFiniteNumericValue(props.formState[key]))
+  )
+
+  const shouldShowAutoBoxBanner = computed(() =>
+    Boolean(props.autoBoxSource && firstBoxCenterKey.value)
+  )
+
+  const shouldHideBoxCenterFields = computed(() =>
+    Boolean(shouldShowAutoBoxBanner.value && !manualBoxExpanded.value && !hasManualBoxValue.value)
+  )
+
+  const autoBoxHintText = computed(() =>
+    props.autoBoxSource === 'template_ligand'
+      ? t('tools.dockingAutoBox.templateLigandHint')
+      : t('tools.dockingAutoBox.bindingPocketHint')
+  )
 
   function fileAccept(key: string, prop: SchemaProperty): string | undefined {
     return props.getFileAccept?.(key, prop) ?? prop.accept
@@ -219,3 +274,14 @@
     return rules
   }
 </script>
+
+<style scoped>
+  .docking-autobox-banner {
+    margin-bottom: 16px;
+  }
+
+  .docking-autobox-toggle {
+    padding-left: 0;
+    margin-top: 4px;
+  }
+</style>

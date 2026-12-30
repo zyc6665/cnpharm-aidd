@@ -30,6 +30,7 @@
       :preferred-tool-slug="preferredToolSlug"
       :external-selection-path="externalSelectionPath"
       :hidden-field-keys="hiddenFieldKeys"
+      :auto-box-source="effectiveAutoBoxSource"
       :get-file-accept="getFileAccept"
       :is-file-field-satisfied="isFileFieldSatisfied"
       :required-message="requiredMessage"
@@ -46,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+  import { computed } from 'vue'
   import type { UploadFile } from 'ant-design-vue'
   import type { TypedArtifact } from '@/types/artifacts'
   import type { ArtifactFile, FileUploadResponse, SchemaProperty, ToolSchema } from '@/types/models'
@@ -54,7 +56,7 @@
   import StandardArtifactInputs from './StandardArtifactInputs.vue'
   import ToolParameterForm from './ToolParameterForm.vue'
 
-  withDefaults(
+  const props = withDefaults(
     defineProps<{
       schema?: ToolSchema
       formState: Record<string, unknown>
@@ -77,6 +79,7 @@
       preferredToolSlug?: string | null
       externalSelectionPath?: WorkflowArtifactSelectionPath | null
       hiddenFieldKeys?: string[]
+      autoBoxSource?: 'template_ligand' | 'binding_pocket' | null
       getFileAccept?: (key: string, property: SchemaProperty) => string | undefined
       isFileFieldSatisfied?: (key: string, property: SchemaProperty) => boolean
       requiredMessage?: (title: string) => string
@@ -98,6 +101,7 @@
       preferredToolSlug: null,
       externalSelectionPath: null,
       hiddenFieldKeys: () => [],
+      autoBoxSource: null,
       getFileAccept: undefined,
       isFileFieldSatisfied: undefined,
       requiredMessage: undefined,
@@ -106,6 +110,27 @@
       exampleFiles: () => ({}),
     }
   )
+
+  const TEMPLATE_LIGAND_SLOT_KEYS = ['template_ligand', 'ref_ligand', 'reference_ligand']
+  const BINDING_POCKET_SLOT_KEYS = ['binding_pocket', 'pocket']
+
+  function isSlotSatisfied(keys: readonly string[]): boolean {
+    return keys.some(key => Boolean(
+      props.selectedStandardArtifacts[key] ||
+      props.standardInputFileList[key]?.length ||
+      props.exampleFiles[key] ||
+      props.selectedArtifacts[key] ||
+      props.fileList[key]?.length ||
+      props.formState[key]
+    ))
+  }
+
+  const effectiveAutoBoxSource = computed<'template_ligand' | 'binding_pocket' | null>(() => {
+    if (props.autoBoxSource) return props.autoBoxSource
+    if (isSlotSatisfied(TEMPLATE_LIGAND_SLOT_KEYS)) return 'template_ligand'
+    if (isSlotSatisfied(BINDING_POCKET_SLOT_KEYS)) return 'binding_pocket'
+    return null
+  })
 
   const emit = defineEmits<{
     'select-standard-artifact': [slotName: string, versionId: string | undefined]

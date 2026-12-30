@@ -45,6 +45,43 @@ export const getTaskList = (
   return get<PaginatedResponse<Task>, TaskListParams>('/tasks', params, options)
 }
 
+const DEFAULT_TASK_NAME_PAGE_SIZE = 100
+const DEFAULT_TASK_NAME_MAX_PAGES = 10
+
+/**
+ * 分页拉取项目内任务 ID -> 名称映射，避免超过 100 个任务时产物下拉退化为短 ID。
+ */
+export async function fetchAllProjectTaskNames(
+  projectId: string,
+  options?: { pageSize?: number; maxPages?: number }
+): Promise<Record<string, string>> {
+  const pageSize = options?.pageSize ?? DEFAULT_TASK_NAME_PAGE_SIZE
+  const maxPages = options?.maxPages ?? DEFAULT_TASK_NAME_MAX_PAGES
+  const names: Record<string, string> = {}
+
+  const firstPage = await getTaskList({ project_id: projectId, page: 1, page_size: pageSize })
+  for (const task of firstPage?.data?.items ?? []) {
+    const title = (task.name || '').trim()
+    if (task.id && title) {
+      names[task.id] = title
+    }
+  }
+
+  const total = Number(firstPage?.data?.total ?? 0)
+  const pageCount = Math.min(maxPages, Math.ceil(total / pageSize))
+  for (let page = 2; page <= pageCount; page += 1) {
+    const res = await getTaskList({ project_id: projectId, page, page_size: pageSize })
+    for (const task of res?.data?.items ?? []) {
+      const title = (task.name || '').trim()
+      if (task.id && title) {
+        names[task.id] = title
+      }
+    }
+  }
+
+  return names
+}
+
 export const getTaskCounts = (
   params?: TaskCountQueryParams,
   options?: RequestOptions

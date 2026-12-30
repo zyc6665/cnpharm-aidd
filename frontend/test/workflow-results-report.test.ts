@@ -47,6 +47,7 @@ test('workflow results report panel exposes summary and export surface', () => {
   assert.equal(source.includes("table.task"), false)
   assert.equal(source.includes("dataIndex: 'taskId'"), false)
   assert.equal(source.includes("{{ record.taskId }}"), false)
+  assert.equal(source.includes("record.taskId!"), false)
 })
 
 test('workflow markdown report should use injected labels', async () => {
