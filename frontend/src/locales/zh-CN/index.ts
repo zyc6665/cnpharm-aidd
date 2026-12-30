@@ -332,8 +332,8 @@ export default {
       actionFailed: '操作失败'
     },
     advanced: {
-      title: '高级编排（自定义流程）',
-      subtitle: '把工具自由组合成 DAG 流程，支持条件分支、循环与并行；面向需要自定义流程的高级用户'
+      title: '研发工作流',
+      subtitle: '选择预设三步即可开跑；需要自定义节点与分支时，切换「画布编排」自由组合工具'
     },
     title: '工具工作台',
     subtitle: '按研究分组浏览工具，在同一空间复用历史产物并继续发起计算任务',
@@ -342,7 +342,44 @@ export default {
     },
     workbenchHeader: {
       kicker: '工作流工作台',
-      titleFallback: '未命名工作流'
+      titleFallback: '未命名工作流',
+      moreActions: '更多'
+    },
+    viewMode: {
+      guided: '向导运行',
+      canvas: '画布编排',
+      switchToCanvas: '切换到画布编排（高级）',
+      switchToGuided: '返回三步向导'
+    },
+    nodeStatus: {
+      idle: '待运行',
+      ready: '就绪',
+      running: '运行中',
+      completed: '已完成',
+      failed: '失败',
+      invalidated: '已过期',
+      needs_tool_selection: '待选工具'
+    },
+    workbenchRail: {
+      advancedTools: '高级：添加节点 / 工具库',
+      presetGuideHint: '已自动预填推荐参数。点击节点可微调参数，或返回向导模式按三步提交。',
+      freeCanvasHint: '从下方拖拽或点击添加工具与控制节点，连线后点击运行。'
+    },
+    guidedRun: {
+      step1Title: '1. 选择输入文件',
+      step1Desc: '从当前项目已有产物中挑选，或直接上传本地文件。',
+      step2Title: '2. 调整步骤参数（已预填默认值）',
+      step2Desc: '无需修改即可使用推荐设置；点击任意步骤展开微调参数或筛选阈值。',
+      step3Title: '3. 检查并开始运行',
+      step3Desc: '系统会按顺序自动调度各步骤并传递中间产物。',
+      stepCount: '共 {count} 个计算步骤',
+      readySummary: '{ready} 项就绪 · {blocked} 项待准备',
+      noInputsRequired: '当前预设无需预先选择输入文件，可直接检查参数并运行。',
+      pipelineFlowLabel: '流程预览',
+      runResultsTitle: '运行进度与结果报告',
+      expandStep: '调整参数',
+      collapseStep: '收起',
+      draftTag: '未发布'
     },
     statusSummary: {
       ready: '可运行',
@@ -812,10 +849,10 @@ export default {
     },
     resultsSidebar: {
       tabs: {
-        node: '节点结果',
-        inputs: '运行配置',
-        preflight: '预检',
-        report: '结果报告',
+        node: '节点',
+        inputs: '输入',
+        preflight: '检查',
+        report: '报告',
         artifacts: '产物',
         history: '历史'
       }

@@ -7,25 +7,16 @@
 
 <script setup lang="ts">
   import { computed } from 'vue'
+  import { useI18n } from 'vue-i18n'
   import type { WorkflowStepStatus } from '@/workflow/artifact-types'
 
   const props = defineProps<{
     status: WorkflowStepStatus
   }>()
 
-  const statusLabel = computed(() => {
-    const labels: Record<WorkflowStepStatus, string> = {
-      idle: 'Idle',
-      ready: 'Ready',
-      running: 'Running',
-      completed: 'Done',
-      failed: 'Failed',
-      invalidated: 'Stale',
-      needs_tool_selection: 'Tool'
-    }
+  const { t } = useI18n()
 
-    return labels[props.status]
-  })
+  const statusLabel = computed(() => t(`workflow.nodeStatus.${props.status}`))
 </script>
 
 <style scoped lang="less">

@@ -10,7 +10,50 @@
       />
 
       <div class="workflow-deck">
-          <WorkflowWorkbenchShell
+        <WorkflowGuidedRunView
+          v-if="showGuidedPresetView"
+          :preset="editableCanvasPreset"
+          :canvas-preset-id="workflowStore.canvasPresetId"
+          :canvas-preset-options="canvasPresetOptions"
+          :workflow-name="workflowName"
+          :project-id="routeProjectId"
+          :is-project-scoped="Boolean(routeProjectId)"
+          :node-statuses="nodeStatuses"
+          :ready-count="readyNodeCount"
+          :blocked-count="blockedNodeCount"
+          :selected-tool-by-node="workflowStore.selectedToolByNode"
+          :available-tools="availableWorkflowTools"
+          :input-requirements="workflowInputRequirements"
+          :artifact-requirements="workflowInputRequirementDetails"
+          :input-selections="workflowRunInputSelections"
+          :options-by-semantic-type="artifactOptionsBySemanticType"
+          :input-options-loading="workflowInputOptionsLoading"
+          :has-input-options="hasWorkflowInputOptions"
+          :can-upload="userStore.isLoggedIn"
+          :uploading-key="uploadingWorkflowInputKey"
+          :saving="workflowDefinitionsStore.saving"
+          :running="workflowStore.isRunningWorkflowDefinition"
+          :active-run="workflowStore.activeWorkflowRun"
+          :syncing-run="workflowStore.isSyncingWorkflowRun || workflowStore.isLoadingWorkflowRun"
+          :canceling-run="workflowStore.isCancelingWorkflowRun"
+          :retrying-node-id="workflowStore.retryingWorkflowRunNodeId"
+          :report-rows="workflowReportRows"
+          :format-node-title="formatKey"
+          @update:canvas-preset-id="handleCanvasPresetChangeGuarded"
+          @update:workflow-name="workflowName = $event"
+          @switch-to-canvas="workflowViewMode = 'canvas'"
+          @auto-fill="autofillWorkflowInputSelections"
+          @select-input="handleWorkflowInputSelect"
+          @upload-input="handleWorkflowInputUpload"
+          @save="handleSaveWorkflow"
+          @run="handleRunWorkflowDefinition"
+          @sync-run="handleSyncWorkflowRun"
+          @cancel-run="handleCancelWorkflowRun"
+          @retry-node="handleRetryWorkflowRunNode"
+        />
+
+        <WorkflowWorkbenchShell
+          v-else
             :workflow-name="workflowName"
             :ready-count="readyNodeCount"
             :running-count="runningNodeCount"
@@ -26,6 +69,13 @@
             @update:right-collapsed="rightWorkbenchCollapsed = $event"
           >
             <template #actions>
+              <a-button
+                v-if="workflowStore.canvasPresetId !== 'free-canvas'"
+                data-testid="switch-to-guided-mode"
+                @click="workflowViewMode = 'guided'"
+              >
+                {{ t('workflow.viewMode.switchToGuided') }}
+              </a-button>
               <a-input
                 :value="workflowName"
                 class="workflow-name-input"
@@ -41,16 +91,6 @@
                 :options="savedWorkflowOptions"
                 @change="selectedSavedWorkflowId = $event"
               />
-              <a-button @click="handleNewWorkflow">
-                {{ t('workflow.definition.new') }}
-              </a-button>
-              <a-button
-                type="primary"
-                :loading="workflowDefinitionsStore.saving"
-                @click="handleSaveWorkflow"
-              >
-                {{ t('workflow.definition.save') }}
-              </a-button>
               <a-button
                 :disabled="!selectedSavedWorkflowId"
                 :loading="workflowDefinitionsStore.loading"
@@ -59,42 +99,49 @@
                 {{ t('workflow.definition.load') }}
               </a-button>
               <a-button
-                :disabled="!selectedSavedWorkflowId"
                 :loading="workflowDefinitionsStore.saving"
-                @click="handleDuplicateWorkflow"
+                @click="handleSaveWorkflow"
               >
-                {{ t('workflow.definition.duplicate') }}
+                {{ t('workflow.definition.save') }}
               </a-button>
-              <a-popconfirm
-                :title="t('workflow.definition.archiveConfirm')"
-                :ok-text="t('workflow.definition.archive')"
-                :cancel-text="t('common.cancel')"
-                @confirm="handleArchiveWorkflow"
-              >
-                <a-button
-                  :disabled="!selectedSavedWorkflowId"
-                  :loading="workflowDefinitionsStore.loading"
-                >
-                  {{ t('workflow.definition.archive') }}
+              <a-dropdown :trigger="['click']">
+                <a-button>
+                  {{ t('workflow.workbenchHeader.moreActions') }}
                 </a-button>
-              </a-popconfirm>
-              <a-popconfirm
-                :title="t('workflow.canvasPresets.deleteConfirm')"
-                :ok-text="t('common.delete')"
-                :cancel-text="t('common.cancel')"
-                ok-type="danger"
-                @confirm="handleDeleteWorkflow"
-              >
-                <a-button
-                  danger
-                  :disabled="!selectedSavedWorkflowId"
-                  :loading="workflowDefinitionsStore.loading"
-                >
-                  {{ t('workflow.definition.delete') }}
-                </a-button>
-              </a-popconfirm>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="new" @click="handleNewWorkflow">
+                      {{ t('workflow.definition.new') }}
+                    </a-menu-item>
+                    <a-menu-item
+                      key="duplicate"
+                      :disabled="!selectedSavedWorkflowId || workflowDefinitionsStore.saving"
+                      @click="handleDuplicateWorkflow"
+                    >
+                      {{ t('workflow.definition.duplicate') }}
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item
+                      key="archive"
+                      :disabled="!selectedSavedWorkflowId || workflowDefinitionsStore.loading"
+                      @click="confirmArchiveWorkflow"
+                    >
+                      {{ t('workflow.definition.archive') }}
+                    </a-menu-item>
+                    <a-menu-item
+                      key="delete"
+                      danger
+                      :disabled="!selectedSavedWorkflowId || workflowDefinitionsStore.loading"
+                      @click="confirmDeleteWorkflow"
+                    >
+                      {{ t('workflow.definition.delete') }}
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
               <a-tag v-if="routeProjectId" color="blue">{{ t('workflow.definition.projectScoped') }}</a-tag>
               <a-button
+                type="primary"
                 :disabled="workflowStore.isRunningWorkflowDefinition"
                 :loading="workflowStore.isRunningWorkflowDefinition"
                 @click="handleRunWorkflowDefinition"
@@ -259,6 +306,7 @@
 
 <script setup lang="ts">
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { Modal } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import { useRoute, useRouter } from 'vue-router'
   import type { ArtifactFile } from '@/types/models'
@@ -273,6 +321,7 @@
   import WorkflowRunInputPanel from '@/components/workflow/WorkflowRunInputPanel.vue'
   import WorkflowRunStatusPanel from '@/components/workflow/WorkflowRunStatusPanel.vue'
   import WorkflowCanvasBoard from '@/components/workflow/WorkflowCanvasBoard.vue'
+  import WorkflowGuidedRunView from '@/components/workflow/WorkflowGuidedRunView.vue'
   import WorkflowResultsSidebar from '@/components/workflow/WorkflowResultsSidebar.vue'
   import WorkflowWorkbenchShell from '@/components/workflow/WorkflowWorkbenchShell.vue'
   import WorkflowWorkbenchRail from '@/components/workflow/WorkflowWorkbenchRail.vue'
@@ -308,6 +357,12 @@
   const projectScopedArtifacts = ref<ArtifactFile[]>([])
 
   workflowStore.normalizeSessionShape()
+  const workflowViewMode = ref<'guided' | 'canvas'>(
+    workflowStore.canvasPresetId === 'free-canvas' ? 'canvas' : 'guided'
+  )
+  const showGuidedPresetView = computed(
+    () => workflowViewMode.value === 'guided' && workflowStore.canvasPresetId !== 'free-canvas'
+  )
 
   const routeProjectId = computed(() =>
     resolveWorkflowRouteProjectId({
@@ -510,10 +565,30 @@
     refreshArtifacts: () => artifactsStore.fetchArtifacts({ page: 1, page_size: 100 })
   })
 
+  function confirmArchiveWorkflow() {
+    Modal.confirm({
+      title: t('workflow.definition.archiveConfirm'),
+      okText: t('workflow.definition.archive'),
+      cancelText: t('common.cancel'),
+      onOk: () => handleArchiveWorkflow(),
+    })
+  }
+
+  function confirmDeleteWorkflow() {
+    Modal.confirm({
+      title: t('workflow.canvasPresets.deleteConfirm'),
+      okText: t('common.delete'),
+      cancelText: t('common.cancel'),
+      okType: 'danger',
+      onOk: () => handleDeleteWorkflow(),
+    })
+  }
+
   async function handleCanvasPresetChangeGuarded(canvasPresetId: unknown) {
     if (typeof canvasPresetId !== 'string') return
     if (!await confirmDiscardWorkflowChanges()) return
     setCanvasPreset(canvasPresetId)
+    workflowViewMode.value = canvasPresetId === 'free-canvas' ? 'canvas' : 'guided'
   }
 
   async function handleConfigureWorkflowNode(nodeId: string) {
@@ -643,11 +718,11 @@
   }
 
   .workflow-name-input {
-    width: min(280px, 100%);
+    width: min(145px, 100%);
   }
 
   .workflow-load-select {
-    width: min(320px, 100%);
+    width: min(165px, 100%);
   }
 
   .workflow-workbench :deep(.workflow-results-sidebar) {

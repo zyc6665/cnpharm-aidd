@@ -1,0 +1,536 @@
+<template>
+  <section class="workflow-guided-view" data-testid="workflow-guided-view">
+    <div class="guided-hero">
+      <div class="guided-hero__main">
+        <div class="guided-hero__preset-row">
+          <span class="guided-kicker">{{ t('workflow.definition.templateLabel') }}</span>
+          <a-select
+            class="guided-preset-select"
+            data-testid="workflow-preset-select"
+            :value="canvasPresetId"
+            :options="canvasPresetOptions"
+            @change="emit('update:canvasPresetId', $event)"
+          />
+          <a-tag v-if="isProjectScoped" color="blue">{{ t('workflow.definition.projectScoped') }}</a-tag>
+        </div>
+        <h2 class="guided-title">{{ presetName }}</h2>
+        <p v-if="presetDescription" class="guided-subtitle">{{ presetDescription }}</p>
+      </div>
+
+      <div class="guided-hero__actions">
+        <a-button data-testid="switch-to-canvas-mode" @click="emit('switch-to-canvas')">
+          {{ t('workflow.viewMode.switchToCanvas') }}
+        </a-button>
+      </div>
+    </div>
+
+    <div class="guided-pipeline-strip" :aria-label="t('workflow.guidedRun.pipelineFlowLabel')">
+      <template v-for="(node, index) in preset.nodes" :key="node.id">
+        <span class="guided-pipeline-pill" :class="`is-${nodeStatuses[node.id] ?? 'idle'}`">
+          {{ formatNodeTitle(node.titleKey) }}
+        </span>
+        <span v-if="index < preset.nodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
+      </template>
+    </div>
+
+    <div class="guided-steps">
+      <article class="guided-step-card">
+        <header class="guided-step-card__header">
+          <div>
+            <h3>{{ t('workflow.guidedRun.step1Title') }}</h3>
+            <p>{{ t('workflow.guidedRun.step1Desc') }}</p>
+          </div>
+        </header>
+        <div class="guided-step-card__body">
+          <WorkflowRunInputPanel
+            v-if="inputRequirements.length"
+            :requirements="inputRequirements"
+            :artifact-requirements="artifactRequirements"
+            :selections="inputSelections"
+            :options-by-semantic-type="optionsBySemanticType"
+            :loading="inputOptionsLoading"
+            :auto-fill-disabled="inputOptionsLoading || !hasInputOptions"
+            :can-upload="canUpload"
+            :uploading-key="uploadingKey"
+            @auto-fill="emit('auto-fill')"
+            @select="(key, value) => emit('select-input', key, value)"
+            @upload="(key, file) => emit('upload-input', key, file)"
+          />
+          <p v-else class="guided-muted">{{ t('workflow.guidedRun.noInputsRequired') }}</p>
+        </div>
+      </article>
+
+      <article class="guided-step-card">
+        <header class="guided-step-card__header">
+          <div>
+            <h3>{{ t('workflow.guidedRun.step2Title') }}</h3>
+            <p>{{ t('workflow.guidedRun.step2Desc') }}</p>
+          </div>
+          <a-tag>{{ t('workflow.guidedRun.stepCount', { count: toolNodes.length }) }}</a-tag>
+        </header>
+        <div class="guided-step-card__body guided-tool-list">
+          <div
+            v-for="(node, index) in toolNodes"
+            :key="node.id"
+            class="guided-tool-item"
+            :class="{ 'is-expanded': expandedNodeId === node.id }"
+          >
+            <button
+              type="button"
+              class="guided-tool-item__summary"
+              :data-testid="`guided-step-toggle-${node.id}`"
+              :aria-expanded="expandedNodeId === node.id"
+              @click="toggleStep(node.id)"
+            >
+              <span class="guided-tool-item__index">{{ index + 1 }}</span>
+              <span class="guided-tool-item__copy">
+                <span class="guided-tool-item__title-row">
+                  <strong>{{ formatNodeTitle(node.titleKey) }}</strong>
+                  <a-tag v-if="isToolUnavailable(node.id)" color="orange">
+                    {{ t('workflow.guidedRun.draftTag') }}
+                  </a-tag>
+                </span>
+                <span v-if="node.descriptionKey" class="guided-tool-item__desc">
+                  {{ formatNodeTitle(node.descriptionKey) }}
+                </span>
+              </span>
+              <span class="guided-tool-item__right">
+                <WorkflowNodeStatusBadge :status="nodeStatuses[node.id] ?? 'idle'" />
+                <span class="guided-tool-item__action">
+                  {{ expandedNodeId === node.id ? t('workflow.guidedRun.collapseStep') : t('workflow.guidedRun.expandStep') }}
+                </span>
+              </span>
+            </button>
+
+            <div v-if="expandedNodeId === node.id" class="guided-tool-item__panel">
+              <WorkflowNodeRunPanel
+                :node-id="node.id"
+                :project-id="projectId"
+                :selected-tool-slug="resolveNodeToolSlug(node)"
+                :available-tools="availableTools"
+                :recommended-artifacts="[]"
+              />
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="guided-step-card guided-step-card--run">
+        <header class="guided-step-card__header">
+          <div>
+            <h3>{{ t('workflow.guidedRun.step3Title') }}</h3>
+            <p>{{ t('workflow.guidedRun.step3Desc') }}</p>
+          </div>
+          <span class="guided-ready-summary">
+            {{ t('workflow.guidedRun.readySummary', { ready: readyCount, blocked: blockedCount }) }}
+          </span>
+        </header>
+        <div class="guided-run-bar">
+          <a-space size="small" wrap>
+            <a-input
+              class="guided-name-input"
+              :value="workflowName"
+              :placeholder="t('workflow.definition.namePlaceholder')"
+              @update:value="emit('update:workflowName', $event)"
+            />
+            <a-button :loading="saving" @click="emit('save')">
+              {{ t('workflow.definition.save') }}
+            </a-button>
+          </a-space>
+          <a-button
+            type="primary"
+            size="large"
+            data-testid="guided-start-full-run"
+            :disabled="running"
+            :loading="running"
+            @click="emit('run')"
+          >
+            {{ t('workflow.definition.startFullRun') }}
+          </a-button>
+        </div>
+      </article>
+
+      <article v-if="activeRun || reportRows.length" class="guided-step-card">
+        <header class="guided-step-card__header">
+          <div>
+            <h3>{{ t('workflow.guidedRun.runResultsTitle') }}</h3>
+          </div>
+        </header>
+        <div class="guided-step-card__body guided-results-body">
+          <WorkflowRunStatusPanel
+            v-if="activeRun"
+            :run="activeRun"
+            :syncing="syncingRun"
+            :canceling="cancelingRun"
+            :retrying-node-id="retryingNodeId"
+            @sync="emit('sync-run')"
+            @cancel="emit('cancel-run')"
+            @retry-node="emit('retry-node', $event)"
+          />
+          <WorkflowResultsReportPanel :workflow-name="workflowName" :rows="reportRows" />
+        </div>
+      </article>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+  import { computed, ref, watch } from 'vue'
+  import { useI18n } from 'vue-i18n'
+  import type { WorkflowRun } from '@/types/models'
+  import type { WorkflowArtifactSemanticType, WorkflowStepStatus } from '@/workflow/artifact-types'
+  import type { WorkflowCanvasNode, WorkflowCanvasPreset } from '@/workflow/canvas-types'
+  import type { WorkflowInputRequirement } from '@/workflow/workflow-definitions'
+  import type { WorkflowReportRow } from '@/workflow/report'
+  import { resolveWorkflowLabel } from '@/workflow/i18n-utils'
+  import type { WorkflowAvailableTool } from '@/composables/useWorkflowNodeSelectedTool'
+  import WorkflowNodeRunPanel from './WorkflowNodeRunPanel.vue'
+  import WorkflowNodeStatusBadge from './WorkflowNodeStatusBadge.vue'
+  import WorkflowResultsReportPanel from './WorkflowResultsReportPanel.vue'
+  import WorkflowRunInputPanel from './WorkflowRunInputPanel.vue'
+  import WorkflowRunStatusPanel from './WorkflowRunStatusPanel.vue'
+
+  interface SelectOption {
+    value: string
+    label: string
+  }
+
+  const props = defineProps<{
+    preset: WorkflowCanvasPreset
+    canvasPresetId: string
+    canvasPresetOptions: SelectOption[]
+    workflowName: string
+    projectId?: string | null
+    isProjectScoped?: boolean
+    nodeStatuses: Record<string, WorkflowStepStatus>
+    readyCount: number
+    blockedCount: number
+    selectedToolByNode: Record<string, string | undefined>
+    availableTools: WorkflowAvailableTool[]
+    inputRequirements: WorkflowArtifactSemanticType[]
+    artifactRequirements: WorkflowInputRequirement[]
+    inputSelections: Record<string, string | undefined>
+    optionsBySemanticType: Record<string, Array<{ value: string; label: string }>>
+    inputOptionsLoading: boolean
+    hasInputOptions: boolean
+    canUpload: boolean
+    uploadingKey?: string | null
+    saving: boolean
+    running: boolean
+    activeRun?: WorkflowRun | null
+    syncingRun: boolean
+    cancelingRun: boolean
+    retryingNodeId?: string | null
+    reportRows: WorkflowReportRow[]
+    formatNodeTitle: (key: string) => string
+  }>()
+
+  const emit = defineEmits<{
+    'update:canvasPresetId': [value: unknown]
+    'update:workflowName': [value: string]
+    'switch-to-canvas': []
+    'auto-fill': []
+    'select-input': [key: string, value: string | undefined]
+    'upload-input': [key: string, file: File]
+    save: []
+    run: []
+    'sync-run': []
+    'cancel-run': []
+    'retry-node': [nodeId: string]
+  }>()
+
+  const { t, te } = useI18n()
+  const expandedNodeId = ref<string | null>(null)
+
+  const presetName = computed(() =>
+    resolveWorkflowLabel(props.preset.nameKey, t, te, t('workflow.workbenchHeader.titleFallback'))
+  )
+  const presetDescription = computed(() =>
+    props.preset.descriptionKey ? resolveWorkflowLabel(props.preset.descriptionKey, t, te, '') : ''
+  )
+  const toolNodes = computed(() =>
+    props.preset.nodes.filter(node => node.type === 'tool')
+  )
+
+  watch(
+    () => props.preset.id,
+    () => {
+      expandedNodeId.value = null
+    }
+  )
+
+  function resolveNodeToolSlug(node: WorkflowCanvasNode): string | null {
+    return props.selectedToolByNode[node.id] ?? node.toolSlugs?.[0] ?? null
+  }
+
+  function isToolUnavailable(nodeId: string): boolean {
+    if (!props.availableTools.length) return false
+    const node = toolNodes.value.find(item => item.id === nodeId)
+    if (!node) return false
+    const slug = resolveNodeToolSlug(node)
+    if (!slug) return false
+    return !props.availableTools.some(tool => tool.slug === slug)
+  }
+
+  function toggleStep(nodeId: string) {
+    expandedNodeId.value = expandedNodeId.value === nodeId ? null : nodeId
+  }
+</script>
+
+<style scoped lang="less">
+  @import '@/assets/styles/variables.less';
+
+  .workflow-guided-view {
+    display: grid;
+    gap: @spacing-md;
+    padding: @spacing-md;
+    background: @bg-surface;
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-md;
+  }
+
+  .guided-hero {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: @spacing-md;
+    flex-wrap: wrap;
+  }
+
+  .guided-hero__main {
+    min-width: 0;
+    display: grid;
+    gap: @spacing-xs;
+  }
+
+  .guided-hero__preset-row {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+    flex-wrap: wrap;
+  }
+
+  .guided-kicker {
+    color: @text-color-light-tertiary;
+    font-size: @font-size-xs;
+    font-weight: 800;
+  }
+
+  .guided-preset-select {
+    min-width: 240px;
+  }
+
+  .guided-title {
+    margin: 0;
+    color: @text-color-light-primary;
+    font-size: @font-size-xl;
+    font-weight: 800;
+    line-height: 1.25;
+  }
+
+  .guided-subtitle {
+    margin: 0;
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .guided-pipeline-strip {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+    flex-wrap: wrap;
+    padding: @spacing-sm @spacing-md;
+    border-radius: @border-radius-sm;
+    background: @bg-light-secondary;
+    border: 1px solid @border-color-light;
+  }
+
+  .guided-pipeline-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px @spacing-sm;
+    border-radius: 999px;
+    background: @bg-surface;
+    border: 1px solid @border-color-hover;
+    color: @text-color-light-primary;
+    font-size: @font-size-xs;
+    font-weight: 600;
+  }
+
+  .guided-pipeline-pill.is-ready {
+    border-color: rgba(59, 130, 246, 0.35);
+    color: @primary-color;
+  }
+
+  .guided-pipeline-pill.is-completed {
+    border-color: rgba(16, 185, 129, 0.4);
+    color: @success-color;
+  }
+
+  .guided-pipeline-pill.is-failed {
+    border-color: rgba(239, 68, 68, 0.4);
+    color: @error-color;
+  }
+
+  .guided-pipeline-arrow {
+    color: @text-color-light-tertiary;
+    font-size: @font-size-xs;
+  }
+
+  .guided-steps {
+    display: grid;
+    gap: @spacing-md;
+  }
+
+  .guided-step-card {
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-md;
+    background: @bg-elevated;
+    overflow: hidden;
+  }
+
+  .guided-step-card__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: @spacing-md;
+    padding: @spacing-md;
+    border-bottom: 1px solid @border-color-light;
+    background: @bg-surface;
+  }
+
+  .guided-step-card__header h3 {
+    margin: 0;
+    color: @text-color-light-primary;
+    font-size: @font-size-md;
+    font-weight: 800;
+  }
+
+  .guided-step-card__header p {
+    margin: 4px 0 0;
+    color: @text-color-light-secondary;
+    font-size: @font-size-xs;
+  }
+
+  .guided-step-card__body {
+    padding: @spacing-md;
+  }
+
+  .guided-muted {
+    margin: 0;
+    color: @text-color-light-secondary;
+    font-size: @font-size-sm;
+  }
+
+  .guided-tool-list {
+    display: grid;
+    gap: @spacing-xs;
+  }
+
+  .guided-tool-item {
+    border: 1px solid @border-color-light;
+    border-radius: @border-radius-sm;
+    background: @bg-surface;
+    overflow: hidden;
+  }
+
+  .guided-tool-item.is-expanded {
+    border-color: @accent-color-border;
+  }
+
+  .guided-tool-item__summary {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: @spacing-sm;
+    padding: @spacing-sm @spacing-md;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .guided-tool-item__summary:hover {
+    background: @bg-light-secondary;
+  }
+
+  .guided-tool-item__index {
+    flex: 0 0 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: @primary-color-light;
+    color: @primary-color;
+    font-size: @font-size-xs;
+    font-weight: 800;
+  }
+
+  .guided-tool-item__copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .guided-tool-item__title-row {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+    flex-wrap: wrap;
+  }
+
+  .guided-tool-item__desc {
+    color: @text-color-light-secondary;
+    font-size: @font-size-xs;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .guided-tool-item__right {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: @spacing-sm;
+  }
+
+  .guided-tool-item__action {
+    color: @primary-color;
+    font-size: @font-size-xs;
+    font-weight: 700;
+  }
+
+  .guided-tool-item__panel {
+    padding: @spacing-md;
+    border-top: 1px solid @border-color-light;
+    background: @bg-light-secondary;
+  }
+
+  .guided-ready-summary {
+    color: @text-color-light-secondary;
+    font-size: @font-size-xs;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .guided-run-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: @spacing-md;
+    flex-wrap: wrap;
+    padding: @spacing-md;
+  }
+
+  .guided-name-input {
+    width: 240px;
+  }
+
+  .guided-results-body {
+    display: grid;
+    gap: @spacing-md;
+  }
+</style>

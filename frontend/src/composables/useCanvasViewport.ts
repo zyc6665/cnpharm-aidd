@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 
 export function useCanvasViewport(initialZoom = 1) {
   const zoom = ref(initialZoom)
-  const clamp = (value: number) => Math.min(1.6, Math.max(0.5, value))
+  const clamp = (value: number) => Math.min(1.6, Math.max(0.35, value))
   const setZoom = (value: number) => { zoom.value = clamp(value) }
   const zoomIn = () => setZoom(zoom.value + 0.1)
   const zoomOut = () => setZoom(zoom.value - 0.1)
