@@ -4106,6 +4106,11 @@ export default {
     taskDetail: '任务详情',
     taskWorkspace: {
       backToCenter: '返回任务中心',
+      backToAllTasks: '返回全部任务',
+      backToProjectTasks: '返回本项目任务',
+      viewAllTasks: '查看全部任务',
+      allTasks: '全部任务',
+      projectTasks: '本项目任务',
       backToProject: '返回项目总览',
       views: '任务视图切换',
       detail: '任务详情',
@@ -4162,6 +4167,9 @@ export default {
     // 筛选
     searchPlaceholder: '搜索任务名称或ID...',
     filterByTool: '按工具筛选',
+    filterByProject: '按项目筛选',
+    filterByType: '按类型筛选',
+    allProjects: '全部项目',
     startDate: '开始日期',
     endDate: '结束日期',
     workflowScope: {

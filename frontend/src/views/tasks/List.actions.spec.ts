@@ -194,7 +194,10 @@ describe('TaskCenter List actions (U22)', () => {
     await flushPromises()
 
     await wrapper.get('.tasks-table__name').trigger('click')
-    expect(mocks.router.push).toHaveBeenCalledWith('/tasks/task-1')
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      path: '/tasks/task-1',
+      query: { from: '/tasks' }
+    })
 
     await wrapper.get('[data-testid="tasks-open-detail"]').trigger('click')
     expect(mocks.router.push).toHaveBeenCalledTimes(2)

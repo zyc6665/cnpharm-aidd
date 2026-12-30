@@ -3,6 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { getTaskDetail } from '@/api/tasks'
+import {
+  buildTaskListReturnPath,
+  isGlobalTaskListPath,
+  pickTaskListFilterQuery,
+  readHistoryBackPath
+} from '@/domain/artifacts/task-links'
 import { resolveTaskResultPath } from '@/domain/design/runs'
 import { getTaskStatusColor, getTaskStatusTextKey, normalizeTaskStatus } from '@/domain/tasks/status'
 import type { Task } from '@/types/models'
@@ -36,11 +42,31 @@ const router = useRouter()
 const loadedTask = ref<Task | null>(null)
 
 const taskRecord = computed(() => props.task ?? loadedTask.value)
+const currentRoute = computed(() => router?.currentRoute?.value)
 const routeProjectId = computed(() => {
-  const raw = router?.currentRoute?.value?.params?.projectId
+  const raw = currentRoute.value?.params?.projectId
   return typeof raw === 'string' && raw ? raw : undefined
 })
+const routeQuery = computed(() => (currentRoute.value?.query ?? {}) as Record<string, unknown>)
 const resolvedProjectId = computed(() => taskRecord.value?.project_id ?? routeProjectId.value)
+const fallbackTaskListPath = computed(() =>
+  resolvedProjectId.value
+    ? `/projects/${encodeURIComponent(resolvedProjectId.value)}/tasks`
+    : '/tasks'
+)
+const taskListReturnPath = computed(() =>
+  buildTaskListReturnPath({
+    query: routeQuery.value,
+    fallbackPath: fallbackTaskListPath.value,
+    historyBack: readHistoryBackPath()
+  })
+)
+const returningToGlobalList = computed(() => isGlobalTaskListPath(taskListReturnPath.value))
+const backLabelKey = computed(() => {
+  if (returningToGlobalList.value) return 'tasks.taskWorkspace.backToAllTasks'
+  if (resolvedProjectId.value) return 'tasks.taskWorkspace.backToProjectTasks'
+  return 'tasks.taskWorkspace.backToCenter'
+})
 const taskSlug = computed(() => taskRecord.value?.tool_slug ?? taskRecord.value?.tool?.slug)
 const resolvedResultPath = computed(() =>
   props.resultPath !== undefined
@@ -67,20 +93,42 @@ watch(
   { immediate: true }
 )
 
+function buildPreservedNavigationQuery(): Record<string, string | string[]> {
+  const preserved = pickTaskListFilterQuery(routeQuery.value)
+  if (!preserved.from && taskListReturnPath.value !== fallbackTaskListPath.value) {
+    preserved.from = taskListReturnPath.value
+  }
+  return preserved
+}
+
 function goDetail(): void {
   if (props.active !== 'detail') {
     const pid = resolvedProjectId.value
-    void router.push(
-      pid
-        ? `/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(props.taskId)}`
-        : `/tasks/${props.taskId}`
-    )
+    const path = pid
+      ? `/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(props.taskId)}`
+      : `/tasks/${props.taskId}`
+    const preserved = buildPreservedNavigationQuery()
+    void router.push(Object.keys(preserved).length ? { path, query: preserved } : path)
   }
 }
 
 function goResult(): void {
   const target = resolvedResultPath.value
   if (target && props.active !== 'result') {
+    const preserved = buildPreservedNavigationQuery()
+    if (Object.keys(preserved).length) {
+      const [path, existingQuery] = target.split('?', 2)
+      const query: Record<string, string | string[]> = {}
+      if (existingQuery) {
+        const search = new URLSearchParams(existingQuery)
+        for (const [key, value] of search.entries()) {
+          query[key] = value
+        }
+      }
+      Object.assign(query, preserved)
+      void router.push({ path, query })
+      return
+    }
     void router.push(target)
   }
 }
@@ -100,11 +148,19 @@ function goResult(): void {
       </router-link>
       <router-link
         class="task-context-bar__back"
-        :to="resolvedProjectId ? `/projects/${encodeURIComponent(resolvedProjectId)}/tasks` : '/tasks'"
+        :to="taskListReturnPath"
         data-testid="task-context-back"
       >
         <span aria-hidden="true">←</span>
-        {{ t('tasks.taskWorkspace.backToCenter') }}
+        {{ t(backLabelKey) }}
+      </router-link>
+      <router-link
+        v-if="resolvedProjectId && !returningToGlobalList"
+        class="task-context-bar__back"
+        to="/tasks"
+        data-testid="task-context-all-tasks"
+      >
+        {{ t('tasks.taskWorkspace.viewAllTasks') }}
       </router-link>
       <span class="task-context-bar__title">{{ taskTitle }}</span>
       <a-tag v-if="taskRecord" :color="getTaskStatusColor(status)">

@@ -264,7 +264,7 @@ const routes: RouteRecordRaw[] = [
     path: '/projects/:projectId/tasks',
     name: 'ProjectTasks',
     component: () => import('@/views/tasks/List.vue'),
-    meta: { title: 'tasks.title', requiresAuth: true }
+    meta: { title: 'tasks.title', requiresAuth: true, viewKey: 'task-list' }
   },
   {
     path: '/projects/:projectId/tasks/:id',
@@ -301,7 +301,7 @@ const routes: RouteRecordRaw[] = [
     path: '/tasks',
     name: 'Tasks',
     component: () => import('@/views/tasks/List.vue'),
-    meta: { title: 'tasks.title', requiresAuth: true },
+    meta: { title: 'tasks.title', requiresAuth: true, viewKey: 'task-list' },
     beforeEnter: to => {
       const pid = typeof to.query.project_id === 'string' ? to.query.project_id.trim() : ''
       if (!pid) return true

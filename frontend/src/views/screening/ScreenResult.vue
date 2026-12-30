@@ -12,6 +12,7 @@ import type { FunnelStageKey } from './funnel'
 import { loadMoleculeTable } from '@/views/predict/molecule-table'
 import { downloadCsv } from '@/views/predict/csv-export'
 import { getTaskDetail } from '@/api/tasks'
+import { pickTaskListFilterQuery } from '@/domain/artifacts/task-links'
 import { addCandidateSetItems, createCandidate, createCandidateSet } from '@/api/compounds'
 import { uploadMoleculeHandoff, isValidHandoffSmiles } from '@/domain/molecules/result-handoff'
 import { resolveToolchainSlug } from '@/domain/tools/toolchain'
@@ -85,7 +86,10 @@ function goScreenConfig(): void {
   void router.push({ path: '/screen', query: projectId ? { project_id: projectId } : {} })
 }
 function goTaskDetail(): void {
-  if (taskId.value) void router.push(`/tasks/${encodeURIComponent(taskId.value)}`)
+  if (!taskId.value) return
+  const path = `/tasks/${encodeURIComponent(taskId.value)}`
+  const preserved = pickTaskListFilterQuery((route.query ?? {}) as Record<string, unknown>)
+  void router.push(Object.keys(preserved).length ? { path, query: preserved } : path)
 }
 async function projectIdForTask(): Promise<string> {
   if (taskProjectId.value) return taskProjectId.value

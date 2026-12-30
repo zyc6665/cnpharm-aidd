@@ -32,6 +32,7 @@ export const TASK_LIST_FILTER_KEYS = [
 ] as const
 
 const TASK_LIST_PATH_PATTERN = /^\/projects\/[^/?#]+\/tasks\/?$/
+const GLOBAL_TASK_LIST_PATH_PATTERN = /^\/tasks\/?$/
 
 export type TaskQueryRecord = Record<string, unknown>
 
@@ -54,10 +55,38 @@ function encodePathSegment(value: string): string {
   return encodeURIComponent(value)
 }
 
+export function isGlobalTaskListPath(value: string): boolean {
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return false
+  const pathname = value.split(/[?#]/, 1)[0] ?? ''
+  return GLOBAL_TASK_LIST_PATH_PATTERN.test(pathname)
+}
+
 export function isSafeTaskListPath(value: string): boolean {
   if (!value || !value.startsWith('/') || value.startsWith('//')) return false
   const pathname = value.split(/[?#]/, 1)[0] ?? ''
-  return pathname === '/tasks' || pathname === '/tasks/' || TASK_LIST_PATH_PATTERN.test(pathname)
+  return GLOBAL_TASK_LIST_PATH_PATTERN.test(pathname) || TASK_LIST_PATH_PATTERN.test(pathname)
+}
+
+/**
+ * 构造任务列表页跳转详情/结果页时携带的 `from` 来源路径。
+ * 仅保留站内任务列表路径与列表筛选参数，避免多层 `from` 嵌套。
+ */
+export function buildCurrentTaskListFromPath(params: {
+  path?: string | null
+  query?: TaskQueryRecord | null
+  fallbackPath: string
+}): string {
+  const basePath = params.path && isSafeTaskListPath(params.path)
+    ? params.path
+    : params.fallbackPath
+  const search = new URLSearchParams()
+  if (params.query) {
+    for (const key of TASK_LIST_FILTER_KEYS) {
+      appendQueryParam(search, key, params.query[key])
+    }
+  }
+  const queryString = search.toString()
+  return queryString ? `${basePath}?${queryString}` : basePath
 }
 
 /**

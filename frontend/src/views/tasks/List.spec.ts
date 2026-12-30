@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive } from 'vue'
 import i18n from '@/locales'
 import { ALL_DESIGN_TOOL_SLUGS } from '@/domain/design/runs'
+import { listProjects } from '@/api/projects'
 import ListView from './List.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -119,6 +120,19 @@ const PassthroughStub = defineComponent({
   template: '<div><slot /></div>',
 })
 
+const ASelectStub = defineComponent({
+  name: 'ASelectStub',
+  props: { value: { type: [String, Number], default: undefined } },
+  emits: ['change', 'update:value'],
+  template: `<select :value="value ?? ''" @change="$emit('update:value', ($event.target).value); $emit('change', ($event.target).value)"><slot /></select>`,
+})
+
+const ASelectOptionStub = defineComponent({
+  name: 'ASelectOptionStub',
+  props: { value: { type: [String, Number], default: '' }, label: { type: String, default: '' } },
+  template: '<option :value="value" :data-label="label"><slot /></option>',
+})
+
 function makeTask(id: string, status: string) {
   return {
     id,
@@ -159,8 +173,8 @@ function mountList() {
         'a-table': ATableStub,
         'a-pagination': APaginationStub,
         'a-input-search': PassthroughStub,
-        'a-select': PassthroughStub,
-        'a-select-option': PassthroughStub,
+        'a-select': ASelectStub,
+        'a-select-option': ASelectOptionStub,
         'a-range-picker': PassthroughStub,
         'a-button': defineComponent({ template: '<button><slot /></button>' }),
         'a-space': PassthroughStub,
@@ -329,5 +343,68 @@ describe('TaskCenter List 最近已完成筛选', () => {
     }))
     expect(wrapper.find('[data-testid="tasks-recent-results-filter"]').exists()).toBe(false)
     expect(wrapper.findComponent(ATabsStub).props('activeKey')).toBe('all')
+  })
+
+  it('筛选栏支持在全部项目与指定项目间切换并保留筛选 query', async () => {
+    vi.mocked(listProjects).mockResolvedValue({
+      data: {
+        items: [
+          { id: 'project-1', name: '项目一' },
+          { id: 'project-2', name: '项目二' },
+        ],
+      },
+    } as never)
+    mocks.route.query = { view: 'running', type: 'design' }
+    const wrapper = mountList()
+    await flushPromises()
+
+    const select = wrapper.get('[data-testid="tasks-project-filter"]')
+    expect((select.element as HTMLSelectElement).value).toBe('')
+    expect(select.findAll('option').map(opt => opt.text())).toEqual(['项目一', '项目二'])
+
+    await select.setValue('project-2')
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      path: '/projects/project-2/tasks',
+      query: { view: 'running', type: 'design' },
+    })
+  })
+
+  it('在项目任务列表内清除项目筛选时切回 /tasks 并保留筛选 query', async () => {
+    vi.mocked(listProjects).mockResolvedValue({
+      data: {
+        items: [{ id: 'project-1', name: '项目一' }],
+      },
+    } as never)
+    mocks.route.params = { projectId: 'project-1' }
+    mocks.route.query = { view: 'history', project_id: 'project-1' }
+    const wrapper = mountList()
+    await flushPromises()
+
+    const select = wrapper.get('[data-testid="tasks-project-filter"]')
+    expect((select.element as HTMLSelectElement).value).toBe('project-1')
+
+    wrapper.findComponent({ name: 'ASelectStub' }).vm.$emit('change', undefined)
+    await flushPromises()
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      path: '/tasks',
+      query: { view: 'history' },
+    })
+  })
+
+  it('类型筛选未选时为空占位，清除后移除 type 参数', async () => {
+    mocks.route.query = { view: 'running', type: 'design' }
+    const wrapper = mountList()
+    await flushPromises()
+
+    const typeSelect = wrapper.get('[data-testid="tasks-type-filter"]')
+    expect((typeSelect.element as HTMLSelectElement).value).toBe('design')
+    expect(typeSelect.findAll('option').map(opt => opt.attributes('value'))).not.toContain('all')
+
+    await typeSelect.trigger('change')
+    const selects = wrapper.findAllComponents({ name: 'ASelectStub' })
+    selects[2]!.vm.$emit('change', undefined)
+    await flushPromises()
+
+    expect(mocks.router.replace).toHaveBeenCalledWith({ query: { view: 'running' } })
   })
 })

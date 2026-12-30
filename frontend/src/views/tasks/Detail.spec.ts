@@ -446,6 +446,27 @@ describe('TaskDetail 版本级产物摘要与返回筛选 (U21)', () => {
     wrapper.unmount()
   })
 
+  it('从全局任务中心进入有项目归属任务时，URL 补全项目归属并保留 from 与筛选条件', async () => {
+    route.query = { from: '/tasks?view=running&q=vina' }
+    const wrapper = await mountWithTask(
+      makeTask({ status: 'success', project_id: 'project-9' })
+    )
+
+    expect(mocks.router.replace).toHaveBeenCalledWith({
+      path: '/projects/project-9/tasks/task-1',
+      query: { from: '/tasks?view=running&q=vina' }
+    })
+    expect(wrapper.get('[data-testid="task-detail-breadcrumb-list"]').attributes('href')).toBe(
+      '/tasks?view=running&q=vina'
+    )
+    expect(wrapper.get('[data-testid="task-detail-breadcrumb-list"]').text()).toBe(
+      'tasks.taskWorkspace.allTasks'
+    )
+    await wrapper.get('[data-testid="task-detail-back"]').trigger('click')
+    expect(mocks.router.push).toHaveBeenCalledWith('/tasks?view=running&q=vina')
+    wrapper.unmount()
+  })
+
   it('查看结果时把当前筛选条件一并带过去', async () => {
     route.query = { view: 'history', type: 'design' }
     const wrapper = await mountWithTask(

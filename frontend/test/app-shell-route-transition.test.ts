@@ -37,3 +37,17 @@ test('页面包裹层保留整屏高度，滚动与定位语义不变', () => {
   const source = readSource(shellPath)
   assert.match(source, /\.shell-route\s*\{[^}]*min-height:\s*100vh/, '包裹层需要 min-height: 100vh')
 })
+
+test('全局与项目任务列表共用 viewKey，切换项目不触发整页重挂', () => {
+  const routerSource = readSource('src/router/index.ts')
+  assert.match(
+    routerSource,
+    /name:\s*'ProjectTasks'[\s\S]*?meta:\s*\{[^}]*viewKey:\s*'task-list'/,
+    'ProjectTasks 应设置 viewKey: task-list'
+  )
+  assert.match(
+    routerSource,
+    /name:\s*'Tasks'[\s\S]*?meta:\s*\{[^}]*viewKey:\s*'task-list'/,
+    'Tasks 应设置 viewKey: task-list'
+  )
+})
