@@ -60,8 +60,8 @@ class LogSanitizer:
 
     # 敏感数据正则模式
     SENSITIVE_PATTERNS: List[tuple] = [
-        # 信用卡号 (16位数字)
-        (re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b"), "[CARD:***]"),
+        # 信用卡号 (16位数字；排除前后带十六进制/连字符的 UUID 片段，避免误伤全数字前缀)
+        (re.compile(r"(?<![0-9a-fA-F-])(?:\d{4}[-\s]?){3}\d{4}(?![0-9a-fA-F-])"), "[CARD:***]"),
         # 邮箱
         (re.compile(r"\b[\w.+-]+@[\w.-]+\.\w{2,}\b"), "[EMAIL:***]"),
         # 手机号 (中国)
