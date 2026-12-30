@@ -465,6 +465,23 @@ describe('WorkflowNodeRunPanel', () => {
     expect(wrapper.text()).not.toContain('请先选择真实工具再配置节点')
   })
 
+  it('工具目录加载失败时提示目录加载失败而非未选择工具', async () => {
+    const wrapper = mount(WorkflowNodeRunPanel, {
+      props: {
+        nodeId: 'rdkit-node',
+        selectedToolSlug: 'rdkit-properties',
+        availableTools: [],
+        toolsLoadError: true,
+        recommendedArtifacts: []
+      },
+      global: { plugins: [i18n], stubs }
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('工具目录加载失败')
+    expect(wrapper.text()).not.toContain('请先选择真实工具再配置节点')
+  })
+
   it('Tool Package v2 节点应显示标准 Artifact 输入区', async () => {
     mockToolPackageV2ToolDetail()
     const projectArtifact = {

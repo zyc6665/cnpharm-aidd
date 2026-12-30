@@ -286,7 +286,15 @@ function formatResourceProfileObject(obj: Record<string, unknown>): string {
   if (typeof obj.tier === 'string' && obj.tier) parts.push(obj.tier)
   if (obj.cpu != null && obj.cpu !== '') parts.push(`${obj.cpu} vCPU`)
   if (obj.memory_gb != null && obj.memory_gb !== '') parts.push(`${obj.memory_gb} GB`)
-  if (obj.gpu_required) parts.push('GPU')
+  const gpuCount = obj.gpu_count ?? obj['nvidia.com/gpu']
+  if (gpuCount != null && gpuCount !== '' && Number(gpuCount) > 0) {
+    parts.push(`${gpuCount} GPU`)
+  } else if (obj.gpu_required) {
+    parts.push('GPU')
+  }
+  if (obj.gpu_memory_gb != null && obj.gpu_memory_gb !== '' && Number(obj.gpu_memory_gb) > 0) {
+    parts.push(`${obj.gpu_memory_gb} GB VRAM`)
+  }
   return parts.join(' · ')
 }
 

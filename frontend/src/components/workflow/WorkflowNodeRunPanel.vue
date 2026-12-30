@@ -122,6 +122,7 @@
     projectId?: string | null
     selectedToolSlug?: string | null
     availableTools?: WorkflowAvailableTool[]
+    toolsLoadError?: boolean
     recommendedArtifacts?: WorkflowNodeArtifactRecommendation[]
   }>()
 
@@ -164,6 +165,9 @@
   })
 
   const emptyNodeDescription = computed(() => {
+    if (props.toolsLoadError && !selectedTool.value) {
+      return t('workflow.nodeRun.toolsLoadFailed')
+    }
     if (props.selectedToolSlug && (props.availableTools?.length ?? 0) > 0 && !selectedTool.value) {
       return t('workflow.nodeRun.toolUnavailable', { slug: props.selectedToolSlug })
     }
@@ -367,8 +371,11 @@
   watch(
     formState,
     () => {
-      // 当工具契约尚无参数字段（例如尚未重播新工具 schema）时，不覆盖预设已注入的默认草稿。
-      if (Object.keys(formState).length === 0) {
+      // 区分「schema 未加载/无参数字段」与「正常有字段」：
+      // 当 formState 为空且工具未加载或 schema 确实没有参数字段（或已有预设默认草稿）时，不覆盖草稿；
+      // 若需清空草稿应显式调用 resetForm()。
+      const schemaHasFields = Object.keys(flattenedSchema.value?.properties ?? {}).length > 0
+      if (Object.keys(formState).length === 0 && (!selectedTool.value || !schemaHasFields)) {
         return
       }
       workflowStore.setNodeFormDraft(props.nodeId, { ...formState })
