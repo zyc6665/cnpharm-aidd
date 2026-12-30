@@ -4141,6 +4141,7 @@ export default {
     searchPlaceholder: '搜索任务名称或ID...',
     filterByTool: '按工具筛选',
     filterByProject: '按项目筛选',
+    filterByType: '按类型筛选',
     allProjects: '全部项目',
     startDate: '开始日期',
     endDate: '结束日期',

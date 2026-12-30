@@ -110,6 +110,7 @@
           data-testid="tasks-project-filter"
           size="large"
           style="width: 200px"
+          allow-clear
           show-search
           option-filter-prop="label"
           :placeholder="t('tasks.filterByProject')"
@@ -130,21 +131,37 @@
           size="large"
           style="width: 200px"
           allow-clear
+          show-search
+          option-filter-prop="label"
           @change="handleToolChange"
         >
-          <a-select-option v-for="tool in toolOptions" :key="tool.id" :value="tool.id">
+          <a-select-option
+            v-for="tool in toolOptions"
+            :key="tool.id"
+            :value="tool.id"
+            :label="tool.name"
+          >
             {{ tool.name }}
           </a-select-option>
         </a-select>
         <a-select
-          v-model:value="taskType"
+          :value="selectedTaskTypeFilter"
           class="task-type-select"
           data-testid="tasks-type-filter"
           size="large"
           style="width: 200px"
+          allow-clear
+          show-search
+          option-filter-prop="label"
+          :placeholder="t('tasks.filterByType')"
           @change="handleTaskTypeChange"
         >
-          <a-select-option v-for="item in taskTypeOptions" :key="item.value" :value="item.value">
+          <a-select-option
+            v-for="item in taskTypeOptions"
+            :key="item.value"
+            :value="item.value"
+            :label="item.label"
+          >
             {{ item.label }}
           </a-select-option>
         </a-select>
@@ -443,12 +460,12 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     const fromParam = typeof route.params.projectId === 'string' ? route.params.projectId : undefined
     return fromParam || stringQueryParam(route.query.project_id)
   })
-  const selectedProjectFilter = computed(() => projectId.value || ALL_PROJECTS_FILTER_VALUE)
+  const selectedProjectFilter = computed(() => projectId.value || undefined)
+  const selectedTaskTypeFilter = computed(() =>
+    taskType.value && taskType.value !== 'all' ? taskType.value : undefined
+  )
   const projectFilterOptions = computed(() => {
-    const options = [
-      { value: ALL_PROJECTS_FILTER_VALUE, label: t('tasks.allProjects') },
-      ...projects.value.map(item => ({ value: item.id, label: item.name })),
-    ]
+    const options = projects.value.map(item => ({ value: item.id, label: item.name }))
     if (projectId.value && !options.some(option => option.value === projectId.value)) {
       options.push({
         value: projectId.value,
@@ -514,7 +531,6 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const toolOptions = computed(() => toolsStore.tools || [])
 
   const taskTypeOptions = computed(() => [
-    { value: 'all', label: t('tasks.taskType.all') },
     { value: 'design', label: t('tasks.taskType.design') },
     ...DESIGN_RUN_CATEGORIES.map(category => ({
       value: category.key,
@@ -711,11 +727,12 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     void fetchTasksAndCountsSafely()
   }
 
-  const handleTaskTypeChange = (value: string) => {
+  const handleTaskTypeChange = (value: unknown) => {
+    const nextType = typeof value === 'string' && value.trim() && value !== 'all' ? value.trim() : ''
     const query = { ...route.query }
     delete query.scope
-    if (value && value !== 'all') {
-      query.type = value
+    if (nextType) {
+      query.type = nextType
     } else {
       delete query.type
     }

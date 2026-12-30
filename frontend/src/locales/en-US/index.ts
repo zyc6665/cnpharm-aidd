@@ -4168,6 +4168,7 @@ export default {
     searchPlaceholder: 'Search task name or ID...',
     filterByTool: 'Filter by tool',
     filterByProject: 'Filter by project',
+    filterByType: 'Filter by type',
     allProjects: 'All projects',
     startDate: 'Start Date',
     endDate: 'End Date',

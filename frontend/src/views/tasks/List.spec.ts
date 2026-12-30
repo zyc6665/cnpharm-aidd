@@ -359,8 +359,8 @@ describe('TaskCenter List 最近已完成筛选', () => {
     await flushPromises()
 
     const select = wrapper.get('[data-testid="tasks-project-filter"]')
-    expect((select.element as HTMLSelectElement).value).toBe('all')
-    expect(select.findAll('option').map(opt => opt.text())).toEqual(['全部项目', '项目一', '项目二'])
+    expect((select.element as HTMLSelectElement).value).toBe('')
+    expect(select.findAll('option').map(opt => opt.text())).toEqual(['项目一', '项目二'])
 
     await select.setValue('project-2')
     expect(mocks.router.push).toHaveBeenCalledWith({
@@ -369,7 +369,7 @@ describe('TaskCenter List 最近已完成筛选', () => {
     })
   })
 
-  it('在项目任务列表内选择全部项目时切回 /tasks 并保留筛选 query', async () => {
+  it('在项目任务列表内清除项目筛选时切回 /tasks 并保留筛选 query', async () => {
     vi.mocked(listProjects).mockResolvedValue({
       data: {
         items: [{ id: 'project-1', name: '项目一' }],
@@ -383,10 +383,28 @@ describe('TaskCenter List 最近已完成筛选', () => {
     const select = wrapper.get('[data-testid="tasks-project-filter"]')
     expect((select.element as HTMLSelectElement).value).toBe('project-1')
 
-    await select.setValue('all')
+    wrapper.findComponent({ name: 'ASelectStub' }).vm.$emit('change', undefined)
+    await flushPromises()
     expect(mocks.router.push).toHaveBeenCalledWith({
       path: '/tasks',
       query: { view: 'history' },
     })
+  })
+
+  it('类型筛选未选时为空占位，清除后移除 type 参数', async () => {
+    mocks.route.query = { view: 'running', type: 'design' }
+    const wrapper = mountList()
+    await flushPromises()
+
+    const typeSelect = wrapper.get('[data-testid="tasks-type-filter"]')
+    expect((typeSelect.element as HTMLSelectElement).value).toBe('design')
+    expect(typeSelect.findAll('option').map(opt => opt.attributes('value'))).not.toContain('all')
+
+    await typeSelect.trigger('change')
+    const selects = wrapper.findAllComponents({ name: 'ASelectStub' })
+    selects[2]!.vm.$emit('change', undefined)
+    await flushPromises()
+
+    expect(mocks.router.replace).toHaveBeenCalledWith({ query: { view: 'running' } })
   })
 })
