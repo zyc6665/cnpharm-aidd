@@ -1,9 +1,10 @@
 import { resolveToolchainSlug } from '@/domain/tools/toolchain'
+import { formatProjectArtifactDisplay } from '@/domain/tools'
 import { parseServerDate } from '@/utils/datetime'
 import { computed, ref, watch, type ComputedRef } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
-import { getTaskDetail } from '@/api/tasks'
+import { getTaskDetail, getTaskList } from '@/api/tasks'
 import { getAllProjectArtifacts, uploadProjectArtifact } from '@/api/artifacts'
 import { uploadFile } from '@/api/files'
 import type { WorkflowDefinitionPayload } from '@/api/workflows'
@@ -154,6 +155,7 @@ export function useWorkflowPersistence(input: {
   const workflowRunInputSelections = ref<Record<string, string | undefined>>({})
   const uploadedInputFileNames = ref<Record<string, string | undefined>>({})
   const projectWorkflowArtifacts = ref<TypedArtifact[]>([])
+  const projectTaskNameById = ref<Record<string, string>>({})
   const projectWorkflowArtifactsLoading = ref(false)
   const uploadingWorkflowInputKey = ref<string | null>(null)
   const workflowRunAutoSyncTimer = ref<number | null>(null)
@@ -239,7 +241,15 @@ export function useWorkflowPersistence(input: {
           .filter(artifact => isProjectArtifactUsableForInput(artifact, semanticType))
           .map(artifact => ({
             value: `artifact_version:${artifact.latest_version.id}`,
-            label: formatProjectArtifactOptionLabel(artifact, persistenceLabels.value)
+            label: formatProjectArtifactDisplay(artifact, {
+              taskNameById: projectTaskNameById.value,
+              labels: {
+                receptorPdbqt: persistenceLabels.value.artifactRoleReceptorPdbqt,
+                preparedPdb: persistenceLabels.value.artifactRolePreparedPdb,
+                uploaded: persistenceLabels.value.artifactRoleUpload,
+                taskPrefix: persistenceLabels.value.artifactRoleTask
+              }
+            }).searchLabel
           }))
       } else {
         accumulator[semanticType] = artifactsStore.items
@@ -259,8 +269,34 @@ export function useWorkflowPersistence(input: {
     const currentProjectId = projectId?.value
     if (!currentProjectId || !userStore.isLoggedIn) {
       projectWorkflowArtifacts.value = []
+      projectTaskNameById.value = {}
       projectWorkflowArtifactsLoading.value = false
       return
+    }
+
+    try {
+      const maybeTasks = typeof getTaskList === 'function'
+        ? getTaskList({ project_id: currentProjectId, page: 1, page_size: 100 })
+        : undefined
+      if (maybeTasks && typeof maybeTasks.then === 'function') {
+        void maybeTasks
+          .then(res => {
+            if (requestId !== artifactRequestId) return
+            const nextMap: Record<string, string> = {}
+            for (const task of res?.data?.items ?? []) {
+              const title = (task.name || '').trim()
+              if (task.id && title) {
+                nextMap[task.id] = title
+              }
+            }
+            projectTaskNameById.value = nextMap
+          })
+          .catch(() => {
+            // Task names are optional display enrichment.
+          })
+      }
+    } catch {
+      // Task names are optional display enrichment.
     }
 
     projectWorkflowArtifactsLoading.value = true
@@ -1155,32 +1191,6 @@ function proteinArtifactPreferenceRank(artifact: TypedArtifact): number {
   if (roles.has('receptor_pdbqt')) return 2
   if (roles.has('prepared_pdb')) return 1
   return 0
-}
-
-function formatProjectArtifactOptionLabel(
-  artifact: TypedArtifact,
-  labels: WorkflowPersistenceLabels
-): string {
-  const version = artifact.latest_version
-  const parts = [`${artifact.name} · v${version.version}`]
-  if (version.filename && version.filename !== artifact.name) {
-    parts.push(version.filename)
-  }
-  const roles = new Set((version.files ?? []).map(file => file.role).filter(Boolean))
-  if (roles.has('receptor_pdbqt')) {
-    parts.push(labels.artifactRoleReceptorPdbqt ?? 'receptor_pdbqt')
-  } else if (roles.has('prepared_pdb')) {
-    parts.push(labels.artifactRolePreparedPdb ?? 'prepared_pdb')
-  } else if (!version.source_task_id) {
-    parts.push(labels.artifactRoleUpload ?? 'upload')
-  }
-  if (version.source_task_id) {
-    const shortId = version.source_task_id.slice(0, 8)
-    parts.push(labels.artifactRoleTask ? labels.artifactRoleTask(shortId) : `#${shortId}`)
-  } else if (artifact.updated_at) {
-    parts.push(artifact.updated_at.slice(0, 10))
-  }
-  return parts.join(' · ')
 }
 
 function isProjectArtifactUsableForInput(artifact: TypedArtifact, semanticType: string): boolean {
