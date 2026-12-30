@@ -207,4 +207,17 @@ describe('WorkflowToolPalette', () => {
     expect(wrapper.text()).not.toContain('category:admet_prediction')
     expect(wrapper.text()).not.toContain('category:docking')
   })
+
+  it('能力族 slug 直接作为分组键时不泄露英文 sublabel', () => {
+    const wrapper = mountPalette([
+      {
+        slug: 'gnina-docking',
+        name: 'GNINA',
+        capability: 'docking',
+      },
+    ])
+
+    expect(wrapper.find('.sidebar-tool-group-title').text()).toBe('分子对接')
+    expect(wrapper.find('.sidebar-tool-group-key').exists()).toBe(false)
+  })
 })

@@ -1389,6 +1389,7 @@ def _run_rdkit_properties_tool(
         "filtered_in_count": metadata["filtered_in_count"],
         "filtered_out_count": metadata["filtered_out_count"],
         "filter_rules": metadata["filter_rules"],
+        "warnings": metadata["warnings"],
         "backend_name": metadata["backend_name"],
         "backend_version": metadata["backend_version"],
     }
@@ -1499,10 +1500,15 @@ def _parse_optional_float_param(params: dict[str, Any], key: str) -> float | Non
         raise ValidationException(f"RDKit properties 参数 {key} 必须为数字") from exc
 
 
-def _resolve_rdkit_filter_rules(filter_params: dict[str, Any] | None) -> tuple[bool, dict[str, float]]:
+_RDKIT_INTEGER_FILTER_KEYS = {"max_hbd", "max_hba", "max_lipinski_violations"}
+
+
+def _resolve_rdkit_filter_rules(
+    filter_params: dict[str, Any] | None,
+) -> tuple[bool, dict[str, float | int]]:
     params = filter_params if isinstance(filter_params, dict) else {}
     enabled = bool(params.get("enable_filter", False))
-    rules: dict[str, float] = {}
+    rules: dict[str, float | int] = {}
     if not enabled:
         return False, rules
     for key in (
@@ -1517,31 +1523,38 @@ def _resolve_rdkit_filter_rules(filter_params: dict[str, Any] | None) -> tuple[b
     ):
         value = _parse_optional_float_param(params, key)
         if value is not None:
-            rules[key] = value
+            if key in _RDKIT_INTEGER_FILTER_KEYS and value.is_integer():
+                rules[key] = int(value)
+            else:
+                rules[key] = value
     return True, rules
 
 
-def _passes_rdkit_filter_rules(descriptors: dict[str, float | int], rules: dict[str, float]) -> bool:
-    mw = float(descriptors["molecular_weight"])
-    if "min_mw" in rules and mw < rules["min_mw"]:
-        return False
-    if "max_mw" in rules and mw > rules["max_mw"]:
-        return False
-    if "max_logp" in rules and float(descriptors["logp"]) > rules["max_logp"]:
-        return False
-    if "max_tpsa" in rules and float(descriptors["tpsa"]) > rules["max_tpsa"]:
-        return False
-    if "max_hbd" in rules and float(descriptors["hbd"]) > rules["max_hbd"]:
-        return False
-    if "max_hba" in rules and float(descriptors["hba"]) > rules["max_hba"]:
-        return False
-    if "min_qed" in rules and float(descriptors["qed"]) < rules["min_qed"]:
-        return False
-    if (
-        "max_lipinski_violations" in rules
-        and float(descriptors["lipinski_violations"]) > rules["max_lipinski_violations"]
-    ):
-        return False
+def _passes_rdkit_filter_rules(
+    descriptors: dict[str, float | int], rules: dict[str, float | int]
+) -> bool:
+    checks = (
+        ("min_mw", "molecular_weight", "min"),
+        ("max_mw", "molecular_weight", "max"),
+        ("max_logp", "logp", "max"),
+        ("max_tpsa", "tpsa", "max"),
+        ("max_hbd", "hbd", "max"),
+        ("max_hba", "hba", "max"),
+        ("min_qed", "qed", "min"),
+        ("max_lipinski_violations", "lipinski_violations", "max"),
+    )
+    for rule_key, desc_key, mode in checks:
+        if rule_key not in rules:
+            continue
+        raw_value = descriptors.get(desc_key)
+        if raw_value is None:
+            continue
+        value = float(raw_value)
+        limit = float(rules[rule_key])
+        if mode == "min" and value < limit:
+            return False
+        if mode == "max" and value > limit:
+            return False
     return True
 
 
@@ -1601,6 +1614,16 @@ def _rdkit_properties_csv_content(
         output_row["rdkit_status"] = "ok"
         writer.writerow(output_row)
 
+    warnings: list[str] = []
+    if filter_enabled and not filter_rules:
+        warnings.append(
+            "已开启理化性质筛选但未设置任何阈值：已丢弃非法 SMILES，其余有效分子全部保留"
+        )
+    if filter_enabled and filtered_in_count == 0:
+        warnings.append(
+            "所有分子均未通过理化阈值筛选，输出表格仅含表头；请适当放宽筛选阈值后重试"
+        )
+
     metadata = {
         "molecule_id_field": molecule_id_column,
         "smiles_field": smiles_column,
@@ -1611,6 +1634,7 @@ def _rdkit_properties_csv_content(
         "filtered_in_count": filtered_in_count,
         "filtered_out_count": filtered_out_count,
         "filter_rules": filter_rules,
+        "warnings": warnings,
         "property_columns": list(_RDKIT_PROPERTY_COLUMNS),
         "backend_name": str(backend.name),
         "backend_version": str(backend.version),

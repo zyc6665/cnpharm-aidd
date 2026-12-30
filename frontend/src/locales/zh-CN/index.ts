@@ -592,6 +592,7 @@ export default {
       reset: '重置',
       selectToolFirst: '请先选择真实工具再配置节点',
       toolUnavailable: '当前工具「{slug}」尚未发布或暂不可用，无法加载参数表单',
+      toolsLoadFailed: '工具目录加载失败，请刷新页面或检查登录后重试',
       standardArtifactDescription: '标准产物类型：{artifactType}',
       upstreamNodeFallback: '上游节点'
     },
