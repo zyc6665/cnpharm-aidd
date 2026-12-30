@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildCurrentTaskListFromPath,
   buildTaskArtifactOutputs,
   buildTaskLineageLink,
   buildTaskListReturnPath,
   buildTaskResultDetailLink,
+  isGlobalTaskListPath,
   isSafeTaskListPath,
   pickTaskListFilterQuery,
   summarizeTaskArtifactOutputs
@@ -139,6 +141,31 @@ describe('task list return path', () => {
     expect(
       pickTaskListFilterQuery({ view: 'history', q: 'abc', foo: 'bar', from: '/tasks?view=history' })
     ).toEqual({ view: 'history', q: 'abc', from: '/tasks?view=history' })
+  })
+
+  it('isGlobalTaskListPath 区分全局任务中心与项目内任务列表', () => {
+    expect(isGlobalTaskListPath('/tasks')).toBe(true)
+    expect(isGlobalTaskListPath('/tasks?view=running&q=vina')).toBe(true)
+    expect(isGlobalTaskListPath('/projects/p1/tasks')).toBe(false)
+    expect(isGlobalTaskListPath('/projects/p1/tasks?view=running')).toBe(false)
+    expect(isGlobalTaskListPath('https://evil.example/tasks')).toBe(false)
+  })
+
+  it('buildCurrentTaskListFromPath 仅保留合法列表路径与筛选参数，不嵌套 from', () => {
+    expect(
+      buildCurrentTaskListFromPath({
+        path: '/tasks',
+        query: { view: 'running', q: 'vina', from: '/tasks?old=1', extra: 'drop' },
+        fallbackPath: '/tasks'
+      })
+    ).toBe('/tasks?view=running&q=vina')
+    expect(
+      buildCurrentTaskListFromPath({
+        path: '/projects/p1/tasks',
+        query: {},
+        fallbackPath: '/tasks'
+      })
+    ).toBe('/projects/p1/tasks')
   })
 })
 

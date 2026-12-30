@@ -4106,6 +4106,11 @@ export default {
     taskDetail: 'Task Detail',
     taskWorkspace: {
       backToCenter: 'Back to Task Center',
+      backToAllTasks: 'Back to all tasks',
+      backToProjectTasks: 'Back to project tasks',
+      viewAllTasks: 'View all tasks',
+      allTasks: 'All Tasks',
+      projectTasks: 'Project Tasks',
       backToProject: 'Back to project',
       views: 'Switch task view',
       detail: 'Task Detail',
@@ -4162,6 +4167,8 @@ export default {
     // Filters
     searchPlaceholder: 'Search task name or ID...',
     filterByTool: 'Filter by tool',
+    filterByProject: 'Filter by project',
+    allProjects: 'All projects',
     startDate: 'Start Date',
     endDate: 'End Date',
     workflowScope: {

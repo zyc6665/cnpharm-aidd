@@ -8,8 +8,8 @@
           <router-link to="/">{{ t('common.home') }}</router-link>
         </a-breadcrumb-item>
         <a-breadcrumb-item>
-          <router-link :to="taskListReturnPath">
-            {{ t('tasks.title') }}
+          <router-link :to="taskListReturnPath" data-testid="task-detail-breadcrumb-list">
+            {{ taskListReturnLabel }}
           </router-link>
         </a-breadcrumb-item>
         <a-breadcrumb-item>{{ task?.name || task?.tool?.name || t('tasks.taskDetail') }}</a-breadcrumb-item>
@@ -490,6 +490,7 @@ import { resolveTaskResultPath } from '@/domain/design/runs'
 import { hasTaskOutputSummaryContent } from '@/domain/tasks/output-summary'
 import {
   buildTaskListReturnPath,
+  isGlobalTaskListPath,
   pickTaskListFilterQuery,
   readHistoryBackPath
 } from '@/domain/artifacts/task-links'
@@ -568,6 +569,15 @@ const taskListReturnPath = computed(() =>
     historyBack: readHistoryBackPath()
   })
 )
+const taskListReturnLabel = computed(() => {
+  if (isGlobalTaskListPath(taskListReturnPath.value)) {
+    return t('tasks.taskWorkspace.allTasks')
+  }
+  if (effectiveProjectId.value) {
+    return t('tasks.taskWorkspace.projectTasks')
+  }
+  return t('tasks.title')
+})
 
 // 只有存在「独立结果页」的任务才显示运行结果入口；结构/口袋预测返回 null。
 const taskResultPath = computed(() =>
@@ -656,8 +666,10 @@ watch(
       return
     }
     if (typeof router.replace === 'function') {
+      const path = `/projects/${encodeURIComponent(taskProjectId)}/tasks/${encodeURIComponent(taskId.value)}`
+      const preserved = pickTaskListFilterQuery(route.query as Record<string, unknown>)
       void router.replace(
-        `/projects/${encodeURIComponent(taskProjectId)}/tasks/${encodeURIComponent(taskId.value)}`
+        Object.keys(preserved).length ? { path, query: preserved } : path
       )
     }
   },

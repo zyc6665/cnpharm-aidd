@@ -4,8 +4,13 @@ import { addCandidateSetItems, createCandidate, createCandidateSet } from '@/api
 import { uploadMoleculeHandoff } from '@/domain/molecules/result-handoff'
 import ScreenResult from './ScreenResult.vue'
 
-const { push, loadMoleculeTable, getTaskDetail } = vi.hoisted(() => ({ push: vi.fn(), loadMoleculeTable: vi.fn(), getTaskDetail: vi.fn() }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'task-1' }, query: {}, fullPath: '/screening/task-1/result' }), useRouter: () => ({ push }) }))
+const { push, mockRoute, loadMoleculeTable, getTaskDetail } = vi.hoisted(() => ({
+  push: vi.fn(),
+  mockRoute: { params: { id: 'task-1' }, query: {} as Record<string, unknown>, fullPath: '/screening/task-1/result' },
+  loadMoleculeTable: vi.fn(),
+  getTaskDetail: vi.fn(),
+}))
+vi.mock('vue-router', () => ({ useRoute: () => mockRoute, useRouter: () => ({ push }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: object) => params ? `${key} ${JSON.stringify(params)}` : key }) }))
 vi.mock('@/views/predict/molecule-table', () => ({ loadMoleculeTable }))
 vi.mock('@/api/tasks', () => ({ getTaskDetail }))
@@ -331,6 +336,32 @@ describe('ScreenResult', () => {
     expect(push).toHaveBeenCalledWith({ path: '/screen', query: { project_id: 'p1' } })
     await empty.get(byTestId('screen-empty-view-task')).trigger('click')
     expect(push).toHaveBeenCalledWith('/tasks/task-1')
+  })
+
+  it('preserves query.from when returning from empty screening result to task detail', async () => {
+    mockRoute.query = { from: '/tasks?view=all&q=vina' }
+    mockRows([])
+    getTaskDetail.mockResolvedValue({ data: { id: 'task-1', project_id: 'p1', status: 'success' } })
+    const wrapper = mount(ScreenResult, {
+      global: {
+        stubs: {
+          ...stubs,
+          'a-button': {
+            props: ['disabled'],
+            emits: ['click'],
+            template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get(byTestId('screen-empty-view-task')).trigger('click')
+    expect(push).toHaveBeenCalledWith({
+      path: '/tasks/task-1',
+      query: { from: '/tasks?view=all&q=vina' },
+    })
+    mockRoute.query = {}
   })
 
   it('renders 3D pharmacophore columns with numeric sorting and stage tags', async () => {

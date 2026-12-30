@@ -105,6 +105,26 @@
           @search="handleSearch"
         />
         <a-select
+          :value="selectedProjectFilter"
+          class="task-project-select"
+          data-testid="tasks-project-filter"
+          size="large"
+          style="width: 200px"
+          show-search
+          option-filter-prop="label"
+          :placeholder="t('tasks.filterByProject')"
+          @change="handleProjectChange"
+        >
+          <a-select-option
+            v-for="item in projectFilterOptions"
+            :key="item.value"
+            :value="item.value"
+            :label="item.label"
+          >
+            {{ item.label }}
+          </a-select-option>
+        </a-select>
+        <a-select
           v-model:value="selectedTool"
           :placeholder="t('tasks.filterByTool')"
           size="large"
@@ -390,6 +410,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     DESIGN_RUN_CATEGORIES,
     resolveTaskResultPath,
   } from '@/domain/design/runs'
+  import { buildCurrentTaskListFromPath } from '@/domain/artifacts/task-links'
   import type { Task, TaskStatus } from '@/types/models'
   import type { ProjectRole, ResearchProject } from '@/types/projects'
 
@@ -414,12 +435,37 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const pageSize = ref(10)
   const refreshing = ref(false)
   const autoRefresh = ref(true)
+  const ALL_PROJECTS_FILTER_VALUE = 'all'
   const project = ref<ResearchProject | null>(null)
+  const projects = ref<ResearchProject[]>([])
   const projectNames = ref<Record<string, string>>({})
   const projectId = computed(() => {
     const fromParam = typeof route.params.projectId === 'string' ? route.params.projectId : undefined
     return fromParam || stringQueryParam(route.query.project_id)
   })
+  const selectedProjectFilter = computed(() => projectId.value || ALL_PROJECTS_FILTER_VALUE)
+  const projectFilterOptions = computed(() => {
+    const options = [
+      { value: ALL_PROJECTS_FILTER_VALUE, label: t('tasks.allProjects') },
+      ...projects.value.map(item => ({ value: item.id, label: item.name })),
+    ]
+    if (projectId.value && !options.some(option => option.value === projectId.value)) {
+      options.push({
+        value: projectId.value,
+        label: project.value?.name || projectNames.value[projectId.value] || projectId.value,
+      })
+    }
+    return options
+  })
+  const currentListFromPath = computed(() =>
+    buildCurrentTaskListFromPath({
+      path: route.path,
+      query: (route.query ?? {}) as Record<string, unknown>,
+      fallbackPath: projectId.value
+        ? `/projects/${encodeURIComponent(projectId.value)}/tasks`
+        : '/tasks',
+    })
+  )
   const workflowRunId = computed(() => stringQueryParam(route.query.workflow_run_id))
   const workflowDefinitionId = computed(() => stringQueryParam(route.query.workflow_definition_id))
   const workflowNodeId = computed(() => stringQueryParam(route.query.workflow_node_id))
@@ -577,15 +623,25 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const fetchProjectContextSafely = async () => {
     if (!projectId.value) {
       project.value = null
+    }
+
+    if (!projects.value.length || !projectId.value) {
       try {
         const response = await listProjects()
+        const items = response.data.items ?? []
+        projects.value = items
         projectNames.value = Object.fromEntries(
-          (response.data.items ?? []).map((item) => [item.id, item.name])
+          items.map((item) => [item.id, item.name])
         )
       } catch (error) {
-        projectNames.value = {}
+        if (!projectId.value) {
+          projectNames.value = {}
+        }
         console.warn('[TaskCenter] Failed to load project names', error)
       }
+    }
+
+    if (!projectId.value) {
       return
     }
 
@@ -632,6 +688,22 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const handleSearch = () => {
     currentPage.value = 1
     void fetchTasksAndCountsSafely()
+  }
+
+  const handleProjectChange = (value: unknown) => {
+    const nextProjectId =
+      typeof value === 'string' && value.trim() && value !== ALL_PROJECTS_FILTER_VALUE
+        ? value.trim()
+        : undefined
+    if (nextProjectId === projectId.value) {
+      return
+    }
+    const query = { ...route.query }
+    delete query.project_id
+    const targetPath = nextProjectId
+      ? `/projects/${encodeURIComponent(nextProjectId)}/tasks`
+      : '/tasks'
+    void router.push({ path: targetPath, query })
   }
 
   const handleToolChange = () => {
@@ -715,11 +787,10 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   }
 
   const goToDetail = (id: string) => {
-    if (projectId.value) {
-      router.push(`/projects/${encodeURIComponent(projectId.value)}/tasks/${encodeURIComponent(id)}`)
-      return
-    }
-    router.push(`/tasks/${id}`)
+    const path = projectId.value
+      ? `/projects/${encodeURIComponent(projectId.value)}/tasks/${encodeURIComponent(id)}`
+      : `/tasks/${id}`
+    router.push({ path, query: { from: currentListFromPath.value } })
   }
 
   const taskResultPath = (task: Task): string | null =>
@@ -728,7 +799,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   const goToResult = (task: Task) => {
     const path = taskResultPath(task)
     if (path) {
-      router.push(path)
+      router.push({ path, query: { from: currentListFromPath.value } })
     }
   }
 

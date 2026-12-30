@@ -19,7 +19,7 @@
             data-testid="task-result-back-list"
             @click="goBackToList"
           >
-            ← {{ t('tasks.taskOutputs.backToList') }}
+            ← {{ taskListReturnLabel }}
           </button>
         </div>
         <StructureTaskResult
@@ -110,6 +110,7 @@
   import { resolveTaskResultKind } from '@/domain/tasks/result'
   import {
     buildTaskListReturnPath,
+    isGlobalTaskListPath,
     pickTaskListFilterQuery,
     readHistoryBackPath
   } from '@/domain/artifacts/task-links'
@@ -168,6 +169,15 @@
       fallbackPath: pid ? `/projects/${encodeURIComponent(pid)}/tasks` : '/tasks',
       historyBack: readHistoryBackPath()
     })
+  })
+  const taskListReturnLabel = computed(() => {
+    if (isGlobalTaskListPath(taskListReturnPath.value)) {
+      return t('tasks.taskWorkspace.backToAllTasks')
+    }
+    if (effectiveProjectId.value) {
+      return t('tasks.taskWorkspace.backToProjectTasks')
+    }
+    return t('tasks.taskOutputs.backToList')
   })
 
   async function loadOutputs(targetTaskId: string, statusKey = ''): Promise<void> {
