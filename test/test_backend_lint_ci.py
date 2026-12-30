@@ -39,6 +39,7 @@ def test_backend_test_job_gates_on_lint():
     job = workflow["jobs"]["backend-test"]
 
     assert job["needs"] == "backend-lint"
+    assert "backend" in (workflow["jobs"]["backend-lint"].get("outputs") or {})
     assert any("python -m pytest test/" in command for command in _commands(job))
 
 
@@ -79,11 +80,13 @@ def test_required_status_check_jobs_have_no_job_level_if():
         "部署配置校验",
         "文档链接检查",
     }
+    jobs = _workflow()["jobs"]
     jobs_by_name = {
         job.get("name"): (job_key, job)
-        for job_key, job in _workflow()["jobs"].items()
+        for job_key, job in jobs.items()
     }
 
+    assert len(jobs_by_name) == len(jobs), "存在重名的 CI 作业 display name，会导致 dict 映射静默覆盖"
     missing = required_names - jobs_by_name.keys()
     assert not missing, f"缺少分支保护必需检查作业: {sorted(missing)}"
 
