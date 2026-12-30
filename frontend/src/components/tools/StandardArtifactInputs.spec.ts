@@ -170,6 +170,8 @@ describe('StandardArtifactInputs', () => {
           makeArtifact(),
           makeArtifact({
             id: 'artifact-2',
+            artifact_type: 'protein_structure',
+            standard_type: 'protein_structure',
             semantic_type: 'protein_structure@1',
             latest_version: { ...makeArtifact().latest_version, id: 'version-2' },
           }),

@@ -1574,6 +1574,12 @@ export default {
     fileSourceArtifact: 'My Artifacts',
     selectArtifact: 'Select Artifact',
     selectProjectArtifact: 'Select a project file',
+    artifactOption: {
+      receptorPdbqt: 'has receptor_pdbqt',
+      preparedPdb: 'has prepared_pdb',
+      uploaded: 'uploaded',
+      taskPrefix: 'task {id}',
+    },
     chooseProjectForArtifacts:
       'No project is bound, so only local upload is available. Select a project to reuse its artifacts directly.',
     projectContext: 'Project context',

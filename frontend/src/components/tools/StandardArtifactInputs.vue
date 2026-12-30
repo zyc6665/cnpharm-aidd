@@ -59,13 +59,11 @@
                 v-for="artifact in compatibleArtifacts(slot)"
                 :key="artifact.id"
                 :value="artifact.id"
-                :label="formatStandardArtifactLabel(artifact)"
+                :label="artifactDisplay(artifact).searchLabel"
               >
                 <div class="standard-artifact-option">
-                  <span>{{ artifact.name || artifact.latest_version.filename }}</span>
-                  <small>
-                    {{ artifact.latest_version.filename }} · v{{ artifact.latest_version.version }}
-                  </small>
+                  <span>{{ artifactDisplay(artifact).primary }}</span>
+                  <small>{{ artifactDisplay(artifact).meta }}</small>
                 </div>
               </a-select-option>
             </a-select>
@@ -194,12 +192,13 @@
   import type { ArtifactVersion, TypedArtifact } from '@/types/artifacts'
   import type { FileUploadResponse } from '@/types/models'
   import * as artifactsApi from '@/api/artifacts'
+  import * as tasksApi from '@/api/tasks'
   import {
     evaluateArtifactVersionEligibility,
     filterCompatibleProjectArtifacts,
     findArtifactVersion,
+    formatProjectArtifactDisplay,
     formatSourceTaskShortId,
-    formatStandardArtifactLabel,
     getArtifactLatestVersion,
     getStandardArtifactTypeLabelKey,
     getStandardInputAccept,
@@ -263,6 +262,7 @@
 
   const slotSelections = reactive<Record<string, SlotVersionSelection | undefined>>({})
   const loadedArtifacts = ref<TypedArtifact[]>([])
+  const taskNameById = ref<Record<string, string>>({})
   const versionsLoading = ref(false)
   const prefillBlocked = ref<{ reasons: ArtifactVersionEligibilityReason[] } | null>(null)
   let versionsLoadSeq = 0
@@ -296,9 +296,37 @@
     async (projectId) => {
       const seq = ++versionsLoadSeq
       loadedArtifacts.value = []
+      taskNameById.value = {}
       if (!projectId) {
         versionsLoading.value = false
         return
+      }
+      let taskLoader: unknown
+      try {
+        taskLoader = (tasksApi as Record<string, unknown>).getTaskList
+      } catch {
+        taskLoader = undefined
+      }
+      if (typeof taskLoader === 'function') {
+        void (taskLoader as typeof tasksApi.getTaskList)({
+          project_id: projectId,
+          page: 1,
+          page_size: 100,
+        })
+          .then((res) => {
+            if (seq !== versionsLoadSeq) return
+            const nextMap: Record<string, string> = {}
+            for (const task of res?.data?.items ?? []) {
+              const title = (task.name || '').trim()
+              if (task.id && title) {
+                nextMap[task.id] = title
+              }
+            }
+            taskNameById.value = nextMap
+          })
+          .catch(() => {
+            // Task names are optional display enrichment.
+          })
       }
       let loader: unknown
       try {
@@ -392,6 +420,20 @@
       emit('clear-example', slotName)
     }
     emit('update-upload-list', slotName, files)
+  }
+
+  const artifactDisplayLabels = computed(() => ({
+    receptorPdbqt: t('tools.artifactOption.receptorPdbqt'),
+    preparedPdb: t('tools.artifactOption.preparedPdb'),
+    uploaded: t('tools.artifactOption.uploaded'),
+    taskPrefix: (id: string) => t('tools.artifactOption.taskPrefix', { id }),
+  }))
+
+  function artifactDisplay(artifact: TypedArtifact) {
+    return formatProjectArtifactDisplay(artifact, {
+      taskNameById: taskNameById.value,
+      labels: artifactDisplayLabels.value,
+    })
   }
 
   const compatibleArtifacts = (slot: StandardArtifactInputSlot) => {

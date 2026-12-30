@@ -24,10 +24,14 @@ export const WORKFLOW_ARTIFACT_SEMANTIC_ALIASES = {
   protein_structure: 'protein_structure@1',
   pocket_pdb: 'binding_pocket@1',
   pocket_structure: 'binding_pocket@1',
+  binding_pocket: 'binding_pocket@1',
   generated_ligand: 'ligand_structure@1',
   ligand_pdb: 'ligand_structure@1',
+  ligand_structure: 'ligand_structure@1',
   smiles_csv: 'molecule_table@1',
-  ranking_csv: 'molecule_table@1'
+  ranking_csv: 'molecule_table@1',
+  molecule_table: 'molecule_table@1',
+  run_report: 'run_report@1'
 } as const satisfies Readonly<Record<string, WorkflowArtifactSemanticType>>
 
 const STANDARD_ARTIFACT_REF_PATTERN = /^[a-z][a-z0-9_]*@\d+$/
