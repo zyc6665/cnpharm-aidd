@@ -346,8 +346,6 @@ export default {
       moreActions: '更多'
     },
     viewMode: {
-      guided: '向导运行',
-      canvas: '画布编排',
       switchToCanvas: '切换到画布编排（高级）',
       switchToGuided: '返回三步向导'
     },
@@ -383,7 +381,6 @@ export default {
     },
     statusSummary: {
       ready: '可运行',
-      blocked: '阻塞',
       running: '运行中',
       completed: '完成',
       failed: '失败'
