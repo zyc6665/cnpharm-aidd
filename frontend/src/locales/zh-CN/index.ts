@@ -1570,6 +1570,12 @@ export default {
     fileSourceArtifact: '我的产物',
     selectArtifact: '选择历史产物',
     selectProjectArtifact: '选择项目中的文件',
+    artifactOption: {
+      receptorPdbqt: '含 receptor_pdbqt',
+      preparedPdb: '含 prepared_pdb',
+      uploaded: '原始上传',
+      taskPrefix: '任务 {id}',
+    },
     chooseProjectForArtifacts: '当前未绑定项目，只能本地上传。选择项目后可直接复用项目中的产物。',
     projectContext: '项目上下文',
     projectContextPlaceholder: '选择项目（可选）',
