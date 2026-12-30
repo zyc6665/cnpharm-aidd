@@ -119,8 +119,7 @@ jobs:
   backend-test:
     name: 后端测试
     runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    needs: backend-lint
     steps:
       - uses: actions/checkout@v4
 
