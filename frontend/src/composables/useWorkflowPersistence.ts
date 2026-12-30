@@ -69,6 +69,10 @@ export interface WorkflowPersistenceLabels {
   discardUnsavedConfirm: string
   discardUnsavedCancel: string
   missingInputs: (inputs: string[]) => string
+  artifactRoleReceptorPdbqt?: string
+  artifactRolePreparedPdb?: string
+  artifactRoleUpload?: string
+  artifactRoleTask?: (id: string) => string
 }
 
 const DEFAULT_WORKFLOW_PERSISTENCE_LABELS: WorkflowPersistenceLabels = {
@@ -208,7 +212,7 @@ export function useWorkflowPersistence(input: {
           .filter(artifact => isProjectArtifactUsableForInput(artifact, semanticType))
           .map(artifact => ({
             value: `artifact_version:${artifact.latest_version.id}`,
-            label: `${artifact.name} · v${artifact.latest_version.version}`
+            label: formatProjectArtifactOptionLabel(artifact, persistenceLabels.value)
           }))
       } else {
         accumulator[semanticType] = artifactsStore.items
@@ -490,7 +494,13 @@ export function useWorkflowPersistence(input: {
       if (projectId?.value) {
         const artifact = [...projectWorkflowArtifacts.value]
           .filter(item => isProjectArtifactUsableForInput(item, semanticType))
-          .sort((left, right) => right.updated_at.localeCompare(left.updated_at))[0]
+          .sort((left, right) => {
+            if (normalizeWorkflowSemanticType(semanticType) === 'protein_structure@1') {
+              const rankDiff = proteinArtifactPreferenceRank(right) - proteinArtifactPreferenceRank(left)
+              if (rankDiff !== 0) return rankDiff
+            }
+            return right.updated_at.localeCompare(left.updated_at)
+          })[0]
         nextSelections[semanticType] = artifact
           ? `artifact_version:${artifact.latest_version.id}`
           : undefined
@@ -1111,6 +1121,39 @@ function resolveWorkflowNodePosition(node: WorkflowDefinitionNode) {
 
 function resolveWorkflowEdgeId(edgeId: unknown, index: number): string {
   return typeof edgeId === 'string' && edgeId ? edgeId : `edge-${index}`
+}
+
+function proteinArtifactPreferenceRank(artifact: TypedArtifact): number {
+  const roles = new Set((artifact.latest_version?.files ?? []).map(file => file.role))
+  if (roles.has('receptor_pdbqt')) return 2
+  if (roles.has('prepared_pdb')) return 1
+  return 0
+}
+
+function formatProjectArtifactOptionLabel(
+  artifact: TypedArtifact,
+  labels: WorkflowPersistenceLabels
+): string {
+  const version = artifact.latest_version
+  const parts = [`${artifact.name} · v${version.version}`]
+  if (version.filename && version.filename !== artifact.name) {
+    parts.push(version.filename)
+  }
+  const roles = new Set((version.files ?? []).map(file => file.role).filter(Boolean))
+  if (roles.has('receptor_pdbqt')) {
+    parts.push(labels.artifactRoleReceptorPdbqt ?? 'receptor_pdbqt')
+  } else if (roles.has('prepared_pdb')) {
+    parts.push(labels.artifactRolePreparedPdb ?? 'prepared_pdb')
+  } else if (!version.source_task_id) {
+    parts.push(labels.artifactRoleUpload ?? 'upload')
+  }
+  if (version.source_task_id) {
+    const shortId = version.source_task_id.slice(0, 8)
+    parts.push(labels.artifactRoleTask ? labels.artifactRoleTask(shortId) : `#${shortId}`)
+  } else if (artifact.updated_at) {
+    parts.push(artifact.updated_at.slice(0, 10))
+  }
+  return parts.join(' · ')
 }
 
 function isProjectArtifactUsableForInput(artifact: TypedArtifact, semanticType: string): boolean {

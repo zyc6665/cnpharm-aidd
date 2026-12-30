@@ -63,8 +63,8 @@ describe('WorkflowGuidedRunView', () => {
             template: '<div data-testid="stub-run-input-panel">{{ (artifactRequirements || []).map(r => r.key).join(",") }}</div>',
           },
           WorkflowNodeRunPanel: {
-            props: ['nodeId', 'selectedToolSlug'],
-            template: '<div data-testid="stub-node-run-panel">{{ nodeId }}:{{ selectedToolSlug }}</div>',
+            props: ['nodeId', 'selectedToolSlug', 'parametersOnly'],
+            template: '<div data-testid="stub-node-run-panel" :data-params-only="String(parametersOnly)">{{ nodeId }}:{{ selectedToolSlug }}</div>',
           },
           WorkflowRunStatusPanel: true,
           WorkflowResultsReportPanel: true,
@@ -89,6 +89,8 @@ describe('WorkflowGuidedRunView', () => {
 
     await wrapper.get('[data-testid="guided-step-toggle-tool-template-docking"]').trigger('click')
     expect(wrapper.find('[data-testid="stub-node-run-panel"]').text()).toContain('gnina-docking')
+    expect(wrapper.find('[data-testid="stub-node-run-panel"]').attributes('data-params-only')).toBe('true')
+    expect(wrapper.text()).toContain('并行分支')
 
     await wrapper.get('[data-testid="switch-to-canvas-mode"]').trigger('click')
     expect(wrapper.emitted('switch-to-canvas')).toHaveLength(1)
@@ -107,5 +109,19 @@ describe('WorkflowGuidedRunView', () => {
 
     await wrapper.get('[data-testid="guided-step-skip-tool-protein-preparation"]').setValue(true)
     expect(wrapper.emitted('toggle-skip-step')?.[0]).toEqual(['tool-protein-preparation', true])
+  })
+
+  it('片段预设跳过蛋白准备且未填参考配体时提示缺参考配体警告', () => {
+    const bypassed = {
+      ...fragmentPreset,
+      nodes: fragmentPreset.nodes.filter(node => node.id !== 'tool-protein-preparation'),
+      edges: fragmentPreset.edges.filter(
+        edge => edge.source !== 'tool-protein-preparation' && edge.target !== 'tool-protein-preparation'
+      ),
+    }
+    const wrapper = mountGuided({ preset: bypassed, inputSelections: {} })
+
+    expect(wrapper.text()).toContain('缺参考配体')
+    expect(wrapper.text()).toContain('template_dock')
   })
 })

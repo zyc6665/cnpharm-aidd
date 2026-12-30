@@ -323,6 +323,7 @@
     readyCount: readyNodeCount.value,
     blockedCount: blockedNodeCount.value,
     selectedToolByNode: workflowStore.selectedToolByNode,
+    nodeFormDrafts: workflowStore.nodeFormDrafts,
     availableTools: availableWorkflowTools.value,
     inputRequirements: workflowInputRequirements.value,
     artifactRequirements: workflowInputRequirementDetails.value,
@@ -419,6 +420,10 @@
     discardUnsavedConfirm: t('workflow.persistence.discardUnsavedConfirm'),
     discardUnsavedCancel: t('workflow.persistence.discardUnsavedCancel'),
     missingInputs: (inputs: string[]) => t('workflow.canvasPresets.missingInputs', { inputs: inputs.join(', ') }),
+    artifactRoleReceptorPdbqt: t('workflow.guidedRun.artifactRoleReceptorPdbqt'),
+    artifactRolePreparedPdb: t('workflow.guidedRun.artifactRolePreparedPdb'),
+    artifactRoleUpload: t('workflow.guidedRun.artifactRoleUpload'),
+    artifactRoleTask: (id: string) => t('workflow.guidedRun.artifactRoleTask', { id }),
   }))
 
   const workflowPreflightLabels = computed(() => buildWorkflowPreflightLabels((key, params) => t(key, params ?? {})))

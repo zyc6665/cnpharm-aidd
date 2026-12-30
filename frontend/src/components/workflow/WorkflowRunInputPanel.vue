@@ -90,7 +90,13 @@
           </template>
         </ToolInputSourceSelector>
 
-        <p v-if="requirement.hint" class="run-input-hint">{{ requirement.hint }}</p>
+        <p
+          v-if="requirement.hint"
+          class="run-input-hint"
+          :class="{ 'is-warning': requirement.hintTone === 'warning' }"
+        >
+          {{ requirement.hint }}
+        </p>
       </div>
     </div>
   </div>
@@ -175,6 +181,9 @@
     const selected = props.selections[requirement.key]
     if (selected?.startsWith('artifact_version:')) return 'project'
     if (props.selectedFileNames?.[requirement.key]) return 'upload'
+    if (props.hasProject === false && resolveOptions(requirement.semanticType).length === 0) {
+      return 'upload'
+    }
     return resolveOptions(requirement.semanticType).length > 0 ? 'project' : 'upload'
   }
 
@@ -298,5 +307,10 @@
     color: @text-color-light-tertiary;
     font-size: @font-size-xs;
     line-height: 1.45;
+  }
+
+  .run-input-hint.is-warning {
+    color: @warning-color;
+    font-weight: 600;
   }
 </style>

@@ -25,14 +25,31 @@
     </div>
 
     <div class="guided-pipeline-strip" :aria-label="t('workflow.guidedRun.pipelineFlowLabel')">
-      <template v-for="(node, index) in pipelineNodes" :key="node.id">
+      <template v-for="(stage, index) in pipelineStages" :key="stage.key">
+        <div v-if="stage.kind === 'parallel'" class="guided-pipeline-parallel">
+          <span class="guided-pipeline-parallel__label">{{ t('workflow.guidedRun.pipelineParallelLabel') }}</span>
+          <div class="guided-pipeline-parallel__branches">
+            <div v-for="branch in stage.branches" :key="branch.key" class="guided-pipeline-branch">
+              <template v-for="(node, nodeIndex) in branch.nodes" :key="node.id">
+                <span
+                  class="guided-pipeline-pill"
+                  :class="isNodeSkipped(node.id) ? 'is-skipped' : `is-${nodeStatuses[node.id] ?? 'idle'}`"
+                >
+                  {{ formatNodeTitle(node.titleKey) }}
+                </span>
+                <span v-if="nodeIndex < branch.nodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
+              </template>
+            </div>
+          </div>
+        </div>
         <span
+          v-else
           class="guided-pipeline-pill"
-          :class="isNodeSkipped(node.id) ? 'is-skipped' : `is-${nodeStatuses[node.id] ?? 'idle'}`"
+          :class="isNodeSkipped(stage.node.id) ? 'is-skipped' : `is-${nodeStatuses[stage.node.id] ?? 'idle'}`"
         >
-          {{ formatNodeTitle(node.titleKey) }}
+          {{ formatNodeTitle(stage.node.titleKey) }}
         </span>
-        <span v-if="index < pipelineNodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
+        <span v-if="index < pipelineStages.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
       </template>
     </div>
 
@@ -99,12 +116,18 @@
                     <a-tag v-if="isNodeSkipped(node.id)">
                       {{ t('workflow.guidedRun.skippedTag') }}
                     </a-tag>
+                    <a-tag v-else-if="isTemplateDockWarningNode(node.id)" color="orange">
+                      {{ t('workflow.guidedRun.templateDockMissingRefTag') }}
+                    </a-tag>
                     <a-tag v-else-if="isToolUnavailable(node.id)" color="orange">
                       {{ t('workflow.guidedRun.draftTag') }}
                     </a-tag>
                   </span>
                   <span v-if="isNodeSkipped(node.id)" class="guided-tool-item__desc">
                     {{ t('workflow.guidedRun.skippedHint') }}
+                  </span>
+                  <span v-else-if="isTemplateDockWarningNode(node.id)" class="guided-tool-item__desc is-warning">
+                    {{ t('workflow.guidedRun.templateDockMissingRefWarning') }}
                   </span>
                   <span v-else-if="node.descriptionKey" class="guided-tool-item__desc">
                     {{ formatNodeTitle(node.descriptionKey) }}
@@ -121,19 +144,21 @@
                 </span>
               </button>
 
-              <label
-                v-if="isSkippablePresetNode(node.id)"
-                class="guided-tool-item__skip-control"
-                :data-testid="`guided-step-skip-wrap-${node.id}`"
-              >
-                <a-switch
-                  size="small"
-                  :checked="isNodeSkipped(node.id)"
-                  :data-testid="`guided-step-skip-${node.id}`"
-                  @change="(checked: boolean | string | number) => handleToggleSkip(node.id, Boolean(checked))"
-                />
-                <span>{{ t('workflow.guidedRun.skipStep') }}</span>
-              </label>
+              <div class="guided-tool-item__skip-slot">
+                <label
+                  v-if="isSkippablePresetNode(node.id)"
+                  class="guided-tool-item__skip-control"
+                  :data-testid="`guided-step-skip-wrap-${node.id}`"
+                >
+                  <a-switch
+                    size="small"
+                    :checked="isNodeSkipped(node.id)"
+                    :data-testid="`guided-step-skip-${node.id}`"
+                    @change="(checked: boolean | string | number) => handleToggleSkip(node.id, Boolean(checked))"
+                  />
+                  <span>{{ t('workflow.guidedRun.skipStep') }}</span>
+                </label>
+              </div>
             </div>
 
             <div v-if="expandedNodeId === node.id && !isNodeSkipped(node.id)" class="guided-tool-item__panel">
@@ -143,6 +168,7 @@
                 :selected-tool-slug="resolveNodeToolSlug(node)"
                 :available-tools="availableTools"
                 :recommended-artifacts="[]"
+                :parameters-only="true"
               />
             </div>
           </div>
@@ -248,6 +274,7 @@
     readyCount: number
     blockedCount: number
     selectedToolByNode: Record<string, string | undefined>
+    nodeFormDrafts?: Record<string, Record<string, unknown>>
     availableTools: WorkflowAvailableTool[]
     inputRequirements: WorkflowArtifactSemanticType[]
     artifactRequirements: WorkflowInputRequirement[]
@@ -298,13 +325,65 @@
   const skippedNodeIdSet = computed(
     () => new Set(inferSkippedNodeIdsFromCanvas(basePreset.value, props.preset.nodes))
   )
-  const pipelineNodes = computed(() => basePreset.value.nodes)
+  type PipelineStage =
+    | { kind: 'node'; key: string; node: WorkflowCanvasNode }
+    | { kind: 'parallel'; key: string; branches: Array<{ key: string; nodes: WorkflowCanvasNode[] }> }
+
+  const pipelineStages = computed<PipelineStage[]>(() => {
+    const nodes = basePreset.value.nodes
+    const byId = new Map(nodes.map(node => [node.id, node]))
+    const pick = (...ids: string[]) => ids.map(id => byId.get(id)).filter((n): n is WorkflowCanvasNode => Boolean(n))
+    if (basePreset.value.id === 'aidd-template') {
+      return [
+        ...pick('input-protein', 'tool-protein-preparation', 'tool-pocket-exploration', 'tool-molecule-generation').map(
+          node => ({ kind: 'node' as const, key: node.id, node })
+        ),
+        {
+          kind: 'parallel',
+          key: 'denovo-eval-parallel',
+          branches: [
+            { key: 'dock', nodes: pick('tool-docking') },
+            { key: 'admet', nodes: pick('tool-rdkit-properties', 'tool-molp-pc-admet') }
+          ].filter(branch => branch.nodes.length > 0)
+        },
+        ...pick('result-summary').map(node => ({ kind: 'node' as const, key: node.id, node }))
+      ]
+    }
+    if (basePreset.value.id === 'fragment-template-docking-template') {
+      return [
+        ...pick('input-protein', 'tool-protein-preparation', 'tool-fragment-generation').map(
+          node => ({ kind: 'node' as const, key: node.id, node })
+        ),
+        {
+          kind: 'parallel',
+          key: 'fragment-eval-parallel',
+          branches: [
+            { key: 'template-dock', nodes: pick('tool-template-docking') },
+            { key: 'admet', nodes: pick('tool-rdkit-properties', 'tool-molp-pc-admet') }
+          ].filter(branch => branch.nodes.length > 0)
+        },
+        ...pick('result-summary').map(node => ({ kind: 'node' as const, key: node.id, node }))
+      ]
+    }
+    return nodes.map(node => ({ kind: 'node' as const, key: node.id, node }))
+  })
   const toolNodes = computed(() =>
     basePreset.value.nodes.filter(node => node.type === 'tool')
   )
   const activeToolNodes = computed(() =>
     toolNodes.value.filter(node => !skippedNodeIdSet.value.has(node.id))
   )
+  const isTemplateDockMissingRef = computed(() => {
+    if (basePreset.value.id !== 'fragment-template-docking-template') return false
+    if (!skippedNodeIdSet.value.has('tool-protein-preparation')) return false
+    if (props.inputSelections['ligand_structure@1']) return false
+    const dockNode = basePreset.value.nodes.find(node => node.id === 'tool-template-docking')
+    if (!dockNode) return false
+    const slug = resolveNodeToolSlug(dockNode)
+    if (slug !== 'gnina-docking') return false
+    const mode = props.nodeFormDrafts?.['tool-template-docking']?.mode
+    return !mode || mode === 'template_dock'
+  })
   const vinaReceptorHint = computed(() =>
     isVinaReceptorPrepHintNeeded(basePreset.value, skippedNodeIdSet.value, props.selectedToolByNode)
       ? t('workflow.guidedRun.vinaReceptorHint')
@@ -319,7 +398,8 @@
       byKey.set(item.key, {
         ...item,
         label: labelKey && te(labelKey) ? t(labelKey) : item.label,
-        hint
+        hint,
+        hintTone: item.semanticType === 'protein_structure@1' && vinaReceptorHint.value ? 'warning' : item.hintTone
       })
     }
     for (const semanticType of props.inputRequirements) {
@@ -329,22 +409,29 @@
         key: semanticType,
         semanticType,
         label: labelKey && te(labelKey) ? t(labelKey) : semanticType,
-        hint: semanticType === 'protein_structure@1' ? vinaReceptorHint.value : undefined
+        hint: semanticType === 'protein_structure@1' ? vinaReceptorHint.value : undefined,
+        hintTone: semanticType === 'protein_structure@1' && vinaReceptorHint.value ? 'warning' : undefined
       })
     }
     for (const opt of listPresetOptionalDirectInputs(basePreset.value, skippedNodeIdSet.value)) {
       if (byKey.has(opt.key)) continue
+      const missingRefWarning = opt.key === 'ligand_structure@1' && isTemplateDockMissingRef.value
       byKey.set(opt.key, {
         key: opt.key,
         semanticType: opt.semanticType,
         label: t(opt.labelKey),
         accept: opt.accept,
         optional: true,
-        hint: t(opt.hintKey)
+        hint: missingRefWarning ? t('workflow.guidedRun.templateDockMissingRefWarning') : t(opt.hintKey),
+        hintTone: missingRefWarning ? 'warning' : 'info'
       })
     }
     return [...byKey.values()]
   })
+
+  function isTemplateDockWarningNode(nodeId: string): boolean {
+    return nodeId === 'tool-template-docking' && isTemplateDockMissingRef.value
+  }
 
   watch(
     () => props.preset.id,
@@ -489,6 +576,35 @@
     font-size: @font-size-xs;
   }
 
+  .guided-pipeline-parallel {
+    display: inline-flex;
+    align-items: center;
+    gap: @spacing-xs;
+    padding: 4px 8px;
+    border: 1px dashed @accent-color-border;
+    border-radius: @border-radius-sm;
+    background: @bg-surface;
+  }
+
+  .guided-pipeline-parallel__label {
+    color: @text-color-light-tertiary;
+    font-size: @font-size-xs;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .guided-pipeline-parallel__branches {
+    display: grid;
+    gap: 4px;
+  }
+
+  .guided-pipeline-branch {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
   .guided-steps {
     display: grid;
     gap: @spacing-md;
@@ -584,8 +700,14 @@
     background: @bg-light-secondary;
   }
 
+  .guided-tool-item__skip-slot {
+    flex: 0 0 132px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+  }
+
   .guided-tool-item__skip-control {
-    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     gap: @spacing-xs;
@@ -593,6 +715,11 @@
     color: @text-color-light-secondary;
     white-space: nowrap;
     cursor: pointer;
+  }
+
+  .guided-tool-item__desc.is-warning {
+    color: @warning-color;
+    white-space: normal;
   }
 
   .guided-tool-item__index {

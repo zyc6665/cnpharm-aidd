@@ -11,6 +11,7 @@ export interface WorkflowInputRequirement {
   readonly optional?: boolean
   readonly accept?: string
   readonly hint?: string
+  readonly hintTone?: 'info' | 'warning'
 }
 
 function normalizeSemanticType(value: unknown): string | null {
