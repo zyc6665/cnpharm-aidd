@@ -14,8 +14,9 @@ from app.common.time import utcnow
 from app.database.base import Base
 from app.models.activities import ImportBatch
 from app.models.artifacts import Artifact, ArtifactVersion, ArtifactVersionFile
-from app.models.files import File
+from app.models.files import File, FileAccessLog
 from app.models.projects import Organization, Project
+from app.models.statistics import FileStatistics
 from app.models.tasks import TaskInput, TaskOutput
 from app.models.users import User, UserRole, UserStatus
 
@@ -757,3 +758,48 @@ async def test_project_delete_skips_file_still_referenced_by_other_project_artif
     # 本项目独占且无产物引用的 File 正常删除并删对象。
     assert await gc_db.scalar(select(File).where(File.id == unreferenced_file.id)) is None
     assert await gc_db.scalar(select(ArtifactVersionFile).where(ArtifactVersionFile.id == version_file_a.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_collect_orphan_files_removes_file_statistics_and_access_logs(
+    gc_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """回归 (#693)：含 ``FileStatistics`` / ``FileAccessLog`` 的无引用文件可正常回收。
+
+    ``File.statistics`` 未配置 ORM delete cascade，且 ``file_statistics.file_id``
+    既是主键又是外键；走 ORM ``db.delete(record)`` 会触发主键置空 AssertionError
+    并回滚元数据删除（对象字节却已被先删掉）。
+    """
+    from app.services import artifact_gc
+
+    user, project = await _seed_project(gc_db)
+    now = utcnow()
+    old = now - timedelta(days=40)
+    orphan = _file(
+        project_id=project.id,
+        owner_id=user.id,
+        name="orphan-with-stats.bin",
+        created_at=old,
+    )
+    gc_db.add(orphan)
+    await gc_db.flush()
+    stats = FileStatistics(file_id=orphan.id, download_count=2, view_count=5)
+    access_log = FileAccessLog(file_id=orphan.id, user_id=user.id, action="download")
+    gc_db.add_all([stats, access_log])
+    await gc_db.commit()
+
+    deleted_paths: list[str] = []
+
+    async def fake_delete(record, storage_backend=None):
+        deleted_paths.append(record.storage_path)
+
+    monkeypatch.setattr(artifact_gc, "delete_stored_content", fake_delete)
+
+    removed = await artifact_gc.collect_orphan_files(gc_db, retention_days=30, now=now)
+
+    assert removed == 1
+    assert deleted_paths == ["storage/orphan-with-stats.bin"]
+    assert await gc_db.scalar(select(File).where(File.id == orphan.id)) is None
+    assert await gc_db.scalar(select(FileStatistics).where(FileStatistics.file_id == orphan.id)) is None
+    assert await gc_db.scalar(select(FileAccessLog).where(FileAccessLog.file_id == orphan.id)) is None
