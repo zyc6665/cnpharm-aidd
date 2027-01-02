@@ -18,7 +18,7 @@
 
         <div class="tool-detail">
           <div class="tool-main">
-            <ToolDetailOverview :tool="tool" />
+            <ToolDetailOverview :tool="tool" :show-stats="false" />
 
             <div class="tool-form card">
               <div class="section-header">
@@ -809,7 +809,7 @@
 
   .tool-run-summary {
     position: sticky;
-    top: @spacing-md;
+    top: 0;
     z-index: 2;
     margin-bottom: @spacing-lg;
     padding: @spacing-sm @spacing-md;

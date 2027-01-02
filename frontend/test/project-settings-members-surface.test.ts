@@ -13,13 +13,15 @@ function readSource(relativePath: string): string {
 test('项目设置页应成为成员管理入口', () => {
   const routerSource = readSource('src/router/index.ts')
   const overviewSource = readSource('src/views/projects/Overview.vue')
+  const navSource = readSource('src/domain/projects/navigation.ts')
   const pagePath = resolve(rootDir, 'src/views/projects/Settings.vue')
 
   assert.equal(existsSync(pagePath), true)
   assert.equal(routerSource.includes("path: '/projects/:projectId/settings'"), true)
   assert.equal(routerSource.includes("name: 'ProjectSettings'"), true)
-  assert.equal(overviewSource.includes("`/projects/${projectId}/settings`"), true)
-  assert.equal(overviewSource.includes('项目设置'), true)
+  assert.equal(overviewSource.includes('<ProjectWorkspaceNav'), true)
+  assert.equal(navSource.includes('`/projects/${projectId}/settings`'), true)
+  assert.equal(navSource.includes('项目设置'), true)
 })
 
 test('项目成员 API 与类型应覆盖列表、添加、改角色和移除', () => {

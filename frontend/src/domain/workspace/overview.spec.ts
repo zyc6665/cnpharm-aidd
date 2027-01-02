@@ -122,11 +122,22 @@ test('工作台 Artifact 展示优先使用标准 Artifact，缺失时回退 leg
       title: 'Pocket',
       typeLabel: '其他产物',
       fileName: 'pocket.pdb',
+      projectName: null,
       sizeBytes: 2048,
       updatedAt: '2026-08-05T00:00:00Z',
       downloadUrl: '/artifacts/artifact-1/version-1'
     }
   ])
+
+  const attributedRows = buildRecentWorkspaceArtifactRows({
+    artifacts: [artifact],
+    legacyFiles: [],
+    projectNamesById: { 'project-1': 'EGFR 抑制剂研发项目' },
+    unknownArtifactTypeLabel: '未知类型',
+    buildArtifactDownloadUrl: (artifactId, versionId) => `/artifacts/${artifactId}/${versionId}`,
+    translate: fakeTranslate
+  })
+  assert.equal(attributedRows[0]?.projectName, 'EGFR 抑制剂研发项目')
 
   const legacyRows = buildRecentWorkspaceArtifactRows({
     artifacts: [],
@@ -142,6 +153,7 @@ test('工作台 Artifact 展示优先使用标准 Artifact，缺失时回退 leg
       title: 'legacy.pdb',
       typeLabel: 'chemical/x-pdb',
       fileName: 'legacy.pdb',
+      projectName: null,
       sizeBytes: 4096,
       updatedAt: '2026-08-05T00:00:00Z',
       downloadUrl: '/api/v1/files/file-1/download'

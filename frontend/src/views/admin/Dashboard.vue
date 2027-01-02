@@ -75,7 +75,7 @@
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'task'">
                 <div class="task-cell">
-                  <span class="task-id">#{{ record.id.slice(0, 8) }}</span>
+                  <span class="task-id" :title="record.id">{{ record.name || `#${record.id.slice(0, 8)}` }}</span>
                   <span class="task-tool">{{ record.tool_name || '-' }}</span>
                 </div>
               </template>
