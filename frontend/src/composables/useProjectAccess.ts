@@ -18,6 +18,8 @@ export interface UseProjectAccessOptions {
   required?: MaybeRef<boolean | undefined>
   /** 项目列表加载器，默认 `GET /projects`；测试或复用宿主可注入。 */
   loader?: () => Promise<ResearchProject[]>
+  /** 是否启用项目列表拉取（未登录态可设为 false，避免公开页触发 401 重定向）。默认 true。 */
+  enabled?: MaybeRef<boolean | undefined>
   /** 是否在创建后立即加载（默认 true）。 */
   autoLoad?: boolean
 }
@@ -71,6 +73,7 @@ export function useProjectAccess(options: UseProjectAccessOptions): UseProjectAc
   })
   const action = computed<ProjectAction>(() => options.action ?? 'run')
   const required = computed(() => toValue(options.required) !== false)
+  const enabled = computed(() => toValue(options.enabled) !== false)
 
   const project = computed(
     () => projects.value.find(item => item.id === projectId.value) ?? null
@@ -125,13 +128,22 @@ export function useProjectAccess(options: UseProjectAccessOptions): UseProjectAc
   })
 
   watch(projectId, id => {
+    if (!enabled.value) return
     if (!id) return
     if (projects.value.some(item => item.id === id)) return
     if (loading.value) return
     void loadProjects()
   })
 
-  if (options.autoLoad !== false) {
+  watch(enabled, isEnabled => {
+    if (!isEnabled) return
+    if (loaded.value || loading.value) return
+    if (options.autoLoad !== false || Boolean(projectId.value)) {
+      void loadProjects()
+    }
+  })
+
+  if (options.autoLoad !== false && enabled.value) {
     void loadProjects()
   }
 
