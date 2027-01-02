@@ -4,9 +4,9 @@
       <ProjectWorkspaceNav v-if="routeProjectId" :project-id="routeProjectId" />
 
       <AppPageHeader
+        class="workflow-page-header"
         :title="t('workflow.advanced.title')"
         :subtitle="t('workflow.advanced.subtitle')"
-        align="center"
       />
 
       <div class="workflow-deck">
@@ -626,6 +626,11 @@
     margin: 0 auto;
   }
 
+  .workflow-page-header {
+    padding: @spacing-sm @spacing-md 0;
+    margin-bottom: @spacing-sm;
+  }
+
   .workflow-deck {
     position: relative;
     padding: @spacing-sm;
@@ -638,11 +643,11 @@
   }
 
   .workflow-name-input {
-    width: min(145px, 100%);
+    width: min(128px, 100%);
   }
 
   .workflow-load-select {
-    width: min(165px, 100%);
+    width: min(140px, 100%);
   }
 
   .workflow-workbench :deep(.workflow-results-sidebar) {

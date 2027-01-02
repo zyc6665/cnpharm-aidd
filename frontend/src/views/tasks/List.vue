@@ -1,8 +1,8 @@
 ﻿<template>
   <div class="tasks-page">
     <div class="container">
-      <AppPageHeader :title="t('tasks.title')" :subtitle="t('tasks.subtitle')" />
       <ProjectWorkspaceNav v-if="projectId" :project-id="projectId" />
+      <AppPageHeader :title="t('tasks.title')" :subtitle="t('tasks.subtitle')" />
       <a-alert
         v-if="workflowScopeText"
         class="task-scope-alert"
@@ -276,7 +276,7 @@
             />
           </template>
           <template v-else-if="column.key === 'created_at'">
-            {{ formatServerDateTime(record.created_at) }}
+            {{ formatDateTimeMinutes(record.created_at) }}
           </template>
           <template v-else-if="column.key === 'actions'">
             <a-space>
@@ -399,7 +399,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
   } from '@ant-design/icons-vue'
   import { message } from 'ant-design-vue'
   import { resolvePaginationChange } from '@/utils/pagination'
-  import { formatServerDateTime } from '@/utils/datetime'
+  import { formatDateTimeMinutes } from '@/utils/datetime'
   import type { Dayjs } from 'dayjs'
   import { useTasksStore, useToolsStore, useUserStore } from '@/stores'
   import type { TaskListParams } from '@/api/tasks'
@@ -548,12 +548,12 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
 
   const taskColumns = computed(() => [
     { title: t('tasks.columns.name'), key: 'name', width: 240 },
-    { title: t('tasks.columns.tool'), key: 'tool', width: 150 },
-    { title: t('tasks.columns.project'), key: 'project', width: 170 },
-    { title: t('tasks.columns.status'), key: 'status', width: 100 },
-    { title: t('tasks.columns.progress'), key: 'progress', width: 150 },
-    { title: t('tasks.columns.createdAt'), key: 'created_at', width: 170 },
-    { title: t('tasks.columns.actions'), key: 'actions', width: 300 },
+    { title: t('tasks.columns.tool'), key: 'tool', width: 160 },
+    ...(projectId.value ? [] : [{ title: t('tasks.columns.project'), key: 'project', width: 160 }]),
+    { title: t('tasks.columns.status'), key: 'status', width: 96 },
+    { title: t('tasks.columns.progress'), key: 'progress', width: 136 },
+    { title: t('tasks.columns.createdAt'), key: 'created_at', width: 152 },
+    { title: t('tasks.columns.actions'), key: 'actions', width: 180 },
   ])
 
   const canCancel = (task: Task) => canCancelTask({ ...task }, taskActor.value)

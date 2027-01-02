@@ -64,6 +64,14 @@
       @dragover.prevent="handleToolDragOver"
       @drop.prevent="handleToolDrop"
     >
+      <div
+        v-if="resolvedNodes.length === 0"
+        class="canvas-empty-guide"
+        data-testid="workflow-canvas-empty-guide"
+      >
+        <strong>{{ t('workflow.canvas.emptyTitle') }}</strong>
+        <p>{{ t('workflow.canvas.emptyHint') }}</p>
+      </div>
       <div class="canvas-stage" :style="{ width: `${canvasSize.width * zoom}px`, height: `${canvasSize.height * zoom}px` }">
       <div ref="surfaceRef" class="canvas-surface" :style="{ width: `${canvasSize.width}px`, height: `${canvasSize.height}px`, ...surfaceStyle }">
         <svg
@@ -640,6 +648,35 @@
   }
 
   .canvas-stage { position: relative; min-width: 100%; min-height: 100%; }
+
+  .canvas-empty-guide {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 2;
+    max-width: 360px;
+    padding: @spacing-md @spacing-lg;
+    border: 1px dashed @border-color-hover;
+    border-radius: @border-radius-lg;
+    background: @bg-surface;
+    text-align: center;
+    pointer-events: none;
+
+    strong {
+      display: block;
+      margin-bottom: @spacing-xs;
+      color: @text-primary;
+      font-size: @font-size-sm;
+    }
+
+    p {
+      margin: 0;
+      color: @text-secondary;
+      font-size: @font-size-xs;
+      line-height: 1.6;
+    }
+  }
   .zoom-value { width: 48px; text-align: center; color: @text-secondary; font-size: @font-size-xs; }
 
   .workflow-canvas-board.is-connecting .canvas-viewport,

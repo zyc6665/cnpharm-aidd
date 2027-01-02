@@ -141,20 +141,6 @@
 
     <!-- 内容区 -->
     <main class="shell-content">
-      <div class="shell-topbar-actions">
-        <button
-          type="button"
-          class="topbar-download-btn"
-          :class="{ 'has-error': downloadErrorCount > 0 }"
-          data-testid="topbar-downloads"
-          :aria-label="t('downloads.title')"
-          @click="downloadTrayOpen = true"
-        >
-          <DownloadOutlined />
-          <span>{{ t('nav.downloads') }}</span>
-          <span v-if="downloadBadge > 0" class="topbar-download-badge">{{ downloadBadge }}</span>
-        </button>
-      </div>
       <router-view v-slot="{ Component, route }">
         <transition :name="transitionName" mode="out-in">
           <!--
@@ -194,6 +180,7 @@ import {
   DownloadOutlined,
 } from '@ant-design/icons-vue'
 import { useUserStore, useAppStore } from '@/stores'
+import { useActiveProject } from '@/composables/useActiveProject'
 import ProtectedAvatar from '@/components/common/ProtectedAvatar.vue'
 import CommandPalette from '@/components/common/CommandPalette.vue'
 import DownloadTrayDrawer from '@/components/layout/DownloadTrayDrawer.vue'
@@ -207,6 +194,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const appStore = useAppStore()
+const { activeProjectId } = useActiveProject()
 const { records: downloadRecords, errorCount: downloadErrorCount } = useDownloadHistory()
 
 // ── 侧边栏状态 ──
@@ -239,14 +227,14 @@ const userAvatar = computed(() => userStore.avatar)
 // ── 导航 ──
 interface NavItem {
   key: string
-  to: string
+  to: string | { path: string; query?: Record<string, string> }
   icon: Component
   labelKey: string
   active: string[]
   badge?: string | number
 }
 
-const mainNav: NavItem[] = [
+const mainNav = computed<NavItem[]>(() => [
   {
     key: 'workspace',
     to: '/workspace',
@@ -270,12 +258,14 @@ const mainNav: NavItem[] = [
   },
   {
     key: 'structure-viewer',
-    to: '/viewer',
+    to: activeProjectId.value
+      ? { path: '/viewer', query: { project_id: activeProjectId.value } }
+      : '/viewer',
     icon: BlockOutlined,
     labelKey: 'nav.structureViewer',
     active: ['/viewer'],
   },
-]
+])
 
 const adminNav: NavItem[] = [
   {
@@ -684,54 +674,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   min-width: 0;
   min-height: 100vh;
   transition: margin-left @transition-base;
-}
-
-.shell-topbar-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 10px 24px 0;
-}
-
-@media (max-width: @screen-md) {
-  .shell-topbar-actions {
-    display: none;
-  }
-}
-
-.topbar-download-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid @border-color;
-  border-radius: 999px;
-  background: @bg-surface;
-  color: @text-secondary;
-  font-size: @font-size-xs;
-  font-weight: @font-weight-medium;
-  box-shadow: @shadow-sm;
-  cursor: pointer;
-  transition: all @transition-fast;
-
-  &:hover {
-    border-color: @accent-color;
-    color: @accent-color;
-  }
-
-  &.has-error {
-    border-color: fade(@error-color, 50%);
-    color: @error-color;
-  }
-}
-
-.topbar-download-badge {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: @accent-color-light;
-  color: @accent-color;
-  font-size: 11px;
-  font-weight: @font-weight-semibold;
 }
 
 .sidebar-collapsed .shell-content {
