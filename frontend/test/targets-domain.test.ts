@@ -132,14 +132,19 @@ test('score 为 null 或 undefined 时归入 weak 档', () => {
   assert.equal(pocketScoreTone(undefined), 'weak')
 })
 
-test('formatTargetDateTime 把后端 naive UTC 当 UTC 解析，带 Z 与不带 Z 结果一致', () => {
+test('formatTargetDateTime 把后端 naive UTC 当 UTC 解析，统一输出 YYYY-MM-DD HH:mm:ss 且带 Z 与不带 Z 一致', () => {
   // 这条断言与运行时区无关：两种写法指向同一瞬时，格式化结果必须相同。
-  // 时区归一化由共享的 `@/utils/datetime` 负责（PR6 收敛），此处只验证靶点域接上了它。
+  // 时区归一化与格式由共享的 `@/utils/datetime` 负责，此处验证靶点域接上了统一格式。
   assert.equal(
     formatTargetDateTime('2026-10-25T13:00:00'),
     formatTargetDateTime('2026-10-25T13:00:00Z'),
   )
-  assert.equal(formatTargetDateTime('2026-10-25T13:00:00'), new Date('2026-10-25T13:00:00Z').toLocaleString())
+  const local = new Date('2026-10-25T13:00:00Z')
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const expected =
+    `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ` +
+    `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`
+  assert.equal(formatTargetDateTime('2026-10-25T13:00:00'), expected)
 })
 
 test('formatTargetDateTime 对空值与不可解析值给出稳定输出', () => {

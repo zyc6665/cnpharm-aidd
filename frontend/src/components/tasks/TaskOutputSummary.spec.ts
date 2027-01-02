@@ -74,4 +74,72 @@ describe('TaskOutputSummary', () => {
     )
     expect(attachments.text()).toContain('engineering_smoke_only')
   })
+
+  it('does not show MolP-PC CSV export button for GROMACS MD analysis CSV outputs', () => {
+    const mdTask: Task = {
+      ...baseTask,
+      tool_slug: 'gromacs-md',
+      output_files: [
+        {
+          id: 'f-1',
+          filename: 'analysis.csv',
+          original_name: 'analysis.csv',
+          size: 512,
+          url: '/api/v1/files/f-1/download'
+        },
+        {
+          id: 'f-2',
+          filename: 'contacts.csv',
+          original_name: 'contacts.csv',
+          size: 256,
+          url: '/api/v1/files/f-2/download'
+        }
+      ]
+    }
+    const wrapper = mount(TaskOutputSummary, {
+      props: { task: mdTask },
+      global: { stubs }
+    })
+    expect(wrapper.text()).not.toContain('tasks.exportMolpPcCsv')
+  })
+
+  it('hides MolP-PC CSV export button for rdkit-properties and shows it for molp-pc-property-prediction', () => {
+    const rdkitTask: Task = {
+      ...baseTask,
+      tool_slug: 'rdkit-properties',
+      output_files: [
+        {
+          id: 'f-prop',
+          filename: 'properties.csv',
+          original_name: 'properties.csv',
+          size: 512,
+          url: '/api/v1/files/f-prop/download'
+        }
+      ]
+    }
+    const rdkitWrapper = mount(TaskOutputSummary, {
+      props: { task: rdkitTask },
+      global: { stubs }
+    })
+    expect(rdkitWrapper.text()).not.toContain('tasks.exportMolpPcCsv')
+
+    const molpTask: Task = {
+      ...baseTask,
+      tool_slug: 'molp-pc-property-prediction',
+      output_files: [
+        {
+          id: 'f-molp',
+          filename: 'predictions.csv',
+          original_name: 'predictions.csv',
+          size: 512,
+          url: '/api/v1/files/f-molp/download'
+        }
+      ]
+    }
+    const molpWrapper = mount(TaskOutputSummary, {
+      props: { task: molpTask },
+      global: { stubs }
+    })
+    expect(molpWrapper.text()).toContain('tasks.exportMolpPcCsv')
+  })
 })

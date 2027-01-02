@@ -40,7 +40,7 @@ describe('interaction-charts helpers', () => {
     expect(getInteractionTypeLabel('unknown_type', t)).toBe('unknown_type')
   })
 
-  it('builds a stacked residue occupancy chart sorted by total occupancy and supports excluding VdW', () => {
+  it('builds a grouped 0-100% residue occupancy chart sorted by total occupancy and supports excluding VdW', () => {
     const rows: MdContactRow[] = [
       makeContact({ residue_seq: 102, residue_name: 'GLN', interaction_type: 'hbond_donor', occupancy: 0.833 }),
       makeContact({ residue_seq: 102, residue_name: 'GLN', interaction_type: 'vdw_contact', occupancy: 1.0 }),
@@ -52,13 +52,16 @@ describe('interaction-charts helpers', () => {
     expect(fullOption).not.toBeNull()
     const xAxis = fullOption!.xAxis as { data: string[] }
     expect(xAxis.data).toEqual(['A:GLN102', 'A:LEU84', 'A:ALA99'])
-    const series = fullOption!.series as Array<{ name: string; stack: string; data: number[] }>
+    const yAxis = fullOption!.yAxis as { min?: number; max?: number }
+    expect(yAxis.min).toBe(0)
+    expect(yAxis.max).toBe(100)
+    const series = fullOption!.series as Array<{ name: string; stack?: string; data: number[] }>
     expect(series.map((s) => s.name)).toEqual([
       'hbond_donor',
       'hydrophobic',
       'vdw_contact'
     ])
-    expect(series.every((s) => s.stack === 'occupancy')).toBe(true)
+    expect(series.every((s) => s.stack === undefined)).toBe(true)
     expect(series[0]?.data).toEqual([83.3, 0, 0])
     expect(series[2]?.data).toEqual([100, 0, 66.7])
 

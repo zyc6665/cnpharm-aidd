@@ -10,6 +10,8 @@ export interface RecentWorkspaceArtifactRow {
   title: string
   /** 类型中文名（`分子表`、`结合口袋`…），不再是 `molecule_table@1`。 */
   typeLabel: string
+  /** 所属项目名称，用于区分跨项目同名产物（如多份 report.json）。 */
+  projectName?: string | null
   /** 真实文件名，作为次要信息保留；没有则为 null。 */
   fileName: string | null
   sizeBytes: number
@@ -25,6 +27,8 @@ export interface BuildRecentWorkspaceArtifactRowsOptions {
   buildArtifactDownloadUrl: (artifactId: string, versionId: string) => string
   /** i18n 翻译函数；类型名文案由 `artifacts.type.*` 提供。 */
   translate: (key: string) => string
+  /** 项目 ID → 项目名映射，用于展示最近产物的来源项目。 */
+  projectNamesById?: Readonly<Record<string, string>>
 }
 
 export function getRecentWorkspaceProjects(
@@ -69,7 +73,8 @@ export function buildRecentWorkspaceArtifactRows({
   legacyFiles,
   unknownArtifactTypeLabel,
   buildArtifactDownloadUrl,
-  translate
+  translate,
+  projectNamesById
 }: BuildRecentWorkspaceArtifactRowsOptions): RecentWorkspaceArtifactRow[] {
   const standardArtifacts = artifacts.map(artifact => {
     const display = buildArtifactDisplay(
@@ -83,10 +88,12 @@ export function buildRecentWorkspaceArtifactRows({
       },
       translate
     )
+    const projectName = projectNamesById?.[artifact.project_id]?.trim() || null
     return {
       id: artifact.id,
       title: display.title,
       typeLabel: translate(display.typeKey),
+      projectName,
       fileName: display.fileName,
       sizeBytes: artifact.latest_version.size_bytes,
       updatedAt: artifact.updated_at,
@@ -102,6 +109,7 @@ export function buildRecentWorkspaceArtifactRows({
     id: file.id,
     title: file.filename,
     typeLabel: file.content_type || unknownArtifactTypeLabel,
+    projectName: null,
     fileName: file.filename,
     sizeBytes: file.size_bytes,
     updatedAt: file.updated_at,

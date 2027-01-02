@@ -51,6 +51,26 @@ describe('guided-step-overrides', () => {
           edge.targetSlot === 'pocket'
       )
     ).toBe(true)
+    expect(
+      withPocket.edges.some(
+        edge =>
+          edge.source === 'input-pocket' &&
+          edge.target === 'tool-docking' &&
+          edge.targetSlot === 'binding_pocket'
+      )
+    ).toBe(true)
+  })
+
+  it('预设 1 默认把口袋探索连到分子对接（binding_pocket）以避免缺少开盒中心', () => {
+    expect(
+      DE_NOVO_DESIGN_CANVAS_PRESET.edges.some(
+        edge =>
+          edge.source === 'tool-pocket-exploration' &&
+          edge.target === 'tool-docking' &&
+          edge.artifactType === 'binding_pocket@1' &&
+          edge.targetSlot === 'binding_pocket'
+      )
+    ).toBe(true)
   })
 
   it('在预设 2 中提供参考配体时覆盖蛋白准备拆出的 ref_ligand 与 template_ligand', () => {

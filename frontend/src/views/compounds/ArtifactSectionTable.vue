@@ -66,7 +66,7 @@
         {{ formatDateTimeOrDash(record.created_at) }}
       </template>
       <template v-else-if="column.key === 'actions'">
-        <a-space>
+        <a-space size="small">
           <a-button
             v-if="record.version?.id"
             type="link"
@@ -76,6 +76,19 @@
           >
             {{ t('common.download') }}
           </a-button>
+          <router-link
+            v-if="
+              projectId &&
+              record.version?.id &&
+              !isEmptyVersion(record.version) &&
+              isStructurePreviewable(record.version?.filename)
+            "
+            :to="buildViewerLocation(record)"
+            class="artifact-viewer-link"
+            data-testid="assets-open-viewer-link"
+          >
+            {{ t('compounds.dataSpaceOpenInViewer') }}
+          </router-link>
           <a-button
             v-if="(record.version?.files?.length ?? 0) > 1"
             type="link"
@@ -143,11 +156,12 @@
   import type { ArtifactVersion, ArtifactVersionFile, TypedArtifact } from '@/types/artifacts'
   import { formatByteSize, isEmptyVersion, type ArtifactDisplayRow } from './artifact-row-utils'
 
-  withDefaults(
+  const props = withDefaults(
     defineProps<{
       items: ArtifactDisplayRow[]
       columns: Array<Record<string, unknown>>
       canWrite: boolean
+      projectId?: string
       showHistoryToggle?: boolean
       expandedFilesRowKeys: Record<string, boolean>
       expandedHistoryArtifactIds?: Record<string, boolean>
@@ -155,10 +169,25 @@
       rowMoleculeCount: (row: ArtifactDisplayRow) => number
     }>(),
     {
+      projectId: '',
       showHistoryToggle: false,
       expandedHistoryArtifactIds: () => ({}),
     }
   )
+
+  const STRUCTURE_EXT_PATTERN = /\.(?:pdb|ent|cif|mmcif|sdf|sd|mol2)$/i
+
+  function isStructurePreviewable(filename?: string | null): boolean {
+    return Boolean(filename && STRUCTURE_EXT_PATTERN.test(filename.trim()))
+  }
+
+  function buildViewerLocation(record: ArtifactDisplayRow): string {
+    const params = new URLSearchParams()
+    if (props.projectId) params.set('project_id', props.projectId)
+    if (record.artifact?.id) params.set('artifact_id', record.artifact.id)
+    if (record.version?.id) params.set('version_id', record.version.id)
+    return `/viewer?${params.toString()}`
+  }
 
   const emit = defineEmits<{
     (e: 'download-version', artifact: TypedArtifact, version: ArtifactVersion): void

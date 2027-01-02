@@ -4,7 +4,7 @@
  * P-06~P-11 只负责编排，日期/置信度/来源文案与 3D 预览所需的
  * `TypedArtifact` 组装全部收敛在这里，便于单测覆盖。
  */
-import { formatServerDateTime } from '@/utils/datetime'
+import { formatDateTimeSeconds } from '@/utils/datetime'
 import type { ArtifactVersionFile, TypedArtifact } from '@/types/artifacts'
 import type {
   ProteinStructureDetail,
@@ -33,12 +33,12 @@ export function formatOptionalText(value: string | null | undefined): string {
   return trimmed.length > 0 ? trimmed : PLACEHOLDER
 }
 
-/** 时间戳展示（本地时间）；无法解析时回退为原始文本。 */
+/** 时间戳展示（本地时间 YYYY-MM-DD HH:mm:ss）；无法解析时回退为原始文本。 */
 export function formatTargetDateTime(value: string | null | undefined): string {
   if (!value) {
     return PLACEHOLDER
   }
-  return formatServerDateTime(value)
+  return formatDateTimeSeconds(value)
 }
 
 /** 平均 pLDDT 展示（保留两位小数）。 */

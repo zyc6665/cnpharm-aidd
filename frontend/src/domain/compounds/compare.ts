@@ -1,4 +1,4 @@
-import type { CandidateLocation, ComparisonPropertySource } from '@/types/compounds'
+import type { Candidate, CandidateLocation, ComparisonPropertySource } from '@/types/compounds'
 import {
   PROPERTY_COLUMNS,
   formatPropertyValue,
@@ -13,6 +13,7 @@ export const MAX_COMPARE_CANDIDATES = 6
 export interface ComparisonColumn {
   id: string
   label: string
+  smiles?: string | null
 }
 
 export interface ComparisonRow {
@@ -30,18 +31,58 @@ export interface ComparisonMatrix {
   rows: ComparisonRow[]
 }
 
-function resolveColumnLabel(candidate: ComparisonPropertySource, index: number): string {
+type CandidateDisplaySource = Partial<Omit<Candidate, 'candidate_type'>> &
+  Partial<ComparisonPropertySource>
+
+export function resolveCandidateSmiles(candidate: CandidateDisplaySource): string {
+  const fromCompound = candidate.compound?.canonical_smiles?.trim()
+  if (fromCompound) return fromCompound
+  const attrs = candidate.attrs as Record<string, unknown> | undefined
+  const fromAttrs =
+    typeof attrs?.smiles === 'string'
+      ? attrs.smiles.trim()
+      : typeof attrs?.canonical_smiles === 'string'
+        ? attrs.canonical_smiles.trim()
+        : ''
+  return fromAttrs
+}
+
+export function formatCandidateDisplayName(
+  candidate: CandidateDisplaySource & { id: string },
+  fallbackIndex?: number
+): string {
   const name = (candidate.name || '').trim()
-  if (name) {
-    return name
-  }
+  if (name) return name
 
   const code = (candidate.code || '').trim()
-  if (code) {
-    return code
+  if (code) return code
+
+  const peptide = (candidate.peptide_sequence || '').trim()
+  if (peptide) return peptide.length > 24 ? `${peptide.slice(0, 24)}…` : peptide
+
+  const attrs = candidate.attrs as Record<string, unknown> | undefined
+  const moleculeId = attrs?.molecule_id
+  if (typeof moleculeId === 'string' && moleculeId.trim()) {
+    return moleculeId.trim()
+  }
+  const molIndex = attrs?.molecule_index ?? attrs?.index ?? attrs?.rank
+  if (typeof molIndex === 'number' || (typeof molIndex === 'string' && molIndex.trim())) {
+    return `分子 #${molIndex}`
   }
 
-  return `#${index + 1}`
+  const smiles = resolveCandidateSmiles(candidate)
+  if (smiles) {
+    return smiles.length > 24 ? `${smiles.slice(0, 24)}…` : smiles
+  }
+
+  if (typeof fallbackIndex === 'number') {
+    return `#${fallbackIndex + 1}`
+  }
+  return candidate.id.slice(0, 8)
+}
+
+function resolveColumnLabel(candidate: ComparisonPropertySource, index: number): string {
+  return formatCandidateDisplayName(candidate, index)
 }
 
 /**
@@ -56,7 +97,8 @@ export function buildComparisonMatrix(
 ): ComparisonMatrix {
   const columns: ComparisonColumn[] = candidates.map((candidate, index) => ({
     id: candidate.id,
-    label: resolveColumnLabel(candidate, index)
+    label: resolveColumnLabel(candidate, index),
+    smiles: resolveCandidateSmiles(candidate) || null
   }))
 
   const rows: ComparisonRow[] = PROPERTY_COLUMNS.map((column: PropertyColumn) => {

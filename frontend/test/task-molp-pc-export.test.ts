@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   buildMolpPcCsv,
+  canExportMolpPcCsv,
   selectMolpPcCsvSourceFile
 } from '../src/domain/tasks/molp-pc-export.ts'
 
@@ -66,4 +67,37 @@ test('任务输出摘要应接入 MolP-Pc CSV 导出按钮', () => {
   assert.equal(source.includes('exportMolpPcCsv'), true)
   assert.equal(source.includes('canExportMolpPcCsv'), true)
   assert.equal(source.includes('tasks.exportMolpPcCsv'), true)
+})
+
+test('canExportMolpPcCsv 仅允许 molp-pc-property-prediction 白名单工具，拒绝 rdkit-properties / docking / gromacs', () => {
+  const propertiesCsv = [
+    {
+      filename: 'properties.csv',
+      original_name: 'properties.csv',
+      content_type: 'text/csv',
+      url: '/api/v1/files/prop/download'
+    }
+  ]
+  const rankingCsv = [
+    {
+      filename: 'ranking.csv',
+      original_name: 'ranking.csv',
+      content_type: 'text/csv',
+      url: '/api/v1/files/rank/download'
+    }
+  ]
+  const mdAnalysisCsv = [
+    {
+      filename: 'analysis.csv',
+      original_name: 'analysis.csv',
+      content_type: 'text/csv',
+      url: '/api/v1/files/analysis/download'
+    }
+  ]
+
+  assert.equal(canExportMolpPcCsv(propertiesCsv, 'rdkit-properties'), false)
+  assert.equal(canExportMolpPcCsv(rankingCsv, 'gnina-docking'), false)
+  assert.equal(canExportMolpPcCsv(propertiesCsv, null), false)
+  assert.equal(canExportMolpPcCsv(propertiesCsv, 'molp-pc-property-prediction'), true)
+  assert.equal(canExportMolpPcCsv(mdAnalysisCsv, 'molp-pc-property-prediction'), false)
 })
