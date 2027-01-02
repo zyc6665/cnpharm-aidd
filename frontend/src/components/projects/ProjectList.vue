@@ -106,7 +106,13 @@ const canDelete = (project: ResearchProject) => ['owner', 'admin'].includes(proj
 .status-paused { color: @warning-color; }
 .status-frozen { color: @warning-color; }
 .status-completed { color: @accent-color; }
-.status-archived { color: @text-disabled; }
+.status-archived {
+  padding: 1px 6px;
+  border: 1px solid @border-color;
+  border-radius: 4px;
+  background: @bg-hover;
+  color: @text-secondary;
+}
 .project-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: @spacing-xs; }
 .continue-action { white-space: nowrap; color: @accent-color; font-size: @font-size-sm; }
 .project-action { height: 24px; padding: 0 4px; font-size: @font-size-xs; }

@@ -172,7 +172,9 @@
     return getTaskScientificAttachmentEntries(props.task.outputs?.result, props.task.output_data)
   })
 
-  const canShowMolpPcCsvExport = computed(() => canExportMolpPcCsv(outputFiles.value))
+  const canShowMolpPcCsvExport = computed(() =>
+    canExportMolpPcCsv(outputFiles.value, props.task.tool_slug)
+  )
 
   const hasContent = computed(() => {
     return (

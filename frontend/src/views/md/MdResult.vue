@@ -125,10 +125,10 @@
       >
         <div v-if="interactionsSummary" class="md-result__interaction-tags">
           <a-tag v-if="interactionsSummary.mode" color="blue">
-            {{ t('md.result.interactionsSummaryMode', { mode: interactionsSummary.mode }) }}
+            {{ t('md.result.interactionsSummaryMode', { mode: formatInteractionMode(interactionsSummary.mode) }) }}
           </a-tag>
           <a-tag v-if="interactionsSummary.engine" color="green">
-            {{ t('md.result.interactionsSummaryEngine', { engine: interactionsSummary.engine }) }}
+            {{ t('md.result.interactionsSummaryEngine', { engine: formatInteractionEngine(interactionsSummary.engine) }) }}
           </a-tag>
           <a-tag color="purple">
             {{ t('md.result.interactionsSummaryTotal', { count: interactionsSummary.summary?.total_interactions ?? contactRows.length }) }}
@@ -251,7 +251,7 @@
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
 
   interface PapaParseResult { data: Array<Record<string, string>> }
-  const { t } = useI18n()
+  const { t, te } = useI18n()
   const route = useRoute()
   const taskId = computed(() => String(route.params.id ?? ''))
   const result = ref<MdResultDetail | null>(null)
@@ -513,8 +513,24 @@
   watch(taskId, () => { result.value = null; task.value = null; artifact.value = null; artifactVersionLoaded = null; analysisRows.value = []; rmsfRows.value = []; contactRows.value = []; interactionsSummary.value = null; metadata.value = {}; analysisLoadErrors.value = []; excludeVdw.value = false; void reload() }, { immediate: true })
   onMounted(() => { disposed = false })
   onBeforeUnmount(() => { disposed = true; requestSequence += 1; stopStream() })
+  function formatTaskStatusLabel(rawStatus?: string): string {
+    const normalized = (rawStatus ?? '').trim().toLowerCase()
+    if (!normalized) return '-'
+    const key = `tasks.status.${normalized}`
+    return typeof te === 'function' && te(key) ? t(key) : rawStatus!
+  }
+
+  function formatInteractionMode(mode: string): string {
+    const key = `md.result.interactionModes.${mode}`
+    return typeof te === 'function' && te(key) ? t(key) : mode
+  }
+
+  function formatInteractionEngine(engine: string): string {
+    return engine.toLowerCase() === 'prolif' ? 'ProLIF' : engine
+  }
+
   const overviewSections = computed<DescriptionSection[]>(() => [{ key: 'overview', fields: [
-    { key: 'status', label: t('md.result.taskStatus'), value: result.value?.status ?? '-', tagColor: statusColor.value },
+    { key: 'status', label: t('md.result.taskStatus'), value: formatTaskStatusLabel(result.value?.status), tagColor: statusColor.value },
     { key: 'forceField', label: t('md.result.forceField'), value: metadata.value.force_field ?? '-' },
     { key: 'simulationType', label: t('md.result.simulationType'), value: describeSimulationType(metadata.value, t), hint: describeLigandResidue(metadata.value, t) },
     { key: 'totalFrames', label: t('md.result.totalFrames'), value: totalFrames.value != null ? String(totalFrames.value) : '-' },

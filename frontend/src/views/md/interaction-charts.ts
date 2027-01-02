@@ -57,7 +57,7 @@ export interface ResidueOccupancyChartOptions {
 }
 
 /**
- * 构造「关键残基 × 相互作用类型」堆叠占据率柱状图（纵轴为占据率百分比，允许单残基多类型叠加 > 100%）。
+ * 构造「关键残基 × 相互作用类型」分组占据率柱状图（纵轴固定 0–100%，避免不同作用类型叠加超过 100% 造成误解）。
  */
 export function buildResidueOccupancyChartOption(
   rows: MdContactRow[],
@@ -103,8 +103,8 @@ export function buildResidueOccupancyChartOption(
   const series: SeriesOption[] = orderedTypes.map((type) => ({
     name: getInteractionTypeLabel(type, t),
     type: 'bar',
-    stack: 'occupancy',
-    barMaxWidth: 28,
+    barMaxWidth: 18,
+    barGap: '10%',
     emphasis: { focus: 'series' },
     itemStyle: { color: getInteractionTypeColor(type) },
     data: topResidues.map((res) => res.byType.get(type) ?? 0)
@@ -155,6 +155,8 @@ export function buildResidueOccupancyChartOption(
     },
     yAxis: {
       type: 'value',
+      min: 0,
+      max: 100,
       name: t('md.result.interactionsOccupancyAxis'),
       nameGap: 14,
       axisLabel: { formatter: '{value}%' }

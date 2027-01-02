@@ -18,7 +18,7 @@
 
     <p class="tool-description">{{ tool.description }}</p>
 
-    <div class="tool-stats">
+    <div v-if="showStats" class="tool-stats">
       <span class="stat-item">
         <PlayCircleOutlined />
         {{ t('tools.usageCount') }}: {{ formatToolStatCount(tool.statistics?.usage_count) }}
@@ -37,14 +37,15 @@
       </span>
     </div>
 
-    <div v-if="tool.current_version?.changelog" class="tool-changelog">
+    <div v-if="displayChangelog" class="tool-changelog">
       <h3>{{ t('tools.changelog') }}</h3>
-      <p>{{ tool.current_version.changelog }}</p>
+      <p>{{ displayChangelog }}</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+  import { computed } from 'vue'
   import { useI18n } from 'vue-i18n'
   import {
     EyeOutlined,
@@ -57,11 +58,23 @@
   import { formatToolStatCount } from '@/domain/tools'
   import { modelFamilyLabelKey } from '@/domain/tools/model-families'
 
-  defineProps<{
-    tool: Tool
-  }>()
+  const props = withDefaults(
+    defineProps<{
+      tool: Tool
+      showStats?: boolean
+    }>(),
+    {
+      showStats: true,
+    },
+  )
 
   const { t } = useI18n()
+
+  const displayChangelog = computed(() => {
+    const raw = props.tool.current_version?.changelog?.trim() || ''
+    if (!raw || /^Registered from Tool Package\b/i.test(raw)) return ''
+    return raw
+  })
 
   const categoryLabel = (category?: string | null) => {
     const key = modelFamilyLabelKey(category)
