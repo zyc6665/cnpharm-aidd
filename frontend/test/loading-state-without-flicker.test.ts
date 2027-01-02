@@ -60,9 +60,11 @@ test('列表与详情的加载态必须是两个状态', () => {
 
 test('首次进入页面要有首屏骨架，而不是白屏硬切内容', () => {
   const html = readSource('index.html')
+  const themeInit = readSource('public/theme-init.js')
   assert.equal(html.includes('id="app-splash"'), true)
-  // 主题要在 HTML 解析阶段落一次，否则暗色界面会先闪一下亮色。
-  assert.equal(html.includes("getItem('cpumodel_theme')"), true)
+  // 主题要在 HTML 解析阶段落一次，否则暗色界面会先闪一下亮色（外置静态脚本以满足严格 CSP）。
+  assert.equal(html.includes('theme-init.js'), true)
+  assert.equal(themeInit.includes("getItem('cpumodel_theme')"), true)
 
   const main = readSource('src/main.ts')
   assert.equal(main.includes('router.isReady().then(dismissSplash)'), true)

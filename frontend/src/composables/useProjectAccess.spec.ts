@@ -205,4 +205,29 @@ describe('useProjectAccess', () => {
     expect(noProject.canWrite.value).toBe(true)
     expect(noProject.uploadWriteBlockedReasonKey.value).toBe('')
   })
+
+  it('skips project loading when disabled (unauthenticated public view) and loads once enabled', async () => {
+    const loader = vi.fn().mockResolvedValue([project('p1', 'owner')])
+    const enabled = ref(false)
+    const projectId = ref('')
+    const access = useProjectAccess({
+      projectId,
+      required: false,
+      enabled,
+      loader
+    })
+    await flushPromises()
+
+    expect(loader).not.toHaveBeenCalled()
+    expect(access.allowed.value).toBe(true)
+
+    projectId.value = 'p1'
+    await flushPromises()
+    expect(loader).not.toHaveBeenCalled()
+
+    enabled.value = true
+    await flushPromises()
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(access.status.value).toBe('allowed')
+  })
 })

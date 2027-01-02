@@ -127,6 +127,18 @@
           <span v-if="!collapsed" class="nav-label">{{ t('nav.logout') }}</span>
         </button>
 
+        <router-link
+          v-else
+          :to="{ path: '/login', query: route.fullPath && route.path !== '/login' ? { redirect: route.fullPath } : undefined }"
+          class="nav-item"
+          data-testid="sidebar-login"
+          :aria-label="t('nav.login')"
+          :title="collapsed ? t('nav.login') : undefined"
+        >
+          <LoginOutlined class="nav-icon" />
+          <span v-if="!collapsed" class="nav-label">{{ t('nav.login') }}</span>
+        </router-link>
+
         <!-- 用户区 -->
         <div v-if="isLoggedIn" class="sidebar-user">
           <ProtectedAvatar
@@ -173,6 +185,7 @@ import {
   ExperimentOutlined,
   BlockOutlined,
   DashboardOutlined,
+  LoginOutlined,
   LogoutOutlined,
   BulbOutlined,
   MenuFoldOutlined,
@@ -205,11 +218,27 @@ const collapsed = computed(() => appStore.isCollapsed)
  * 普通工作区不经过这段逻辑，默认行为保持不变。
  */
 const isAdminLayout = computed(() => route.path === '/admin' || route.path.startsWith('/admin/'))
+const HOVER_SUPPRESS_MS = 350
+const hoverSuppressed = ref(false)
+let hoverTimer: ReturnType<typeof setTimeout> | undefined
+
+function suppressHoverBriefly() {
+  hoverSuppressed.value = true
+  if (hoverTimer) clearTimeout(hoverTimer)
+  hoverTimer = setTimeout(() => {
+    hoverSuppressed.value = false
+  }, HOVER_SUPPRESS_MS)
+}
+
 watch(
   isAdminLayout,
   (active) => {
-    if (active) appStore.enterAdminLayout()
-    else appStore.exitAdminLayout()
+    if (active) {
+      appStore.enterAdminLayout()
+      suppressHoverBriefly()
+    } else {
+      appStore.exitAdminLayout()
+    }
   },
   { immediate: true },
 )
@@ -309,20 +338,12 @@ function handleLogout() {
   })
 }
 
-const HOVER_SUPPRESS_MS = 350
-const hoverSuppressed = ref(false)
-let hoverTimer: ReturnType<typeof setTimeout> | undefined
-
 function toggleCollapsed() {
   appStore.toggleCollapsed()
   // 折叠按钮在侧栏内部：点完后鼠标仍停在侧栏上，若立刻允许 hover 展开，
   // 宽度会马上弹回 240px。折叠/展开后短暂忽略 hover，之后仍可用 hover 偷看菜单。
   // 350ms 覆盖常见双击间隔，也给指针离开侧栏留出时间；更短会弹回，更长会让 hover 偷看变迟钝。
-  hoverSuppressed.value = true
-  if (hoverTimer) clearTimeout(hoverTimer)
-  hoverTimer = setTimeout(() => {
-    hoverSuppressed.value = false
-  }, HOVER_SUPPRESS_MS)
+  suppressHoverBriefly()
 }
 
 onBeforeUnmount(() => {
@@ -441,10 +462,34 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 // 折叠后仍保留 hover 临时展开，但点击折叠后的 350ms 内忽略，
-// 否则按钮还在鼠标下方，宽度会立刻弹回去。
-.sidebar-collapsed:not(.sidebar-hover-suppressed) .shell-sidebar:hover {
+// 且管理后台（双栏）下禁止 hover 展开，避免空白 240px 侧栏覆盖管理二级菜单。
+.sidebar-collapsed:not(.sidebar-hover-suppressed):not(.admin-mode) .shell-sidebar:hover {
   width: @sidebar-width;
   box-shadow: @shadow-xl;
+}
+
+// 折叠态 56px 宽度下收紧顶部品牌区，隐藏 Logo 避免被挤压成 1px 细条；
+// 展开按钮居中，非管理态 hover 临时展开时再恢复品牌展示。
+.sidebar-collapsed .sidebar-brand {
+  padding: 0 @spacing-xs;
+  justify-content: center;
+  gap: 0;
+}
+
+.sidebar-collapsed .brand-link {
+  display: none;
+}
+
+.sidebar-collapsed:not(.sidebar-hover-suppressed):not(.admin-mode) .shell-sidebar:hover {
+  .sidebar-brand {
+    padding: @spacing-md @spacing-md;
+    justify-content: space-between;
+    gap: @spacing-sm;
+  }
+
+  .brand-link {
+    display: flex;
+  }
 }
 
 // ── 品牌区 ──
