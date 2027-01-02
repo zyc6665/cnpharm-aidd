@@ -153,6 +153,8 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .tool-input-source__header {
@@ -172,6 +174,8 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .tool-input-source__empty {

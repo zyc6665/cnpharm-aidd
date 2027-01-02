@@ -258,6 +258,12 @@
     display: grid;
     gap: @spacing-xs;
     align-content: start;
+    min-width: 0;
+  }
+
+  .run-input-field :deep(.ant-select) {
+    width: 100%;
+    max-width: 100%;
   }
 
   .run-input-label-row {
