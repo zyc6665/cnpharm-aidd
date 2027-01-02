@@ -259,13 +259,14 @@ describe('ProjectOverview', () => {
     expect(wrapper.find('[data-testid="project-structure-prepare"]').attributes('href')).toBe(
       '/projects/project-1/targets?prepare=1'
     )
-    // 保留已有的工作流与项目设置入口，并提供可选流程引导入口。
+    // 保留已有的工作流入口，项目设置由顶部 ProjectWorkspaceNav 统一提供（避免页头重复按钮），并提供可选流程引导入口。
     expect(wrapper.find('[data-testid="project-workflow-entry"]').attributes('href')).toBe(
       '/projects/project-1/workflow'
     )
+    expect(wrapper.findComponent({ name: 'ProjectWorkspaceNav' }).exists()).toBe(true)
     expect(
-      wrapper.findAll('a').some(link => link.text().includes('项目设置'))
-    ).toBe(true)
+      wrapper.findAll('.header-actions a').some(link => link.text().includes('项目设置'))
+    ).toBe(false)
     expect(wrapper.find('[data-testid="project-guided-entry"]').attributes('href')).toBe(
       '/design?project_id=project-1&focus=structure'
     )

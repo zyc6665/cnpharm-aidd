@@ -175,7 +175,10 @@
               <div class="artifact-main">
                 <strong :title="artifact.title">{{ artifact.title }}</strong>
                 <span class="artifact-meta">
-                  <em class="artifact-type">{{ artifact.typeLabel }}</em>
+                  <em
+                    v-if="artifact.typeLabel && !artifact.title.startsWith(artifact.typeLabel)"
+                    class="artifact-type"
+                  >{{ artifact.typeLabel }}</em>
                   <span
                     v-if="artifact.fileName"
                     class="artifact-file mono-cell"
@@ -297,7 +300,7 @@ const todoCards = computed(() => {
       labelKey: 'workspace.todo.attention',
       hintKey: 'workspace.todo.attentionHint',
       to: '/tasks?view=needs_attention',
-      tone: 'attention',
+      tone: counts && counts.needs_attention > 0 ? 'attention' : 'neutral',
       value: counts ? counts.needs_attention : '-'
     },
     {

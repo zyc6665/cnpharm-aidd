@@ -145,7 +145,9 @@
             :src="userAvatar"
             :size="28"
             class="user-avatar"
-          />
+          >
+            {{ userInitial }}
+          </ProtectedAvatar>
           <span v-if="!collapsed" class="user-name">{{ currentUserName }}</span>
         </div>
       </div>
@@ -251,6 +253,7 @@ const mobileNavOpen = ref(false)
 const isAdmin = computed(() => userStore.isAdmin)
 const isLoggedIn = computed(() => userStore.isLoggedIn)
 const currentUserName = computed(() => userStore.user?.display_name ?? userStore.user?.username)
+const userInitial = computed(() => (currentUserName.value?.trim().charAt(0) || 'U').toUpperCase())
 const userAvatar = computed(() => userStore.avatar)
 
 // ── 导航 ──
@@ -700,6 +703,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .user-avatar {
   flex-shrink: 0;
   border-radius: @border-radius-round;
+  background: @accent-color-light;
+  color: @accent-color;
+  border: 1px solid @accent-color-border;
+  font-size: @font-size-xs;
+  font-weight: @font-weight-semibold;
 }
 
 .user-name {

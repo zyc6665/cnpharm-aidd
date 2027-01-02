@@ -55,9 +55,6 @@
         <router-link :to="`/projects/${projectId}/targets`" data-testid="open-targets">
           <a-button type="primary">进入靶点分析</a-button>
         </router-link>
-        <router-link :to="`/projects/${projectId}/settings`">
-          <a-button>项目设置</a-button>
-        </router-link>
       </div>
     </header>
 
@@ -111,7 +108,7 @@
           data-testid="project-artifacts-entry"
           @click="handleArtifactsEntryClick"
         >
-          <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.continueTitle') }}</span>
+          <span class="continue-card__eyebrow">{{ t('projectWorkspace.overview.artifactsEyebrow') }}</span>
           <strong>{{ artifactsTitle }}</strong>
           <span>{{ artifactsHint }}</span>
         </router-link>
@@ -420,6 +417,7 @@
     getArtifactVersions,
     type ArtifactVersionEligibilityReason
   } from '@/domain/tools'
+  import { artifactTypeLabelKey } from '@/domain/artifacts/presentation'
 
   interface OverviewReuseVersionEntry {
     versionId: string
@@ -566,13 +564,25 @@
       .join(separator)
   }
 
+  function formatOverviewArtifactTypeLabel(artifact: TypedArtifact): string {
+    const raw = getProjectArtifactTypeLabel(artifact)
+    const key = artifactTypeLabelKey(raw)
+    return key !== 'artifacts.type.unknown' ? t(key) : raw
+  }
+
   /**
    * 历史产物继续入口：按 latest 指针标记最新版本，逐版本校验可读性；
    * 不可用版本直接展示阻断原因，绝不静默替换成其他版本。
+   * 优先展示可直接作为下游输入的科学产物，将 run_report 排在后面。
    */
   const reusableArtifactEntries = computed<OverviewReuseArtifactEntry[]>(() => {
     if (!overview.value || projectIsEmpty.value) return []
-    return displayedArtifacts.value.slice(0, 6).map((artifact) => {
+    const prioritized = [...displayedArtifacts.value].sort((a, b) => {
+      const aReport = isRunReportArtifact(a) ? 1 : 0
+      const bReport = isRunReportArtifact(b) ? 1 : 0
+      return aReport - bReport
+    })
+    return prioritized.slice(0, 6).map((artifact) => {
       const versions = getArtifactVersions(artifact).map((version) => {
         const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
         return {
@@ -591,7 +601,7 @@
       return {
         artifact,
         name: artifact.name || artifact.latest_version.filename,
-        typeLabel: getProjectArtifactTypeLabel(artifact),
+        typeLabel: formatOverviewArtifactTypeLabel(artifact),
         versions
       }
     })

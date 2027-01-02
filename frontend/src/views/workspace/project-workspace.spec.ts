@@ -153,7 +153,7 @@ describe('Project workspace', () => {
     vi.mocked(deleteProject).mockResolvedValue({ data: { id: projects[0]!.id } } as never)
   })
 
-  it('首屏聚焦新建项目、最近项目、待处理任务和最近 Artifact', async () => {
+  it('首屏聚焦新建项目、最近项目、待处理任务和最近产物', async () => {
     const wrapper = renderWorkspace()
     await flushPromises()
 
@@ -163,7 +163,7 @@ describe('Project workspace', () => {
     expect(wrapper.text()).toContain('需要关注的任务')
     expect(wrapper.text()).toContain('LVpocket 执行审批')
     expect(wrapper.text()).toContain('远程执行节点不可用')
-    expect(wrapper.text()).toContain('最近 Artifact')
+    expect(wrapper.text()).toContain('最近产物')
     expect(wrapper.text()).toContain('EGFR 口袋')
     // 类型显示中文名而不是 ``binding_pocket@1`` 这种协议标识；文件名降到次要行。
     expect(wrapper.text()).toContain('结合口袋')
@@ -190,7 +190,7 @@ describe('Project workspace', () => {
 
     expect(wrapper.text()).toContain('暂无研究项目')
     expect(wrapper.text()).toContain('暂无待审批或失败任务')
-    expect(wrapper.text()).toContain('暂无 Artifact')
+    expect(wrapper.text()).toContain('暂无产物')
   })
 
   it('任一首页接口失败时展示重试操作并重新加载全部数据', async () => {
