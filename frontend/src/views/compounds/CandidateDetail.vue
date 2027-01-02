@@ -36,8 +36,8 @@
           <a-button :loading="loading" data-testid="candidate-refresh" @click="loadCandidate">
             {{ t('common.refresh') }}
           </a-button>
-          <router-link v-if="candidate?.project_id" :to="`/projects/${candidate.project_id}/assets`">
-            <a-button data-testid="candidate-back-assets">{{ t('compounds.backToAssets') }}</a-button>
+          <router-link v-if="candidate?.project_id" :to="`/projects/${candidate.project_id}/candidates`">
+            <a-button data-testid="candidate-back-candidates">{{ t('candidates.compare.backToCandidates') }}</a-button>
           </router-link>
         </a-space>
       </template>
@@ -61,7 +61,7 @@
     <template v-else-if="candidate">
       <a-descriptions bordered :column="2" size="small" data-testid="candidate-facts">
         <a-descriptions-item :label="t('candidates.fields.name')">
-          {{ candidate.name || '-' }}
+          {{ candidateDisplayName }}
         </a-descriptions-item>
         <a-descriptions-item :label="t('candidates.fields.code')">
           {{ candidate.code || '-' }}
@@ -146,10 +146,19 @@
       <section class="candidate-section">
         <h3 class="section-title">{{ t('candidates.detail.relatedTask') }}</h3>
         <div v-if="candidate.task_id" class="related-links" data-testid="candidate-related-task">
-          <router-link :to="`/tasks/${candidate.task_id}`" class="related-link">
-            {{ candidate.task_id }}
+          <router-link
+            :to="taskRoute(candidate.task_id)"
+            class="related-link"
+            :title="candidate.task_id"
+            data-testid="candidate-related-task-link"
+          >
+            {{ relatedTaskLabel }}
           </router-link>
-          <router-link :to="resultRoute(candidate.task_id)" class="related-link">
+          <router-link
+            :to="resultRoute(candidate.task_id)"
+            class="related-link"
+            data-testid="candidate-related-result-link"
+          >
             {{ t('candidates.detail.relatedResult') }}
           </router-link>
         </div>
@@ -214,6 +223,7 @@
   import {
     PROPERTY_COLUMNS,
     candidateLocationLabel,
+    formatCandidateDisplayName,
     formatPropertyValue,
     readPropertyValue
   } from '@/domain/compounds'
@@ -296,7 +306,19 @@
     }
   }
 
+  function taskRoute(taskId: string): string {
+    const projectId = candidate.value?.project_id
+    if (projectId) {
+      return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`
+    }
+    return `/tasks/${encodeURIComponent(taskId)}`
+  }
+
   function resultRoute(taskId: string): string {
+    const projectId = candidate.value?.project_id
+    if (projectId) {
+      return `/projects/${encodeURIComponent(projectId)}/results/${encodeURIComponent(taskId)}`
+    }
     return `/results/${encodeURIComponent(taskId)}`
   }
 
@@ -360,12 +382,25 @@
     ]
   })
 
+  const candidateDisplayName = computed(() => {
+    const current = candidate.value
+    if (!current) return '-'
+    return formatCandidateDisplayName(current)
+  })
+
   const candidateTitle = computed(() => {
     const current = candidate.value
     if (!current) {
       return t('candidates.detail.title')
     }
-    return current.name || current.code || t('candidates.detail.title')
+    return formatCandidateDisplayName(current) || t('candidates.detail.title')
+  })
+
+  const relatedTaskLabel = computed(() => {
+    const taskId = candidate.value?.task_id
+    if (!taskId) return ''
+    const matched = resultRows.value.find(row => row.task_id === taskId)
+    return matched?.name?.trim() || `#${taskId.slice(0, 8)}`
   })
 
   const propertyColumns = computed(() => [

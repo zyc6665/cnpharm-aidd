@@ -72,7 +72,7 @@
             {{ record.name || record.task_id }}
           </router-link>
           <span class="result-source mono-cell" :title="record.task_id">
-            {{ t('results.sourceTask') }}: {{ record.task_id }}
+            {{ t('results.sourceTask') }}: #{{ record.task_id.slice(0, 8) }}
           </span>
         </template>
         <template v-else-if="column.key === 'type'">
@@ -210,14 +210,14 @@
   )
 
   const columns = computed(() => [
-    { title: t('results.columns.name'), key: 'name', width: 280 },
-    { title: t('results.columns.type'), key: 'type', width: 160 },
-    { title: t('results.columns.availability'), key: 'availability', width: 120 },
-    { title: t('results.columns.status'), key: 'status', width: 120 },
-    { title: t('results.columns.finishedAt'), key: 'finished_at', width: 170 },
-    { title: t('results.columns.submittedBy'), key: 'submitted_by', width: 160 },
-    { title: t('results.columns.executionTime'), key: 'execution_time_sec', width: 120 },
-    { title: t('results.columns.actions'), key: 'actions', width: 100 }
+    { title: t('results.columns.name'), key: 'name', width: 240 },
+    { title: t('results.columns.type'), key: 'type', width: 150 },
+    { title: t('results.columns.availability'), key: 'availability', width: 92 },
+    { title: t('results.columns.status'), key: 'status', width: 84 },
+    { title: t('results.columns.finishedAt'), key: 'finished_at', width: 148 },
+    { title: t('results.columns.submittedBy'), key: 'submitted_by', width: 96 },
+    { title: t('results.columns.executionTime'), key: 'execution_time_sec', width: 82 },
+    { title: t('results.columns.actions'), key: 'actions', width: 92 }
   ])
 
   function statusColor(status: TaskStatus): string {
@@ -462,6 +462,9 @@
     margin-top: 2px;
     color: @text-tertiary;
     font-size: @font-size-xs;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .result-action {

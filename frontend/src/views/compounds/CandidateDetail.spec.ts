@@ -136,4 +136,49 @@ describe('CandidateDetail provenance and siblings', () => {
     expect(wrapper.get('[data-testid="candidate-sibling-prev"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="candidate-sibling-position"]').text()).toBe('1 / 3')
   })
+
+  it('缺省名称回退为 attrs.mol_index（分子 #N），返回候选物列表且关联任务保留项目上下文', async () => {
+    route.params = { candidateId: 'c9' }
+    route.query = { project_id: 'p1' }
+    const generatedCandidate = {
+      ...candidate('c9', ''),
+      name: null,
+      code: null,
+      candidate_type: 'SMALL_MOLECULE',
+      peptide_sequence: null,
+      task_id: '1d9cc137-f54f-4aa8-8eaa-89fb58c99e50',
+      attrs: { mol_index: 9 },
+    }
+    getCandidateMock.mockResolvedValue({ data: generatedCandidate })
+    listCandidateResultsMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            task_id: '1d9cc137-f54f-4aa8-8eaa-89fb58c99e50',
+            name: '分子生成 · LDDM',
+            tool_name: 'LDDM 口袋条件分子生成',
+            status: 'completed',
+            finished_at: '2026-11-26T10:27:00Z',
+          },
+        ],
+      },
+    })
+
+    const wrapper = mount(CandidateDetail, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="candidate-facts"]').text()).toContain('分子 #9')
+    const hrefs = wrapper.findAll('.router-link').map(link => link.attributes('href') ?? '')
+    expect(hrefs).toContain('/projects/p1/candidates')
+
+    const taskLink = wrapper.get('[data-testid="candidate-related-task-link"]')
+    expect(taskLink.text()).toBe('分子生成 · LDDM')
+    expect(taskLink.attributes('href')).toBe(
+      '/projects/p1/tasks/1d9cc137-f54f-4aa8-8eaa-89fb58c99e50'
+    )
+    const resultLink = wrapper.get('[data-testid="candidate-related-result-link"]')
+    expect(resultLink.attributes('href')).toBe(
+      '/projects/p1/results/1d9cc137-f54f-4aa8-8eaa-89fb58c99e50'
+    )
+  })
 })

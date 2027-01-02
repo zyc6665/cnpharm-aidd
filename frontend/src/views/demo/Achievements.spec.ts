@@ -1,8 +1,12 @@
+import { reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Achievements from './Achievements.vue'
 
 const routerPush = vi.fn()
+const routerReplace = vi.fn()
+const mockRoute = reactive({ query: {} as Record<string, string> })
+const listProjectsMock = vi.hoisted(() => vi.fn())
 const api = vi.hoisted(() => ({
   getStructurePdbManifest: vi.fn(),
   getTarget: vi.fn(),
@@ -18,8 +22,8 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => mockRoute,
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -27,7 +31,7 @@ vi.mock('ant-design-vue', () => ({
 }))
 
 vi.mock('@/api/projects', () => ({
-  listProjects: vi.fn().mockResolvedValue({ data: { items: [] } }),
+  listProjects: (...args: unknown[]) => listProjectsMock(...args),
 }))
 vi.mock('@/api/targets', () => api)
 vi.mock('@/api/compounds', () => ({ listCandidates: api.listCandidates }))
@@ -118,6 +122,9 @@ describe('Achievements 三维数据来源与空预览回退 (U32)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     routerPush.mockReset()
+    routerReplace.mockReset()
+    mockRoute.query = {}
+    listProjectsMock.mockResolvedValue({ data: { items: [] } })
   })
 
   it('有结构文件时标注三维数据来源为结构文件', async () => {
@@ -179,5 +186,32 @@ describe('Achievements 三维数据来源与空预览回退 (U32)', () => {
     expect(source.text()).toContain('本地示例结构')
     expect(wrapper.find('.pocket-viewer-stub').exists()).toBe(true)
     vi.unstubAllGlobals()
+  })
+
+  it('独立页支持 snake_case 的 project_id 与 target_id 查询参数，避免落回默认项目', async () => {
+    mockRoute.query = { project_id: 'proj-egfr', target_id: 't-2' }
+    listProjectsMock.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'proj-default', name: '默认项目' },
+          { id: 'proj-egfr', name: 'EGFR 抑制剂研发项目' },
+        ],
+      },
+    })
+    setupApi({})
+    api.listTargets.mockResolvedValue({
+      data: {
+        items: [
+          { id: 't-1', name: 'BTK', gene_name: 'BTK' },
+          { id: 't-2', name: 'EGFR', gene_name: 'EGFR' },
+        ],
+      },
+    })
+
+    mount(Achievements, { global: { stubs } })
+    await flushPromises()
+
+    expect(api.listTargets).toHaveBeenCalledWith('proj-egfr')
+    expect(api.getTarget).toHaveBeenCalledWith('t-2')
   })
 })

@@ -1,9 +1,10 @@
 <template>
   <a-table
-    :scroll="{ x: 'max-content' }"
+    :scroll="{ x: 1020 }"
     :columns="columns"
     :data-source="items"
     :pagination="false"
+    :row-class-name="resolveRowClassName"
     row-key="rowKey"
     size="small"
     data-testid="assets-artifact-table"
@@ -13,7 +14,12 @@
         <a-tag color="blue">{{ artifactTypeLabel(record.artifact_type) }}</a-tag>
       </template>
       <template v-else-if="column.key === 'filename'">
-        <span class="mono">{{ record.version?.filename || '-' }}</span>
+        <span
+          class="mono artifact-filename-cell"
+          :title="record.version?.filename || '-'"
+        >
+          {{ record.version?.filename || '-' }}
+        </span>
       </template>
       <template v-else-if="column.key === 'version'">
         <a-space v-if="showHistoryToggle" size="small">
@@ -163,6 +169,8 @@
       canWrite: boolean
       projectId?: string
       showHistoryToggle?: boolean
+      highlightedArtifactId?: string
+      highlightedVersionId?: string
       expandedFilesRowKeys: Record<string, boolean>
       expandedHistoryArtifactIds?: Record<string, boolean>
       artifactTypeLabel: (type: string) => string
@@ -171,9 +179,24 @@
     {
       projectId: '',
       showHistoryToggle: false,
+      highlightedArtifactId: '',
+      highlightedVersionId: '',
       expandedHistoryArtifactIds: () => ({}),
     }
   )
+
+  function resolveRowClassName(record: ArtifactDisplayRow): string {
+    if (!props.highlightedArtifactId || record.artifact?.id !== props.highlightedArtifactId) {
+      return ''
+    }
+    if (props.highlightedVersionId && record.version?.id !== props.highlightedVersionId) {
+      const hasHistoryMatch = record.historyVersions.some(
+        ver => ver.id === props.highlightedVersionId
+      )
+      if (!hasHistoryMatch) return ''
+    }
+    return 'artifact-row--highlighted'
+  }
 
   const STRUCTURE_EXT_PATTERN = /\.(?:pdb|ent|cif|mmcif|sdf|sd|mol2)$/i
 
@@ -206,6 +229,26 @@
   .artifact-folder-time {
     color: @text-tertiary;
     font-size: @font-size-xs;
+  }
+
+  .artifact-viewer-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    white-space: nowrap;
+  }
+
+  .artifact-filename-cell {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+
+  :deep(.artifact-row--highlighted) > td {
+    background: var(--color-primary-bg, rgba(22, 119, 255, 0.08)) !important;
   }
 
   .artifact-history-list {

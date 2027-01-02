@@ -621,6 +621,17 @@ function pocketRowEvents(record: PocketSummary) {
   }
 }
 
+function readRouteQueryParam(keys: string[]): string {
+  const query = route.query ?? {}
+  for (const key of keys) {
+    const value = query[key]
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return ''
+}
+
 async function loadProjects() {
   if (props.embeddedProjectId) {
     projectId.value = props.embeddedProjectId
@@ -629,7 +640,7 @@ async function loadProjects() {
   try {
     const response = await listProjects()
     projects.value = response.data.items ?? []
-    const queryProject = typeof route.query.projectId === 'string' ? route.query.projectId : ''
+    const queryProject = readRouteQueryParam(['project_id', 'projectId'])
     const preferred = projects.value.find((project) => project.id === queryProject)
     projectId.value = preferred?.id ?? projects.value[0]?.id ?? ''
   } catch {
@@ -642,7 +653,7 @@ async function loadTargets() {
   try {
     const response = await listTargets(projectId.value)
     targets.value = response.data.items ?? []
-    const queryTarget = typeof route.query.targetId === 'string' ? route.query.targetId : ''
+    const queryTarget = readRouteQueryParam(['target_id', 'targetId'])
     const preferred = targets.value.find((target) => target.id === queryTarget)
     targetId.value = preferred?.id ?? targets.value[0]?.id ?? ''
   } catch {
@@ -840,12 +851,14 @@ async function manualRefresh() {
 }
 
 function onProjectChange() {
-  router.replace({ query: { ...route.query, projectId: projectId.value } })
+  const { projectId: _legacyProject, targetId: _legacyTarget, target_id: _oldTarget, ...rest } = route.query ?? {}
+  router.replace({ query: { ...rest, project_id: projectId.value } })
   loadProject()
 }
 
 function onTargetChange() {
-  router.replace({ query: { ...route.query, targetId: targetId.value } })
+  const { targetId: _legacyTarget, ...rest } = route.query ?? {}
+  router.replace({ query: { ...rest, target_id: targetId.value } })
   loadTargetContext()
 }
 
@@ -874,11 +887,11 @@ function goDesign() {
 }
 
 function goPredict() {
-  router.push({ path: '/predict', query: { projectId: projectId.value } })
+  router.push({ path: '/predict', query: { project_id: projectId.value } })
 }
 
 function goScreen() {
-  router.push({ path: '/screen', query: { projectId: projectId.value } })
+  router.push({ path: '/screen', query: { project_id: projectId.value } })
 }
 
 function goResult(taskId: string) {

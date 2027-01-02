@@ -1,7 +1,13 @@
+import { reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Assets from './Assets.vue'
 import type { TypedArtifact } from '@/types/artifacts'
+
+const mockRoute = reactive({
+  params: { projectId: 'project-1' } as Record<string, string>,
+  query: {} as Record<string, string>,
+})
 
 const api = vi.hoisted(() => ({
   getAllProjectArtifacts: vi.fn(),
@@ -55,7 +61,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { projectId: 'project-1' } }),
+  useRoute: () => mockRoute,
 }))
 
 const ATableStub = {
@@ -132,7 +138,10 @@ const stubs = {
   ACard: PassThrough,
   AForm: PassThrough,
   AFormItem: PassThrough,
-  AAlert: PassThrough,
+  AAlert: {
+    props: ['message'],
+    template: '<div><span>{{ message }}</span><slot name="description" /><slot name="action" /><slot /></div>',
+  },
   ASpin: PassThrough,
   ATag: PassThrough,
   AEmpty: true,
@@ -717,5 +726,37 @@ describe('Assets 数据空间产物重命名', () => {
     const downloadBtn = emptySection.findAll('button').find(btn => btn.text().includes('common.download'))
     expect(downloadBtn).toBeDefined()
     expect(downloadBtn!.attributes('disabled')).toBeDefined()
+  })
+
+  it('携带 artifact_id 与 version_id 进入时展示定位提示条并提供三维查看/下载入口', async () => {
+    mockRoute.query = { artifact_id: 'art-focus', version_id: 'ver-focus-1' }
+    const focused = makeArtifact({
+      id: 'art-focus',
+      name: '3htb_jz4.sdf',
+      artifact_type: 'ligand_structure',
+      latest_version: {
+        id: 'ver-focus-1',
+        version: 1,
+        filename: '3htb_jz4.sdf',
+        size_bytes: 1920,
+        sha256: 'a'.repeat(64),
+        status: 'available',
+        source_task_id: null,
+        created_at: '2026-12-08T14:34:00Z',
+      },
+    })
+    api.getAllProjectArtifacts.mockResolvedValue({
+      data: { items: [focused], total: 1 },
+    })
+
+    const wrapper = await mountLoadedAssets()
+    const banner = wrapper.find('[data-testid="assets-focused-artifact-banner"]')
+    expect(banner.exists()).toBe(true)
+    const viewerLink = wrapper.find('[data-testid="assets-focused-viewer-link"]')
+    expect(viewerLink.exists()).toBe(true)
+    expect(viewerLink.attributes('href')).toBe(
+      '/viewer?project_id=project-1&artifact_id=art-focus&version_id=ver-focus-1'
+    )
+    mockRoute.query = {}
   })
 })

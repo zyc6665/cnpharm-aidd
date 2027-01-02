@@ -50,10 +50,15 @@ function makeRow(input: {
 
 const stubs = {
   ATable: {
-    props: ['columns', 'dataSource'],
+    props: ['columns', 'dataSource', 'rowClassName'],
     template: `
       <table>
-        <tr v-for="record in dataSource" :key="record.rowKey" :data-row-id="record.artifact.id">
+        <tr
+          v-for="record in dataSource"
+          :key="record.rowKey"
+          :data-row-id="record.artifact.id"
+          :class="typeof rowClassName === 'function' ? rowClassName(record) : ''"
+        >
           <td v-for="column in columns" :key="column.key">
             <slot name="bodyCell" :column="column" :record="record" />
           </td>
@@ -91,5 +96,28 @@ describe('ArtifactSectionTable 3D viewer quick link', () => {
     expect(links[0]?.attributes('to')).toBe(
       '/viewer?project_id=proj-egfr&artifact_id=art-pdb&version_id=ver-2'
     )
+  })
+
+  it('高亮指定的 artifact_id 与 version_id 命中行', () => {
+    const wrapper = mount(ArtifactSectionTable, {
+      props: {
+        items: [
+          makeRow({ artifactId: 'art-pdb', versionId: 'ver-2', filename: 'receptor.pdb' }),
+          makeRow({ artifactId: 'art-sdf', versionId: 'ver-5', filename: 'ligand.sdf' }),
+        ],
+        columns: tableColumns,
+        canWrite: false,
+        projectId: 'proj-egfr',
+        highlightedArtifactId: 'art-sdf',
+        highlightedVersionId: 'ver-5',
+        expandedFilesRowKeys: {},
+        artifactTypeLabel: type => type,
+        rowMoleculeCount: () => 0,
+      },
+      global: { stubs },
+    })
+
+    expect(wrapper.get('tr[data-row-id="art-sdf"]').classes()).toContain('artifact-row--highlighted')
+    expect(wrapper.get('tr[data-row-id="art-pdb"]').classes()).not.toContain('artifact-row--highlighted')
   })
 })
