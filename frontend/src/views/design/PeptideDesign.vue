@@ -1,5 +1,6 @@
 <template>
   <main class="design-page" data-testid="peptide-design-page">
+    <ProjectWorkspaceNav v-if="projectId && !props.initialProjectId" :project-id="projectId" />
     <AppPageHeader :title="pageTitle" :subtitle="pageSubtitle" show-back />
 
     <a-spin :spinning="resolving">
@@ -263,6 +264,7 @@
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import ModelSelect from '@/components/design/ModelSelect.vue'
   import ModelParameterForm, {
     type ParameterFieldOverride
@@ -279,7 +281,7 @@
   import { useOperationGuard } from '@/composables/useOperationGuard'
   import { useProjectAccess } from '@/composables/useProjectAccess'
   import { useRequestSequence } from '@/composables/useRequestSequence'
-  import { buildToolInputSourceOptions } from '@/domain/tools/input-sources'
+  import { buildToolInputSourceOptions, toolSourceOption } from '@/domain/tools/input-sources'
   import {
     listDesignProjects,
     resolvePocketInputBinding,
@@ -327,7 +329,12 @@
     loader: listDesignProjects
   })
   const projectAccessLoading = projectAccess.loading
-  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const proteinSourceOptions = computed(() =>
+    buildToolInputSourceOptions([
+      toolSourceOption('project', 'project', { labelKey: 'tools.inputSource.targetStructure' }),
+      'upload'
+    ])
+  )
   const submitGuard = useOperationGuard()
 
   function cancelPendingSubmit(): void {

@@ -647,6 +647,11 @@ describe('ScreenConfig input sources', () => {
 
     const wrapper = mountPage()
     await flushPromises()
+    wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+      .vm.$emit('update:value', 'upload')
+    await flushPromises()
     const receptorUpload = wrapper
       .findAllComponents(AUploadStub)
       .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
@@ -2195,6 +2200,11 @@ describe('ScreenConfig input sources', () => {
     }
     const wrapper = mountPage()
     await flushPromises()
+    wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+      .vm.$emit('update:value', 'upload')
+    await flushPromises()
     const receptorUpload = wrapper
       .findAllComponents(AUploadStub)
       .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
@@ -2277,6 +2287,11 @@ describe('ScreenConfig input sources', () => {
     submitToolTaskMock.mockResolvedValue({ id: 'task-runner-gnina' })
 
     const wrapper = mountPage()
+    await flushPromises()
+    wrapper
+      .findAllComponents(ARadioGroupStub)
+      .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+      .vm.$emit('update:value', 'upload')
     await flushPromises()
     // runner：项目内上传被就地提示无写入权限，上传按钮禁用
     expect(wrapper.find('[data-testid="screen-upload-write-notice"]').text()).toContain(
@@ -2404,6 +2419,14 @@ describe('ScreenConfig input sources', () => {
     })
     const wrapper = mountPage()
     await flushPromises()
+    const switchReceptorUpload = async () => {
+      wrapper
+        .findAllComponents(ARadioGroupStub)
+        .find(group => group.attributes('data-testid') === 'screen-config-receptor-source')!
+        .vm.$emit('update:value', 'upload')
+      await flushPromises()
+    }
+    await switchReceptorUpload()
     const receptorUpload = () => wrapper
       .findAllComponents(AUploadStub)
       .find(item => item.attributes('data-testid') === 'screen-config-receptor-upload')!
@@ -2415,6 +2438,7 @@ describe('ScreenConfig input sources', () => {
 
     route.query = { project_id: 'p2' }
     await flushPromises()
+    await switchReceptorUpload()
     expect(wrapper.find('[data-testid="screen-upload-write-notice"]').exists()).toBe(false)
     expect(receptorUpload().props('disabled')).toBe(false)
     await (receptorUpload().props('beforeUpload') as (file: File) => Promise<boolean>)(new File(['ATOM'], 'p2.pdb'))
@@ -2897,5 +2921,138 @@ describe('ScreenConfig template sketch and RDKit core SMARTS', () => {
     expect((wrapper.vm as unknown as { dockLigandError: string }).dockLigandError).toBe(
       'screening.config.dockLigandSingleOnly'
     )
+  })
+})
+
+describe('ScreenConfig #720 smart project defaults, molecule_table artifacts, pocket hint, and workspace nav', () => {
+  beforeEach(() => {
+    route.params = {}
+    route.query = {}
+    listProjectsMock.mockResolvedValue({
+      data: { items: [{ id: 'p1', name: '演示项目', role: 'owner', status: 'active' }] }
+    })
+    listTargetsMock.mockResolvedValue({ data: { items: [] } })
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [], total: 0 } })
+    listPocketsMock.mockResolvedValue({ data: { items: [] } })
+    submitToolTaskMock.mockReset()
+    submitToolTaskMock.mockResolvedValue({ id: 'task-720' })
+    uploadFileMock.mockReset()
+  })
+
+  it('auto-defaults receptor and ligand to project sources when data exists, and falls back to upload when empty', async () => {
+    route.query = { project_id: 'p1' }
+    const emptyWrapper = mountPage()
+    await flushPromises()
+    const emptyVm = emptyWrapper.vm as unknown as { receptorSource: string; ligandSource: string }
+    expect(emptyVm.receptorSource).toBe('upload')
+    expect(emptyVm.ligandSource).toBe('upload')
+
+    listTargetsMock.mockResolvedValue({ data: { items: [{ id: 't1', name: 'EGFR' }] } })
+    listCandidateSetsMock.mockResolvedValue({
+      data: { items: [{ id: 'set-1', name: '候选集 A', item_count: 10 }] }
+    })
+    const populatedWrapper = mountPage()
+    await flushPromises()
+    const populatedVm = populatedWrapper.vm as unknown as { receptorSource: string; ligandSource: string }
+    expect(populatedVm.receptorSource).toBe('project')
+    expect(populatedVm.ligandSource).toBe('candidate')
+  })
+
+  it('auto-defaults to receptor artifact and molecule_table artifact when targets/candidate sets are empty, and binds molecule_table on submit', async () => {
+    route.query = { project_id: 'p1' }
+    getAllProjectArtifactsMock.mockResolvedValue({
+      data: {
+        items: [
+          artifactFixture('protein', 'rec'),
+          {
+            id: 'art-mol-table',
+            project_id: 'p1',
+            artifact_type: 'molecule_table',
+            semantic_type: 'molecule_table@1',
+            standard_type: 'molecule_table',
+            name: 'Pocket2Mol 生成集.csv',
+            latest_version: {
+              id: 'ver-mol-table',
+              version: 1,
+              filename: 'Pocket2Mol 生成集.csv',
+              status: 'ready',
+              content_type: 'text/csv',
+              size_bytes: 120,
+              sha256: 'sha-mt',
+              created_at: '2026-01-01T00:00:00Z'
+            },
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z'
+          }
+        ],
+        total: 2
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { receptorSource: string; ligandSource: string }
+    expect(vm.receptorSource).toBe('artifact')
+    expect(vm.ligandSource).toBe('artifact')
+
+    await wrapper.find('[data-testid="screen-config-receptor-artifact"]').setValue('version-rec')
+    await wrapper.find('[data-testid="screen-config-ligand-artifact"]').setValue('ver-mol-table')
+    await flushPromises()
+    await wrapper.find('[data-testid="screen-config-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        inputBindings: {
+          protein_pdb: 'version-rec',
+          ligand_smiles: 'ver-mol-table'
+        }
+      })
+    )
+  })
+
+  it('shows accurate manual pocket hint when no saved pockets are rendered and saved-pocket hint when pockets exist', async () => {
+    route.query = { project_id: 'p1' }
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="screen-pocket-center-hint"]').text()).toBe(
+      'screening.config.vinaPocketCenterHintManual'
+    )
+
+    listTargetsMock.mockResolvedValue({ data: { items: [{ id: 't1', name: 'EGFR' }] } })
+    getTargetMock.mockResolvedValue({ data: { proteins: [{ id: 'pr1', name: 'EGFR 激酶域' }] } })
+    listStructuresMock.mockResolvedValue({
+      data: { items: [{ id: 's1', prepared_file_id: 'file-rec', source_type: 'PREDICTED' }] }
+    })
+    listPocketsMock.mockResolvedValue({
+      data: { items: [{ id: 'pk-1', rank: 1, center: { x: 1, y: 2, z: 3 } }] }
+    })
+    const withPockets = mountPage()
+    await flushPromises()
+    await withPockets.find('[data-testid="screen-config-target"]').setValue('t1')
+    await flushPromises()
+    await withPockets.find('[data-testid="screen-config-protein"]').setValue('pr1')
+    await flushPromises()
+    await withPockets.find('[data-testid="screen-config-structure"]').setValue('s1')
+    await flushPromises()
+    expect(withPockets.get('[data-testid="screen-pocket-center-hint"]').text()).toBe(
+      'screening.config.vinaPocketCenterHint'
+    )
+  })
+
+  it('renders ProjectWorkspaceNav when standalone with projectId and hides it when embedded via projectIdOverride', async () => {
+    route.query = { project_id: 'p1' }
+    const standalone = mountPage({}, { ProjectWorkspaceNav: { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' } })
+    await flushPromises()
+    expect(standalone.find('[data-testid="workspace-nav"]').attributes('data-project-id')).toBe('p1')
+
+    const embedded = mountPage(
+      { projectIdOverride: 'p1' },
+      { ProjectWorkspaceNav: { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' } }
+    )
+    await flushPromises()
+    expect(embedded.find('[data-testid="workspace-nav"]').exists()).toBe(false)
   })
 })

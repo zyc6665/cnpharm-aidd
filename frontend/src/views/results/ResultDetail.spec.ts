@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { message } from 'ant-design-vue'
 import ResultDetail from './ResultDetail.vue'
 import { getResult, getTraceability } from '@/api/results'
+import { listProjects } from '@/api/projects'
+import { resetActiveProjectState } from '@/composables/useActiveProject'
 import { triggerProtectedFileDownload } from '@/utils/protected-file-access'
 import { get } from '@/api/request'
 import { getToolList } from '@/api/tools'
@@ -11,6 +13,10 @@ vi.mock('@/api/results', () => ({
   getResult: vi.fn(),
   getTraceability: vi.fn(),
   exportTraceability: vi.fn()
+}))
+
+vi.mock('@/api/projects', () => ({
+  listProjects: vi.fn()
 }))
 
 vi.mock('@/api/artifacts', () => ({
@@ -172,8 +178,10 @@ async function mountLoaded(overrides: Record<string, unknown> = {}) {
 describe('ResultDetail', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetActiveProjectState()
     routeState.query = {}
     routeState.params = { projectId: 'project-1', taskId: 'task-1' }
+    vi.mocked(listProjects).mockResolvedValue({ data: { items: [] } } as never)
     vi.mocked(getTraceability).mockResolvedValue({ data: null } as never)
     vi.mocked(get).mockReset()
     vi.mocked(getToolList).mockResolvedValue({ data: { items: [], total_pages: 1 } } as never)
@@ -368,5 +376,27 @@ describe('ResultDetail', () => {
     expect(wrapper.find('[data-testid="result-finish"]').exists()).toBe(true)
     await wrapper.find('[data-testid="result-finish-stay"]').trigger('click')
     expect(message.success).toHaveBeenCalledTimes(2)
+  })
+
+  it('所属项目展示可读项目名，未加载到项目列表时回退到 project_id', async () => {
+    vi.mocked(listProjects).mockResolvedValueOnce({
+      data: { items: [{ id: 'project-1', name: 'EGFR 激酶抑制剂', status: 'active' }] }
+    } as never)
+    const wrapper = await mountLoaded({ project_id: 'project-1' })
+    expect(wrapper.get('[data-testid="result-project-link"]').text()).toBe('EGFR 激酶抑制剂')
+
+    resetActiveProjectState()
+    vi.mocked(listProjects).mockResolvedValueOnce({ data: { items: [] } } as never)
+    const fallbackWrapper = await mountLoaded({ project_id: 'project-unknown' })
+    expect(fallbackWrapper.get('[data-testid="result-project-link"]').text()).toBe('project-unknown')
+  })
+
+  it('产物表列宽合计不超过 1146px，避免 1440px 视口下操作列被横向裁切', async () => {
+    const wrapper = await mountLoaded({
+      outputs: [{ id: 'a1', version_id: 'v1', version: 1, artifact_type: 'molecule_table', name: 'mols.csv' }]
+    })
+    const vm = wrapper.vm as unknown as { outputColumns: Array<{ width?: number }> }
+    const totalWidth = vm.outputColumns.reduce((sum, col) => sum + (col.width ?? 0), 0)
+    expect(totalWidth).toBeLessThanOrEqual(1146)
   })
 })

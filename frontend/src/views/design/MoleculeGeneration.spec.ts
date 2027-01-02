@@ -1108,4 +1108,63 @@ describe('MoleculeGeneration', () => {
     expect(vm.submitting).toBe(false)
     expect(hidden('molecule-view-results-now')).toBe(true)
   })
+
+  it('#720 auto-selects project pocket mode when project pockets exist, unless center query or stored preference is active', async () => {
+    wrapper.unmount()
+    wrapper = mountPage()
+    await flushPromises()
+
+    const pocketModeValue = () => get('molecule-pocket-mode').get('fieldset').attributes('data-value')
+    expect(pocketModeValue()).toBe('coords')
+
+    wrapper.findComponent(PocketPicker).vm.$emit('pockets-change', {
+      structureId: 's1',
+      projectId: 'project',
+      loading: false,
+      selectedPocketId: undefined,
+      pockets: [{ id: 'pk-1', rank: 1, score: 0.912, selected: true }]
+    })
+    await flushPromises()
+    expect(pocketModeValue()).toBe('project')
+
+    // Explicit center_x/y/z query prevents overriding coords mode
+    wrapper.unmount()
+    mocks.query = { project_id: 'project', center_x: '1', center_y: '2', center_z: '3' }
+    wrapper = mountPage()
+    await flushPromises()
+    wrapper.findComponent(PocketPicker).vm.$emit('pockets-change', {
+      structureId: 's1',
+      projectId: 'project',
+      loading: false,
+      selectedPocketId: undefined,
+      pockets: [{ id: 'pk-1', rank: 1, score: 0.912, selected: true }]
+    })
+    await flushPromises()
+    expect(get('molecule-pocket-mode').get('fieldset').attributes('data-value')).toBe('coords')
+  })
+
+  it('#720 renders ProjectWorkspaceNav standalone when project is bound, and hides it when embedded via initialProjectId', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    const navStub = { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' }
+    const baseStubs = {
+      ProjectWorkspaceNav: navStub,
+      PocketPicker, PocketPredictPanel: true, ModelSelect, AppPageHeader: true, ModelParameterForm: ParameterForm,
+      ParameterPresets: true, TaskProgressCard: true, 'a-alert': Alert, 'a-radio-button': RadioButton,
+      'a-radio-group': RadioGroup, 'a-select': Select, 'a-button': Button, 'a-upload': Upload,
+      'a-input': Input, 'a-input-number': InputNumber, 'a-descriptions-item': true, 'a-descriptions': true,
+      'a-tag': { props: ['color'], template: '<span><slot /></span>' },
+      'a-modal': { props: ['open'], template: '<div />' },
+      MoleculeViewer: { template: '<div />' },
+      'a-spin': defineComponent({ template: '<div><slot /></div>' })
+    }
+    wrapper = mount(MoleculeGeneration, { global: { stubs: baseStubs } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-nav"]').attributes('data-project-id')).toBe('project')
+
+    wrapper.unmount()
+    wrapper = mount(MoleculeGeneration, { props: { initialProjectId: 'project' }, global: { stubs: baseStubs } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-nav"]').exists()).toBe(false)
+  })
 })

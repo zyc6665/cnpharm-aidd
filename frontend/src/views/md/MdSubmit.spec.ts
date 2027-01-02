@@ -1128,4 +1128,24 @@ describe('MdSubmit', () => {
     expect(api.uploadFile.mock.calls[0]![1]).toEqual({ project_id: undefined })
     expect(vm.uploadedProteinFileId).toBe('lig-file-1')
   })
+
+  it('#720 prefers artifact ligand mode when project has 3D SDF artifacts and no ligand_file_id handoff', async () => {
+    api.getAllProjectArtifacts.mockResolvedValue({
+      data: { items: [makeArtifact({ latest_version: { id: 'v-sdf', version: 1, filename: 'docked.sdf', files: [] } })] }
+    })
+    nav.query = { project_id: 'p1' }
+    const wrapper = makeWrapper({
+      ProjectWorkspaceNav: { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' }
+    })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as MdSubmitVm
+    expect(vm.ligandSource).toBe('artifact')
+    expect(wrapper.find('[data-testid="workspace-nav"]').attributes('data-project-id')).toBe('p1')
+
+    // Explicit ligand_file_id handoff keeps upload mode even when project SDF artifacts exist
+    nav.query = { project_id: 'p1', ligand_file_id: 'pose-file-1', ligand_name: 'pose.sdf' }
+    const handoffWrapper = makeWrapper()
+    await flushPromises()
+    expect((handoffWrapper.vm as unknown as MdSubmitVm).ligandSource).toBe('upload')
+  })
 })

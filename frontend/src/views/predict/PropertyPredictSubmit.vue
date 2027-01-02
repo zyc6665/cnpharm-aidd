@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
+import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
 import { getAllProjectArtifacts } from '@/api/artifacts'
 import { uploadFile } from '@/api/files'
 import { exportCandidateSet, listCandidateSets } from '@/api/compounds'
@@ -85,11 +86,18 @@ const projectName = computed(
   () => projectAccess.projects.value.find(item => item.id === projectId.value)?.name ?? ''
 )
 
-/** 分子来源（ADMET / RDKit 描述符）：本地上传 / 历史候选集 / 手动输入；值沿用既有取值。 */
+/** 分子来源（ADMET / RDKit 描述符）：本地上传 / 项目候选集 / 项目分子表 / 手动输入。 */
 const moleculeSourceOptions = computed(() =>
   buildToolInputSourceOptions([
     toolSourceOption('upload', 'upload', { testId: 'predict-submit-source-upload' }),
-    toolSourceOption('history', 'candidate', { testId: 'predict-submit-source-candidate' }),
+    toolSourceOption('history', 'candidate', {
+      labelKey: 'tools.inputSource.candidateSet',
+      testId: 'predict-submit-source-candidate'
+    }),
+    toolSourceOption('history', 'artifact', {
+      labelKey: 'tools.inputSource.moleculeTable',
+      testId: 'predict-submit-source-artifact'
+    }),
     toolSourceOption('manual', 'smiles', { testId: 'predict-submit-source-smiles' })
   ])
 )
@@ -101,7 +109,11 @@ const affinitySourceOptions = computed(() =>
   ])
 )
 
-const source = ref<'upload' | 'candidate' | 'smiles'>('upload')
+const source = ref<'upload' | 'candidate' | 'artifact' | 'smiles'>('upload')
+const sourceUserTouched = ref(false)
+const affinitySourceUserTouched = ref(false)
+let autoSelectingSource = false
+let autoSelectingAffinitySource = false
 const smilesFile = ref<File | null>(null)
 const smilesFileName = ref('')
 /** 上游（分子生成 / 虚拟筛选等）已经把文件落盘时，直接用 file_id 当输入，不再重复上传。 */
@@ -112,6 +124,7 @@ const inlineSmiles = ref('')
 const filePreview = ref<string[]>([])
 const candidateSets = ref<CandidateSet[]>([])
 const candidateSetId = ref<string>('')
+const moleculeArtifactId = ref<string>('')
 const admetParams = ref<ParameterValues>({})
 
 const requestTrackers = { targets: useRequestSequence(), proteins: useRequestSequence(), structures: useRequestSequence(), candidateSets: useRequestSequence(), artifacts: useRequestSequence(), preview: useRequestSequence() }
@@ -232,6 +245,31 @@ function is3dLigandSdfArtifact(artifact: TypedArtifact): boolean {
   }
   return hasSdfFilename
 }
+
+function isMoleculeTableArtifact(artifact: TypedArtifact): boolean {
+  const explicitTypes = [artifact.artifact_type, artifact.semantic_type, artifact.standard_type]
+    .filter((value): value is string => typeof value === 'string' && Boolean(value))
+  if (explicitTypes.length > 0) {
+    return explicitTypes.some(value => value === 'molecule_table' || value.startsWith('molecule_table@'))
+  }
+  const filenames = artifactCandidateFilenames(artifact)
+  return filenames.some(name => /\.(csv|smi|smiles|txt)$/i.test(name.trim()))
+}
+
+const moleculeTableArtifactOptions = computed(() =>
+  projectArtifacts.value
+    .filter(isMoleculeTableArtifact)
+    .map(artifact => {
+      const filename = artifact.latest_version?.filename || artifact.name || ''
+      const name = artifact.name || filename || artifact.id
+      const version = artifact.latest_version?.version
+      const detail = [filename, typeof version === 'number' ? `v${version}` : ''].filter(Boolean).join(' · ')
+      return {
+        label: detail ? `${name} (${detail})` : name,
+        value: artifact.latest_version?.id || artifact.id
+      }
+    })
+)
 
 const affinityLigandArtifactOptions = computed(() =>
   projectArtifacts.value
@@ -358,7 +396,12 @@ const affinityCanSubmit = computed(() => {
   return validateParameters(affinitySchema.value, effectiveAffinityParams.value).length === 0
 })
 
-watch(affinitySource, () => cancelPendingSubmit(), { flush: 'sync' })
+watch(affinitySource, () => {
+  if (!autoSelectingAffinitySource) {
+    affinitySourceUserTouched.value = true
+    cancelPendingSubmit()
+  }
+}, { flush: 'sync' })
 watch(predictType, () => cancelPendingSubmit(), { flush: 'sync' })
 
 watch(
@@ -398,6 +441,7 @@ watch(affinitySlug, () => {
 /** 亲和力来源切换：清空旧来源的文件与项目选择，避免切回旧来源或提交时带上旧数据。 */
 function handleAffinitySourceChange(next: string, previous: string): void {
   if (next === previous) return
+  if (!autoSelectingAffinitySource) affinitySourceUserTouched.value = true
   cancelPendingSubmit()
   if (next === 'upload') {
     selectedTargetId.value = ''
@@ -405,7 +449,6 @@ function handleAffinitySourceChange(next: string, previous: string): void {
     selectedStructureId.value = ''
     affinityCandidateSetId.value = ''
     affinityLigandArtifactId.value = ''
-    targets.value = []
     proteins.value = []
     structures.value = []
   } else {
@@ -415,6 +458,9 @@ function handleAffinitySourceChange(next: string, previous: string): void {
     ligandSdfName.value = ''
     ligandSmilesFile.value = null
     ligandSmilesName.value = ''
+    if (projectId.value && targets.value.length === 0) {
+      void loadTargets()
+    }
   }
 }
 
@@ -437,17 +483,25 @@ watch(
       preuploadedFileId.value = ''
       preuploadedFilename.value = ''
       candidateSetId.value = ''
+      moleculeArtifactId.value = ''
       affinityCandidateSetId.value = ''
       affinityLigandArtifactId.value = ''
       selectedTargetId.value = ''
       selectedProteinId.value = ''
       selectedStructureId.value = ''
+      sourceUserTouched.value = false
+      affinitySourceUserTouched.value = false
+      autoSelectingSource = true
       source.value = 'upload'
+      autoSelectingSource = false
+      autoSelectingAffinitySource = true
       affinitySource.value = 'upload'
+      autoSelectingAffinitySource = false
       // The URL replacement may not have completed yet; mark this project's stale query as handled.
       appliedHandoffKey = getHandoffKey()
     }
     candidateSetId.value = ''
+    moleculeArtifactId.value = ''
     affinityCandidateSetId.value = ''
     affinityLigandArtifactId.value = ''
     selectedTargetId.value = ''
@@ -507,8 +561,53 @@ function extractSmiles(raw: string): string[] {
   return parseInlineSmiles(raw).validRows.map(row => row.smiles)
 }
 
+function hasExplicitMoleculeHandoff(): boolean {
+  return Boolean(
+    preuploadedFileId.value ||
+    smilesFile.value ||
+    inlineSmiles.value.trim() ||
+    route.query.file_id ||
+    route.query.candidate_set_id
+  )
+}
+
+function applySmartMoleculeSourceDefault(): void {
+  if (!projectId.value || sourceUserTouched.value || hasExplicitMoleculeHandoff()) return
+  if (candidateSets.value.length > 0) {
+    if (source.value !== 'candidate') {
+      autoSelectingSource = true
+      source.value = 'candidate'
+      autoSelectingSource = false
+    }
+    return
+  }
+  if (moleculeTableArtifactOptions.value.length > 0 && source.value === 'upload') {
+    autoSelectingSource = true
+    source.value = 'artifact'
+    autoSelectingSource = false
+  }
+}
+
+function applySmartAffinitySourceDefault(): void {
+  if (
+    !projectId.value ||
+    affinitySourceUserTouched.value ||
+    proteinPdbFile.value ||
+    ligandSdfFile.value ||
+    ligandSmilesFile.value
+  ) {
+    return
+  }
+  if (targets.value.length > 0 && affinitySource.value === 'upload') {
+    autoSelectingAffinitySource = true
+    affinitySource.value = 'project'
+    autoSelectingAffinitySource = false
+  }
+}
+
 watch(source, nextSource => {
-  if (applyingHandoff) return
+  if (applyingHandoff || autoSelectingSource) return
+  sourceUserTouched.value = true
   cancelPendingSubmit()
   if (nextSource !== 'upload') {
     // 离开本地上传：清掉旧文件与预览，切回上传时不会复用旧文件。
@@ -520,6 +619,7 @@ watch(source, nextSource => {
     preuploadedFilename.value = ''
   }
   if (nextSource !== 'candidate') candidateSetId.value = ''
+  if (nextSource !== 'artifact') moleculeArtifactId.value = ''
   if (nextSource !== 'smiles') inlineSmiles.value = ''
   const query = { ...route.query }
   delete query.file_id
@@ -604,6 +704,7 @@ function applyQueryHandoff(): void {
   if (typeof candidateQuery === 'string' && candidateQuery) {
     source.value = 'candidate'
     candidateSetId.value = candidateQuery
+    moleculeArtifactId.value = ''
     smilesFile.value = null
     smilesFileName.value = ''
     preuploadedFileId.value = ''
@@ -618,6 +719,7 @@ function applyQueryHandoff(): void {
     smilesFile.value = null
     smilesFileName.value = ''
     candidateSetId.value = ''
+    moleculeArtifactId.value = ''
     filePreview.value = []
     queueMicrotask(() => { applyingHandoff = false })
     return
@@ -625,7 +727,9 @@ function applyQueryHandoff(): void {
   preuploadedFileId.value = ''
   preuploadedFilename.value = ''
   candidateSetId.value = ''
-  if (source.value === 'candidate') source.value = 'upload'
+  if (source.value === 'candidate' && !sourceUserTouched.value && candidateSets.value.length === 0) {
+    source.value = 'upload'
+  }
   queueMicrotask(() => { applyingHandoff = false })
 }
 
@@ -649,6 +753,12 @@ const canSubmit = computed(() => {
   }
   if (source.value === 'smiles') {
     return previewMolecules.value.length > 0
+  }
+  if (source.value === 'artifact') {
+    return Boolean(
+      moleculeArtifactId.value &&
+        moleculeTableArtifactOptions.value.some(option => option.value === moleculeArtifactId.value)
+    )
   }
   return Boolean(candidateSetId.value && candidateSets.value.some(item => item.id === candidateSetId.value))
 })
@@ -715,6 +825,12 @@ const inputReady = computed(() => {
   }
   if (source.value === 'upload') return Boolean(smilesFile.value || preuploadedFileId.value)
   if (source.value === 'smiles') return previewMolecules.value.length > 0
+  if (source.value === 'artifact') {
+    return Boolean(
+      moleculeArtifactId.value &&
+        moleculeTableArtifactOptions.value.some(option => option.value === moleculeArtifactId.value)
+    )
+  }
   return Boolean(candidateSetId.value && candidateSets.value.some(item => item.id === candidateSetId.value))
 })
 const submitChecklist = computed(() => [
@@ -764,6 +880,9 @@ const submitMissingHint = computed(() => {
   if (source.value === 'candidate') {
     return candidateSetId.value ? '' : t('predict.submit.needCandidateSet')
   }
+  if (source.value === 'artifact') {
+    return moleculeArtifactId.value ? '' : t('predict.submit.needMoleculeArtifact')
+  }
   return previewMolecules.value.length ? '' : t('predict.submit.needSmiles')
 })
 
@@ -787,8 +906,13 @@ function handleProjectChange(value: unknown): void {
     preuploadedFileId.value = ''
     preuploadedFilename.value = ''
     candidateSetId.value = ''
+    moleculeArtifactId.value = ''
     affinityCandidateSetId.value = ''
+    sourceUserTouched.value = false
+    affinitySourceUserTouched.value = false
+    autoSelectingSource = true
     source.value = 'upload'
+    autoSelectingSource = false
     // Avoid re-applying old route data while router.replace is pending.
     appliedHandoffKey = `${String(query.candidate_set_id ?? '')}|${String(query.file_id ?? '')}|${String(
       query.filename ?? ''
@@ -936,7 +1060,10 @@ async function loadTargets(): Promise<void> {
   if (!parent) { targets.value = []; return }
   try {
     const response = await listTargets(parent, { page: 1, page_size: 100 })
-    if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) targets.value = response.data.items ?? []
+    if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) {
+      targets.value = response.data.items ?? []
+      applySmartAffinitySourceDefault()
+    }
   } catch {
     if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) targets.value = []
   }
@@ -970,7 +1097,10 @@ async function loadCandidateSets(): Promise<void> {
   if (!parent) { candidateSets.value = []; return }
   try {
     const response = await listCandidateSets(parent, { page: 1, page_size: 100 })
-    if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) candidateSets.value = response.data.items ?? []
+    if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) {
+      candidateSets.value = response.data.items ?? []
+      applySmartMoleculeSourceDefault()
+    }
   } catch {
     if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) candidateSets.value = []
   }
@@ -1000,6 +1130,14 @@ async function loadProjectArtifacts(): Promise<void> {
         affinityLigandArtifactId.value = ''
         message.warning(t('predict.submit.ligandArtifactRemoved'))
       }
+      if (
+        moleculeArtifactId.value &&
+        !moleculeTableArtifactOptions.value.some(option => option.value === moleculeArtifactId.value)
+      ) {
+        moleculeArtifactId.value = ''
+        message.warning(t('predict.submit.moleculeArtifactRemoved'))
+      }
+      applySmartMoleculeSourceDefault()
     }
   } catch {
     if (requestTrackers.artifacts.isCurrent(seq) && projectId.value === parent) projectArtifacts.value = []
@@ -1060,6 +1198,7 @@ async function handleSubmit(): Promise<void> {
     smilesFile: smilesFile.value,
     inlineRows: parseInlineSmiles(inlineSmiles.value).validRows,
     candidateSetId: candidateSetId.value,
+    moleculeArtifactId: moleculeArtifactId.value,
     toolSlug: isProperty ? propertySlug.value : selectedSlug.value,
     schema: isProperty ? propertySchema.value : admetSchema.value,
     params: { ...(isProperty ? propertyParams.value : admetParams.value) }
@@ -1080,14 +1219,32 @@ async function handleSubmit(): Promise<void> {
     formError.value = t('predict.submit.needFile')
     return
   }
+  if (snapshot.source === 'artifact' && !snapshot.moleculeArtifactId) {
+    formError.value = t('predict.submit.needMoleculeArtifact')
+    return
+  }
   if (validateParameters(snapshot.schema, snapshot.params).length > 0) return
 
   const opId = submitGuard.begin()
   submitting.value = true
   try {
     if (!submitGuard.isCurrent(opId)) return
-    const fileId = await resolveMoleculesFileId(snapshot)
-    if (!submitGuard.isCurrent(opId)) return
+    const slotName = isProperty ? 'molecules' : 'smiles_csv'
+    const inputBindings: Record<string, string> = {}
+    const standardInputUploads: Record<string, string> = {}
+    if (snapshot.source === 'artifact') {
+      inputBindings[slotName] = snapshot.moleculeArtifactId
+    } else {
+      const fileId = await resolveMoleculesFileId({
+        source: snapshot.source,
+        preuploadedFileId: snapshot.preuploadedFileId,
+        smilesFile: snapshot.smilesFile,
+        inlineRows: snapshot.inlineRows,
+        candidateSetId: snapshot.candidateSetId
+      })
+      if (!submitGuard.isCurrent(opId)) return
+      standardInputUploads[slotName] = fileId
+    }
     const normalizedParams = normalizeParameters(snapshot.schema, snapshot.params)
     if (isProperty) {
       propertyMemory.persist(normalizedParams)
@@ -1102,7 +1259,8 @@ async function handleSubmit(): Promise<void> {
         ? `RDKit 分子描述符 ${new Date().toISOString().slice(0, 10)}`
         : `ADMET 性质预测 ${new Date().toISOString().slice(0, 10)}`,
       params: normalizedParams,
-      standardInputUploads: isProperty ? { molecules: fileId } : { smiles_csv: fileId }
+      ...(Object.keys(inputBindings).length ? { inputBindings } : {}),
+      standardInputUploads
     })
     if (!submitGuard.isCurrent(opId)) return
     message.success(t('predict.submit.success'))
@@ -1128,6 +1286,7 @@ onMounted(() => {
 
 <template>
   <main class="predict-submit" data-testid="predict-submit-page">
+    <ProjectWorkspaceNav v-if="projectId && !projectIdOverride" :project-id="projectId" />
     <!-- 被设计流程内嵌时（传了 projectIdOverride）不渲染页面头：
          外层已有步骤标题，这里的「性质预测 / 勾选指标组后提交 ADMET 任务」反而与
          当前正在做的亲和力预测对不上。 -->
@@ -1243,6 +1402,26 @@ onMounted(() => {
         >
           {{ t('predict.submit.emptyProjectHint') }}
         </p>
+      </div>
+        </template>
+
+        <template #artifact>
+      <div class="predict-submit__block" data-testid="predict-submit-artifact-block">
+        <a-select
+          v-model:value="moleculeArtifactId"
+          style="width: 100%; max-width: 420px"
+          :options="moleculeTableArtifactOptions"
+          :loading="artifactsLoading"
+          :placeholder="t('predict.submit.moleculeArtifactPlaceholder')"
+          :not-found-content="t('predict.submit.noMoleculeArtifacts')"
+          data-testid="predict-submit-molecule-artifact"
+          @dropdown-visible-change="handleLigandArtifactDropdownOpen"
+        />
+        <p v-if="!projectId" class="predict-submit__hint">{{ t('predict.submit.needProject') }}</p>
+        <p v-else-if="!artifactsLoading && moleculeTableArtifactOptions.length === 0" class="predict-submit__hint">
+          {{ t('predict.submit.noMoleculeArtifacts') }}
+        </p>
+        <p v-else class="predict-submit__hint">{{ t('predict.submit.moleculeArtifactHint') }}</p>
       </div>
         </template>
 

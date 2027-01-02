@@ -61,8 +61,8 @@
             {{ formatDateTimeOrDash(result.finished_at) }}
           </a-descriptions-item>
           <a-descriptions-item :label="t('results.detail.project')" :span="2">
-            <router-link :to="`/projects/${result.project_id}`">
-              {{ result.project_id }}
+            <router-link :to="`/projects/${result.project_id}`" data-testid="result-project-link">
+              {{ resultProjectName }}
             </router-link>
           </a-descriptions-item>
         </a-descriptions>
@@ -206,7 +206,7 @@
         </p>
       </section>
 
-      <!-- 输出数据：最小版 JSON 折叠块；3D/可视化面板下一期 -->
+      <!-- 输出数据：原始输出 JSON 折叠块；交互式可视化请从右上角进入 -->
       <section class="result-section">
         <h3 class="section-title">{{ t('results.detail.outputData') }}</h3>
         <p class="section-subtitle">{{ t('results.detail.outputDataHint') }}</p>
@@ -550,6 +550,7 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
+  import { useActiveProject } from '@/composables/useActiveProject'
   import { formatDateTimeOrDash } from '@/domain/common/format'
   import SkeletonDetail from '@/components/common/SkeletonDetail.vue'
   import AppRawJson from '@/components/common/AppRawJson.vue'
@@ -602,12 +603,18 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   const resultTitle = computed(() => result.value?.name || t('results.detail.title'))
 
   const router = useRouter()
+  const { projects: activeProjects, ensureProjects } = useActiveProject()
   const projectId = computed(() => {
     const fromParam = typeof route.params?.projectId === 'string' ? route.params.projectId : ''
     if (fromParam) return fromParam
     const fromResult = result.value?.project_id
     if (fromResult) return fromResult
     return String(route.query.project_id || '')
+  })
+  const resultProjectName = computed(() => {
+    const id = result.value?.project_id
+    if (!id) return ''
+    return activeProjects.value.find(item => item.id === id)?.name || id
   })
 
   /** 列表筛选（白名单）随链接透传，返回列表时恢复原筛选。 */
@@ -868,14 +875,14 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   }
 
   const outputColumns = computed(() => [
-    { title: t('results.detail.outputs'), dataIndex: 'name', key: 'name', width: 220 },
-    { title: t('results.detail.version'), dataIndex: 'version', key: 'version', width: 72 },
-    { title: t('results.traceability.fields.artifactType'), dataIndex: 'artifact_type', key: 'artifact_type', width: 140 },
-    { title: t('results.traceability.fields.semanticType'), dataIndex: 'semantic_type', key: 'semantic_type', width: 140 },
-    { title: t('results.traceability.fields.filename'), dataIndex: 'filename', key: 'filename', width: 180 },
-    { title: t('results.traceability.fields.sha256'), key: 'sha256', width: 160 },
-    { title: t('results.columns.size'), key: 'size_bytes', width: 100 },
-    { title: t('results.detail.outputActions'), key: 'actions', width: 240 }
+    { title: t('results.detail.outputs'), dataIndex: 'name', key: 'name', width: 180 },
+    { title: t('results.detail.version'), dataIndex: 'version', key: 'version', width: 60 },
+    { title: t('results.traceability.fields.artifactType'), dataIndex: 'artifact_type', key: 'artifact_type', width: 116 },
+    { title: t('results.traceability.fields.semanticType'), dataIndex: 'semantic_type', key: 'semantic_type', width: 128, ellipsis: true },
+    { title: t('results.traceability.fields.filename'), dataIndex: 'filename', key: 'filename', width: 150, ellipsis: true },
+    { title: t('results.traceability.fields.sha256'), key: 'sha256', width: 118 },
+    { title: t('results.columns.size'), key: 'size_bytes', width: 84 },
+    { title: t('results.detail.outputActions'), key: 'actions', width: 220 }
   ])
 
   const inputColumns = computed(() => [
@@ -982,6 +989,7 @@ import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   }
 
   onMounted(() => {
+    void ensureProjects()
     void loadAll()
   })
 </script>
