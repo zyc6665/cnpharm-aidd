@@ -12,7 +12,7 @@
         class="resource-project-banner__link"
         data-testid="resource-project-overview-link"
       >
-        {{ t('targets.project.openOverview') }}
+        {{ projectLinkLabel }}
       </router-link>
     </div>
     <a-alert
@@ -45,6 +45,7 @@
 <script setup lang="ts">
   import { computed } from 'vue'
   import { useI18n } from 'vue-i18n'
+  import { getActiveProjectList } from '@/composables/useActiveProject'
 
   const props = withDefaults(
     defineProps<{
@@ -57,6 +58,11 @@
   )
 
   const { t } = useI18n()
+
+  const projectLinkLabel = computed(() => {
+    const matched = getActiveProjectList().find(project => project.id === props.projectId)
+    return matched?.name?.trim() || t('targets.project.openOverview')
+  })
 
   const unknownDescription = computed(() => {
     const hint = t('targets.project.unknownHint')

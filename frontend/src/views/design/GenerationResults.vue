@@ -1006,9 +1006,18 @@
     { label: t('design.results.marks.hideExcluded'), value: 'hideExcluded' },
   ])
 
-  const tableNumericColumns = computed(() =>
-    numericColumns.value.filter(column => !hiddenColumnKeys.value.includes(column.key))
-  )
+  const INDEX_LIKE_COLUMN_PATTERN = /(?:^|_)(?:id|index|rank)(?:_|$)/i
+
+  const tableNumericColumns = computed(() => {
+    const visible = numericColumns.value.filter(column => !hiddenColumnKeys.value.includes(column.key))
+    const activeSort = sortKey.value
+    const rankWeight = (key: string): number => {
+      if (activeSort && key === activeSort) return 0
+      if (INDEX_LIKE_COLUMN_PATTERN.test(key)) return 9
+      return 5
+    }
+    return [...visible].sort((left, right) => rankWeight(left.key) - rankWeight(right.key))
+  })
 
   const showScaffoldColumn = computed(
     () => Boolean(scaffoldColumn.value) && !hiddenColumnKeys.value.includes(scaffoldColumn.value!.key)

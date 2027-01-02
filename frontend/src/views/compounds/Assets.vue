@@ -258,22 +258,30 @@
       </section>
 
       <!-- 项目产物区（按每次工具调用分组成目录，避免成千上万个单分子平铺） -->
-      <div v-if="activeCategory === 'all'" class="assets-toolbar">
+      <div class="assets-toolbar">
         <a-space wrap>
+          <a-input-search
+            v-model:value="artifactKeyword"
+            style="width: 240px"
+            allow-clear
+            data-testid="assets-search-input"
+            :placeholder="t('compounds.dataSpaceSearchPlaceholder')"
+          />
           <a-select
+            v-if="activeCategory === 'all'"
             v-model:value="artifactTypeFilter"
             style="width: 200px"
             allow-clear
             :placeholder="t('compounds.dataSpaceFilterPlaceholder')"
             :options="artifactFilterOptions"
           />
-          <span class="assets-space-hint">
+          <span v-if="activeCategory === 'all'" class="assets-space-hint">
             {{ t('compounds.dataSpaceHint') }}
           </span>
         </a-space>
       </div>
       <h3
-        v-else-if="artifactGroups.length > 0 && (activeCategory === 'protein' || activeCategory === 'pocket')"
+        v-if="activeCategory !== 'all' && artifactGroups.length > 0 && (activeCategory === 'protein' || activeCategory === 'pocket')"
         class="assets-domain-title"
       >
         {{ t('compounds.dataSpaceArtifactSectionTitle') }}
@@ -350,6 +358,7 @@
                   :items="section.items"
                   :columns="artifactColumns"
                   :can-write="canWrite"
+                  :project-id="projectId"
                   :expanded-files-row-keys="expandedFilesRowKeys"
                   :artifact-type-label="artifactTypeLabel"
                   :row-molecule-count="rowMoleculeCount"
@@ -383,6 +392,7 @@
                   :items="section.items"
                   :columns="artifactColumns"
                   :can-write="canWrite"
+                  :project-id="projectId"
                   show-history-toggle
                   :expanded-files-row-keys="expandedFilesRowKeys"
                   :expanded-history-artifact-ids="expandedHistoryArtifactIds"
@@ -587,13 +597,13 @@
   const expandedFilesRowKeys = ref<Record<string, boolean>>({})
 
   const artifactColumns = computed(() => [
-    { title: t('common.name'), dataIndex: 'name', key: 'name', width: 220 },
-    { title: t('compounds.dataSpaceColType'), key: 'artifact_type', width: 140 },
-    { title: t('compounds.dataSpaceColSummary'), key: 'molecule_count', width: 120 },
-    { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 220 },
-    { title: t('compounds.dataSpaceColVersion'), key: 'version', width: 80 },
-    { title: t('common.createdAt'), key: 'created_at', width: 160 },
-    { title: t('common.actions'), key: 'actions', width: 140 }
+    { title: t('common.name'), dataIndex: 'name', key: 'name', width: 185, ellipsis: true },
+    { title: t('compounds.dataSpaceColType'), key: 'artifact_type', width: 128 },
+    { title: t('compounds.dataSpaceColSummary'), key: 'molecule_count', width: 108 },
+    { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 175, ellipsis: true },
+    { title: t('compounds.dataSpaceColVersion'), key: 'version', width: 72 },
+    { title: t('common.createdAt'), key: 'created_at', width: 132 },
+    { title: t('common.actions'), key: 'actions', width: 210, fixed: 'right' as const }
   ])
 
   const structureColumns = computed(() => [
@@ -653,11 +663,19 @@
     return counts
   })
 
+  const artifactKeyword = ref('')
+
   const filteredArtifacts = computed(() => {
+    const needle = artifactKeyword.value.trim().toLowerCase()
     return artifacts.value.filter(item => {
       if (!matchesDataSpaceCategory(item, activeCategory.value)) return false
       if (activeCategory.value === 'all' && artifactTypeFilter.value && item.artifact_type !== artifactTypeFilter.value) {
         return false
+      }
+      if (needle) {
+        const name = (item.name || '').toLowerCase()
+        const filename = (item.latest_version?.filename || '').toLowerCase()
+        if (!name.includes(needle) && !filename.includes(needle)) return false
       }
       return true
     })

@@ -58,6 +58,7 @@ const stubs = {
   },
   AAlert: { props: ['message'], template: '<div>{{ message }}</div>' },
   ATag: { template: '<span><slot /></span>' },
+  Smiles2DCell: { props: ['smiles'], template: '<span class="smiles-2d-stub" :data-smiles="smiles" />' },
   ASwitch: {
     props: ['checked', 'size'],
     emits: ['update:checked'],
@@ -165,5 +166,31 @@ describe('Compare diff-only and selection persistence', () => {
     expect(localStorage.getItem('compounds:compare-selection:p1')).toBeNull()
     expect(wrapper.get('[data-testid="compare-selected-counter"]').text()).toContain('"count":0')
     expect(listCandidatesMock).toHaveBeenLastCalledWith('p2', { page: 1, page_size: 200 })
+  })
+
+  it('无 name/code 候选物展示可读分子序号而非 36 位裸 UUID，且已选项支持点击移除', async () => {
+    const unnamedA = {
+      ...candidate('5eb425d8-998e-4a77-94eb-a6065155b4fe', '', 360.369, 1.04, 0.69),
+      name: null,
+      attrs: { molecule_index: 9 }
+    }
+    const unnamedB = {
+      ...candidate('286425ba-7714-4a2f-b606-2ea0f8d33070', '', 327.315, 2.7, 0.685),
+      name: null,
+      attrs: { molecule_index: 73 }
+    }
+    route.query = { ids: `${unnamedA.id},${unnamedB.id}` }
+    listCandidatesMock.mockResolvedValue({ data: { items: [unnamedA, unnamedB] } })
+    const wrapper = await mountPage()
+
+    expect(wrapper.text()).toContain('分子 #9')
+    expect(wrapper.text()).toContain('分子 #73')
+    expect(wrapper.text()).not.toContain('5eb425d8-998e-4a77-94eb-a6065155b4fe')
+
+    const removeButtons = wrapper.findAll('[data-testid="compare-add"]')
+    expect(removeButtons[0]?.attributes('disabled')).toBeUndefined()
+    await removeButtons[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="compare-selected-counter"]').text()).toContain('"count":1')
   })
 })

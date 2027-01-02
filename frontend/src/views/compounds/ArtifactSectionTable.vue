@@ -66,7 +66,7 @@
         {{ formatDateTimeOrDash(record.created_at) }}
       </template>
       <template v-else-if="column.key === 'actions'">
-        <a-space>
+        <a-space size="small">
           <a-button
             v-if="record.version?.id"
             type="link"
@@ -76,6 +76,14 @@
           >
             {{ t('common.download') }}
           </a-button>
+          <router-link
+            v-if="projectId && isStructurePreviewable(record.version?.filename)"
+            :to="`/viewer?project_id=${encodeURIComponent(projectId)}`"
+            class="artifact-viewer-link"
+            data-testid="assets-open-viewer-link"
+          >
+            {{ t('compounds.dataSpaceOpenInViewer') }}
+          </router-link>
           <a-button
             v-if="(record.version?.files?.length ?? 0) > 1"
             type="link"
@@ -148,6 +156,7 @@
       items: ArtifactDisplayRow[]
       columns: Array<Record<string, unknown>>
       canWrite: boolean
+      projectId?: string
       showHistoryToggle?: boolean
       expandedFilesRowKeys: Record<string, boolean>
       expandedHistoryArtifactIds?: Record<string, boolean>
@@ -155,10 +164,17 @@
       rowMoleculeCount: (row: ArtifactDisplayRow) => number
     }>(),
     {
+      projectId: '',
       showHistoryToggle: false,
       expandedHistoryArtifactIds: () => ({}),
     }
   )
+
+  const STRUCTURE_EXT_PATTERN = /\.(?:pdb|ent|cif|mmcif|sdf|sd|mol2)$/i
+
+  function isStructurePreviewable(filename?: string | null): boolean {
+    return Boolean(filename && STRUCTURE_EXT_PATTERN.test(filename.trim()))
+  }
 
   const emit = defineEmits<{
     (e: 'download-version', artifact: TypedArtifact, version: ArtifactVersion): void
