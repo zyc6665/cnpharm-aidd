@@ -207,12 +207,55 @@ function riskTooltipText(risk: AdmetRowRiskSummary): string {
   return parts.length ? parts.join('；') : t('predict.result.riskLowHint')
 }
 
+const AFFINITY_SECONDARY_COL_PATTERN = /(?:^|_)(?:duration_sec|scale|affinity_scale)$/i
+
+function isDuplicateColumn(
+  columnKey: string,
+  earlierKeys: string[],
+  sourceRows: CsvPreviewRow[]
+): boolean {
+  if (!sourceRows.length) return false
+  return earlierKeys.some(otherKey =>
+    sourceRows.every(row => String(row[columnKey] ?? '').trim() === String(row[otherKey] ?? '').trim())
+  )
+}
+
 const matrixColumns = computed(() => {
-  const mapped = columns.value.filter(column => !isHiddenAffinityColumn(column)).map((column, index) => {
+  const visibleCols = columns.value.filter(column => !isHiddenAffinityColumn(column))
+  const dedupedCols: CsvPreviewColumn[] = []
+  const keptKeys: string[] = []
+  for (const column of visibleCols) {
+    if (
+      isAffinityResult.value &&
+      column.key !== affinityColumnKey.value &&
+      isDuplicateColumn(column.key, keptKeys, rows.value)
+    ) {
+      continue
+    }
+    dedupedCols.push(column)
+    keptKeys.push(column.key)
+  }
+
+  const orderedCols = isAffinityResult.value
+    ? [...dedupedCols].sort((left, right) => {
+        const rank = (col: CsvPreviewColumn, idx: number): number => {
+          if (idx === 0) return 0
+          if (col.key === affinityColumnKey.value) return 1
+          if (AFFINITY_SECONDARY_COL_PATTERN.test(col.key)) return 9
+          return 5
+        }
+        return rank(left, dedupedCols.indexOf(left)) - rank(right, dedupedCols.indexOf(right))
+      })
+    : dedupedCols
+
+  const mapped = orderedCols.map((column, index) => {
     const numeric = isNumericColumn(rows.value, column.key)
+    const isScaleCol = /(?:^|_)(?:scale|affinity_scale)$/i.test(column.key)
     return {
       title: columnTitle(column.key, column.title), dataIndex: column.key, key: column.key,
-      width: column.key === 'smiles' ? 240 : 130, fixed: index === 0 ? 'left' : undefined,
+      width: column.key === 'smiles' ? 240 : isScaleCol ? 180 : 130,
+      ellipsis: isScaleCol ? true : undefined,
+      fixed: index === 0 ? 'left' : undefined,
       customRender: numeric ? ({ text }: { text: string | undefined }) => {
         const value = text?.trim() ? Number(text) : Number.NaN
         return Number.isFinite(value) ? formatStat(value) : text

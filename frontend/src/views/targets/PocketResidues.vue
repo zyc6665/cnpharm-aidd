@@ -107,7 +107,7 @@
         :columns="columns"
         :data-source="residues"
         :loading="loading"
-        :pagination="false"
+        :pagination="{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }"
         row-key="id"
       >
         <template #bodyCell="{ column, record }">

@@ -14,6 +14,10 @@ import {
   withProjectQuery
 } from './project-attribution'
 
+const mockActiveProjects = vi.hoisted(() => ({
+  items: [] as Array<{ id: string; name: string }>
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: {}, query: {}, path: '/' }),
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() })
@@ -21,6 +25,10 @@ vi.mock('vue-router', () => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
+}))
+
+vi.mock('@/composables/useActiveProject', () => ({
+  getActiveProjectList: () => mockActiveProjects.items
 }))
 
 describe('resolveResourceProject', () => {
@@ -229,5 +237,32 @@ describe('ResourceProjectBanner', () => {
     expect(wrapper.get('[data-testid="project-unknown-verify-link"]').attributes('to')).toBe(
       '/workspace'
     )
+  })
+
+  it('项目列表已加载时优先展示项目名称而非占位文案', async () => {
+    mockActiveProjects.items = [{ id: 'proj-egfr', name: 'EGFR 抑制剂研发项目' }]
+    try {
+      const { default: ResourceProjectBanner } = await import(
+        '../../components/targets/ResourceProjectBanner.vue'
+      )
+      const wrapper = mount(ResourceProjectBanner, {
+        props: { projectId: 'proj-egfr' },
+        global: {
+          stubs: {
+            RouterLink: { props: ['to'], template: '<a :to="to"><slot /></a>' },
+            AAlert: {
+              props: ['message', 'description'],
+              template: '<div role="alert">{{ message }} {{ description }}<slot name="action" /></div>'
+            }
+          }
+        }
+      })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="resource-project-overview-link"]').text()).toBe(
+        'EGFR 抑制剂研发项目'
+      )
+    } finally {
+      mockActiveProjects.items = []
+    }
   })
 })

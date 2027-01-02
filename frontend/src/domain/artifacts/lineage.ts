@@ -471,7 +471,19 @@ export function resolveLineageSelection(
     }
   }
 
-  const fallback = options.find(option => option.isLatest) ?? options[0]
+  const derivedNodeIds = new Set<string>()
+  for (const edge of graph.edges ?? []) {
+    if (edge.kind === 'derived_from') {
+      derivedNodeIds.add(edge.source)
+      derivedNodeIds.add(edge.target)
+    }
+  }
+  const latestWithLineage = options.find(
+    option => option.isLatest && derivedNodeIds.has(option.versionNodeId)
+  )
+  const anyWithLineage = options.find(option => derivedNodeIds.has(option.versionNodeId))
+  const fallback =
+    latestWithLineage ?? anyWithLineage ?? options.find(option => option.isLatest) ?? options[0]
   if (!fallback) return { versionNodeId: null, matchedBy: 'none' }
   return { versionNodeId: fallback.versionNodeId, matchedBy: 'default' }
 }

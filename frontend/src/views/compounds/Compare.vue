@@ -68,7 +68,7 @@
               </div>
               <a-button
                 size="small"
-                :disabled="isSelected(candidate.id) || limitReached"
+                :disabled="!isSelected(candidate.id) && limitReached"
                 data-testid="compare-add"
                 @click="addCandidate(candidate)"
               >
@@ -104,6 +104,24 @@
             size="small"
             data-testid="compare-matrix"
           >
+            <template #headerCell="{ column }">
+              <div v-if="column.key !== 'label'" class="matrix-col-header">
+                <Smiles2DCell
+                  v-if="column.smiles"
+                  :smiles="column.smiles"
+                  :width="108"
+                  :height="68"
+                />
+                <router-link
+                  :to="candidateRoute(String(column.key))"
+                  class="matrix-col-title"
+                  :title="String(column.title)"
+                >
+                  {{ column.title }}
+                </router-link>
+              </div>
+              <span v-else>{{ column.title }}</span>
+            </template>
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'label'">
                 {{ t(record.labelKey) }}
@@ -143,13 +161,16 @@
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import SkeletonList from '@/components/common/SkeletonList.vue'
+  import Smiles2DCell from '@/components/tasks/Smiles2DCell.vue'
   import { compareCandidates, listCandidates } from '@/api/compounds'
   import { saveBlobAsFile } from '@/utils/protected-file-access'
   import {
     MAX_COMPARE_CANDIDATES,
     buildComparisonMatrix,
     canAddToComparison,
-    candidateLocationLabel
+    candidateLocationLabel,
+    formatCandidateDisplayName,
+    resolveCandidateSmiles
   } from '@/domain/compounds'
   import type { Candidate, ComparisonPropertySource } from '@/types/compounds'
   import ResultDisclaimer from '@/components/common/ResultDisclaimer.vue'
@@ -165,6 +186,7 @@
     key: string
     index: number
     width: number
+    smiles?: string | null
   }
 
   interface MatrixRow {
@@ -223,22 +245,42 @@
    * （后端会用 ECFP4 统一计算，避免前端内联 compound 缺失时的空值），
    * 接口未返回或数量对不上时回退到列表里的候选物。
    */
-  const comparisonSources = computed<ComparisonPropertySource[]>(() =>
-    comparisonItems.value.length === selected.value.length && comparisonItems.value.length > 0
-      ? comparisonItems.value
-      : selected.value
+  const selectedById = computed(() =>
+    new Map(selected.value.map(candidate => [candidate.id, candidate]))
   )
+
+  const comparisonSources = computed<ComparisonPropertySource[]>(() => {
+    const base =
+      comparisonItems.value.length === selected.value.length && comparisonItems.value.length > 0
+        ? comparisonItems.value
+        : selected.value
+    return base.map(item => {
+      const full = selectedById.value.get(item.id)
+      if (!full) return item
+      return {
+        ...full,
+        ...item,
+        name: item.name || full.name,
+        code: item.code || full.code,
+        compound: item.compound ?? full.compound
+      }
+    })
+  })
 
   const matrix = computed(() => buildComparisonMatrix(comparisonSources.value))
 
   const matrixColumns = computed<MatrixColumn[]>(() => [
-    { title: t('candidates.compare.rowHeader'), key: 'label', index: -1, width: 160 },
-    ...matrix.value.columns.map((column, index) => ({
-      title: column.label,
-      key: column.id,
-      index,
-      width: 120
-    }))
+    { title: t('candidates.compare.rowHeader'), key: 'label', index: -1, width: 150 },
+    ...matrix.value.columns.map((column, index) => {
+      const full = selectedById.value.get(column.id)
+      return {
+        title: full ? formatCandidateDisplayName(full, index) : column.label,
+        key: column.id,
+        index,
+        width: 148,
+        smiles: column.smiles || (full ? resolveCandidateSmiles(full) : null) || null
+      }
+    })
   ])
 
   const matrixRows = computed<MatrixRow[]>(() =>
@@ -253,7 +295,7 @@
   )
 
   function candidateTitle(candidate: Candidate): string {
-    return candidate.name || candidate.code || candidate.peptide_sequence || candidate.id
+    return formatCandidateDisplayName(candidate)
   }
 
   function isSelected(candidateId: string): boolean {
@@ -433,13 +475,33 @@
   .picker-meta {
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: @spacing-xs;
     min-width: 0;
   }
 
   .picker-name {
+    max-width: 100%;
     overflow: hidden;
     color: @primary-color;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .matrix-col-header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 0;
+  }
+
+  .matrix-col-title {
+    max-width: 132px;
+    overflow: hidden;
+    color: @primary-color;
+    font-size: @font-size-xs;
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

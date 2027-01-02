@@ -82,7 +82,11 @@
         <a-descriptions-item :label="t('candidates.set.sourceTask')">
           <router-link
             v-if="candidateSet.source_task_id"
-            :to="`/tasks/${candidateSet.source_task_id}`"
+            :to="
+              candidateSet.project_id
+                ? `/projects/${encodeURIComponent(candidateSet.project_id)}/tasks/${encodeURIComponent(candidateSet.source_task_id)}`
+                : `/tasks/${encodeURIComponent(candidateSet.source_task_id)}`
+            "
           >
             {{ candidateSet.source_task_id }}
           </router-link>
@@ -95,7 +99,7 @@
 
       <section class="set-section">
         <div class="set-toolbar">
-          <h3 class="section-title">{{ t('candidates.set.info') }}</h3>
+          <h3 class="section-title">{{ t('candidates.set.membersTitle') }}</h3>
           <a-space>
             <span v-if="selectedItemIds.length" class="set-selected-count" data-testid="set-selected-count">
               {{ t('candidates.set.decision.selectedCount', { count: selectedItemIds.length }) }}
@@ -153,7 +157,7 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'ordinal'">
-              {{ record.ordinal }}
+              {{ typeof record.ordinal === 'number' ? record.ordinal + 1 : '-' }}
             </template>
             <template v-else-if="column.key === 'name'">
               <div v-if="record.candidate" class="candidate-name-cell">

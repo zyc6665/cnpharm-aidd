@@ -471,6 +471,7 @@
 
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { useRoute } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
   import {
@@ -485,7 +486,12 @@
     ReloadOutlined,
     UploadOutlined,
   } from '@ant-design/icons-vue'
-  import { uploadProjectArtifact } from '@/api/artifacts'
+  import {
+    buildArtifactVersionDownloadUrl,
+    getArtifact,
+    uploadProjectArtifact,
+  } from '@/api/artifacts'
+  import { fetchProtectedFileText } from '@/utils/protected-file-access'
   import { useActiveProject } from '@/composables/useActiveProject'
   import {
     useStructureComparisonViewer,
@@ -503,11 +509,14 @@
   } from '@/components/viewer/ProjectArtifactImportModal.vue'
 
   const { t } = useI18n()
+  const route = useRoute()
   const { activeProjectId } = useActiveProject()
   const canvasHostRef = ref<HTMLElement | null>(null)
   const localFileInputRef = ref<HTMLInputElement | null>(null)
   const panelCollapsed = ref(false)
   const importModalOpen = ref(false)
+  const canvasInitialized = ref(false)
+  const loadedRouteArtifactKey = ref('')
   const referenceId = ref<string | undefined>(undefined)
   const mobileId = ref<string | undefined>(undefined)
   const savingObjectId = ref<string | null>(null)
@@ -794,10 +803,86 @@
     }
   }
 
+  function readSingleQuery(value: unknown): string {
+    if (Array.isArray(value)) {
+      return typeof value[0] === 'string' ? value[0].trim() : ''
+    }
+    return typeof value === 'string' ? value.trim() : ''
+  }
+
+  async function loadArtifactFromRouteQuery(): Promise<void> {
+    const artifactId = readSingleQuery(route.query.artifact_id)
+    if (!artifactId) return
+    const requestedVersionId = readSingleQuery(route.query.version_id)
+    const queryKey = `${artifactId}:${requestedVersionId}`
+    if (loadedRouteArtifactKey.value === queryKey) return
+    loadedRouteArtifactKey.value = queryKey
+
+    try {
+      const response = await getArtifact(artifactId)
+      const artifact = response.data
+      const matchedVersion =
+        (requestedVersionId
+          ? artifact.versions?.find(v => v.id === requestedVersionId)
+          : undefined) ??
+        (requestedVersionId && artifact.latest_version?.id === requestedVersionId
+          ? artifact.latest_version
+          : undefined) ??
+        artifact.latest_version
+      const versionId = requestedVersionId || matchedVersion?.id || ''
+      const filename = matchedVersion?.filename || artifact.name || ''
+      if (!versionId || !filename) {
+        message.warning(t('viewer.importModal.empty'))
+        return
+      }
+      const format = detectStructureFormat(filename)
+      if (format === 'other') {
+        message.warning(t('viewer.unsupportedFormat', { name: filename }))
+        return
+      }
+      const downloadUrl = buildArtifactVersionDownloadUrl(artifact.id, versionId)
+      const rawText = await fetchProtectedFileText(downloadUrl)
+      if (!rawText.trim()) {
+        message.warning(t('viewer.importModal.emptyFileSkipped', { name: filename }))
+        return
+      }
+      const versionNum = matchedVersion?.version
+      await addStructure({
+        name: artifact.name || filename.replace(/\.(pdb|ent|cif|mmcif|sdf|sd|mol2)$/i, ''),
+        filename,
+        rawText,
+        format,
+        sourceLabel: versionNum ? `v${versionNum}` : t('viewer.importFromProject'),
+        artifactId: artifact.id,
+        versionId,
+        projectId:
+          artifact.project_id ||
+          readSingleQuery(route.query.project_id) ||
+          activeProjectId.value ||
+          '',
+      })
+      message.success(t('viewer.importedCount', { count: 1 }))
+    } catch (cause) {
+      loadedRouteArtifactKey.value = ''
+      message.error(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  watch(
+    () => [route.query.artifact_id, route.query.version_id],
+    () => {
+      if (canvasInitialized.value) {
+        void loadArtifactFromRouteQuery()
+      }
+    }
+  )
+
   onMounted(async () => {
     if (canvasHostRef.value) {
       await init(canvasHostRef.value)
     }
+    canvasInitialized.value = true
+    await loadArtifactFromRouteQuery()
   })
 
   onBeforeUnmount(() => {
