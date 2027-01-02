@@ -573,16 +573,16 @@
   /**
    * 历史产物继续入口：按 latest 指针标记最新版本，逐版本校验可读性；
    * 不可用版本直接展示阻断原因，绝不静默替换成其他版本。
-   * 优先展示可直接作为下游输入的科学产物，将 run_report 排在后面。
+   * 只要存在可直接作为下游输入的科学产物，就过滤掉不可直接复用的 run_report；
+   * 仅当项目当前仅有 run_report 时保留其结果详情跳转兜底。
    */
   const reusableArtifactEntries = computed<OverviewReuseArtifactEntry[]>(() => {
     if (!overview.value || projectIsEmpty.value) return []
-    const prioritized = [...displayedArtifacts.value].sort((a, b) => {
-      const aReport = isRunReportArtifact(a) ? 1 : 0
-      const bReport = isRunReportArtifact(b) ? 1 : 0
-      return aReport - bReport
-    })
-    return prioritized.slice(0, 6).map((artifact) => {
+    const directlyReusable = displayedArtifacts.value.filter(
+      artifact => !isRunReportArtifact(artifact)
+    )
+    const candidates = directlyReusable.length > 0 ? directlyReusable : displayedArtifacts.value
+    return candidates.slice(0, 6).map((artifact) => {
       const versions = getArtifactVersions(artifact).map((version) => {
         const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
         return {

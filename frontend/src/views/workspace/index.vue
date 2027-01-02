@@ -176,6 +176,12 @@
                 <strong :title="artifact.title">{{ artifact.title }}</strong>
                 <span class="artifact-meta">
                   <em
+                    v-if="artifact.projectName"
+                    class="artifact-project"
+                    data-testid="recent-artifact-project"
+                    :title="artifact.projectName"
+                  >{{ artifact.projectName }}</em>
+                  <em
                     v-if="artifact.typeLabel && !artifact.title.startsWith(artifact.typeLabel)"
                     class="artifact-type"
                   >{{ artifact.typeLabel }}</em>
@@ -313,13 +319,17 @@ const todoCards = computed(() => {
     }
   ]
 })
+const projectNamesById = computed<Record<string, string>>(() =>
+  Object.fromEntries(projects.value.map(project => [project.id, project.name]))
+)
 const recentArtifacts = computed<RecentWorkspaceArtifactRow[]>(() =>
   buildRecentWorkspaceArtifactRows({
     artifacts: artifacts.value,
     legacyFiles: legacyFiles.value,
     unknownArtifactTypeLabel: t('workspace.unknownArtifactType'),
     buildArtifactDownloadUrl: buildArtifactVersionDownloadUrl,
-    translate: t
+    translate: t,
+    projectNamesById: projectNamesById.value
   })
 )
 
@@ -546,6 +556,7 @@ onMounted(() => { void loadWorkspace() })
 .artifact-row :deep(.anticon) { color: @accent-color; font-size: @font-size-lg; }
 .artifact-main { min-width: 0; }
 .artifact-meta { display: flex; align-items: center; gap: @spacing-xs; min-width: 0; }
+.artifact-project { flex: 0 1 auto; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 9px; background: @bg-elevated; border: 1px solid @border-color; color: @text-secondary; font-style: normal; line-height: 18px; }
 .artifact-type { flex: none; padding: 0 6px; border-radius: 9px; background: @bg-hover; color: @accent-color; font-style: normal; line-height: 18px; }
 .artifact-file { min-width: 0; font-family: @font-family-mono; }
 .artifact-row time { color: @text-tertiary; font-size: @font-size-xs; white-space: nowrap; }

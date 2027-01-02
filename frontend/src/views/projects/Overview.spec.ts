@@ -570,4 +570,44 @@ describe('ProjectOverview', () => {
     const link = wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]')
     expect(link.attributes('href')).toBe('/projects/project-1/results/task-gromacs')
   })
+
+  it('存在可直接复用的科学产物时，历史产物复用列表过滤掉不可直接复用的 run_report', async () => {
+    const base = overview.artifacts[0]!
+    const reportVersion = {
+      ...base.latest_version,
+      id: 'ver-report',
+      version: 1,
+      filename: 'report.json',
+      source_task_id: 'task-gromacs',
+      files: []
+    }
+    const reportArtifact = {
+      ...base,
+      id: 'artifact-report',
+      artifact_type: 'run_report',
+      semantic_type: 'run_report@1',
+      standard_type: 'run_report',
+      standard_version: 1,
+      name: 'report',
+      latest_version: reportVersion,
+      latest_version_id: 'ver-report',
+      versions: [reportVersion]
+    }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, artifacts: 2 },
+        artifacts: [reportArtifact, base]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [reportArtifact, base] }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="project-reuse-version-artifact-1-artifact-version-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]').exists()).toBe(false)
+  })
 })
