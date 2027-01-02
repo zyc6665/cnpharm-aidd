@@ -197,7 +197,8 @@ onUnmounted(() => { disposed = true; renderSeq++; renderResourcesRegistry.clear(
 .pocket-canvas--hidden { visibility:hidden; }
 .pocket-overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; background:rgba(6,16,29,.7); color:#dbe9ff; font-size:13px; }
 .pocket-overlay--error { background:rgba(6,16,29,.9); padding:24px; }
-.pocket-controls { position:absolute; top:12px; right:12px; z-index:2; display:flex; align-items:center; gap:8px; }
+/* 右侧避让 Molstar 原生竖排控制条（宽 32px，right: 10px），避免遮挡「复位视角」按钮 */
+.pocket-controls { position:absolute; top:12px; right:48px; z-index:2; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; max-width:calc(100% - 60px); }
 .pocket-control, .pocket-reset { border:1px solid rgba(207,224,247,.28); border-radius:6px; background:rgba(8,20,36,.72); color:#cfe0f7; padding:5px 10px; font-size:12px; backdrop-filter:blur(4px); }
 .pocket-control { display:inline-flex; align-items:center; gap:6px; }
 .pocket-control select { border:0; background:transparent; color:inherit; font:inherit; }
