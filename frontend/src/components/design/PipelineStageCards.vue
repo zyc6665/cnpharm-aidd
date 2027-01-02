@@ -43,8 +43,8 @@
             </span>
           </div>
           <h4 class="stage-name">{{ t(stage.labelKey) }}</h4>
-          <p class="stage-count" data-testid="design-stage-missing-count">
-            {{ t('design.pipeline.stageCount', { count: stage.count }) }}
+          <p class="stage-scope" :data-testid="`design-stage-scope-${stage.key}`">
+            {{ t(stage.scopeKey) }}
           </p>
           <div class="stage-status">
             <span
@@ -53,9 +53,11 @@
               :data-testid="`design-stage-records-${stage.key}`"
             >
               {{
-                stage.count > 0
-                  ? t('design.pipeline.recordsCount', { count: stage.count })
-                  : t('design.pipeline.noRecords')
+                `${t(stage.metricKey)} · ${
+                  stage.count > 0
+                    ? t('design.pipeline.recordsCount', { count: stage.count })
+                    : t('design.pipeline.noRecords')
+                }`
               }}
             </span>
             <span
@@ -198,10 +200,10 @@ const continueStage = computed<DesignStageState | null>(
   font-weight: @font-weight-semibold;
 }
 
-.stage-count {
+.stage-scope {
   margin: 0;
   color: @text-secondary;
-  font-size: @font-size-sm;
+  font-size: @font-size-xs;
 }
 
 .stage-status {

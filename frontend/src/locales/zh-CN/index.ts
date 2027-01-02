@@ -329,6 +329,8 @@ export default {
       noStructure: '暂无可用结构，请先完成结构预测或导入。',
       pocketNote: '就地预测口袋并「选定」一个作为设计起点，完成后自动进入分子生成。',
       goPocketManage: '去口袋页批量管理',
+      mdTitle: '分子动力学',
+      mdDesc: '对蛋白或蛋白-配体复合物开展分子动力学模拟，验证结合稳定性。',
       actionFailed: '操作失败'
     },
     advanced: {
@@ -4318,6 +4320,7 @@ export default {
       emptyTitle: '该任务没有可定位的产物版本',
       emptyHint: '未从结果接口获取到版本级产物；可查看任务日志、返回任务详情或重新运行。',
       download: '下载该版本',
+      nextStep: '下一步工具',
       lineage: '查看谱系追溯',
       resultDetail: '查看结果详情',
       noVersion: '缺少版本信息，无法下载',
@@ -5198,6 +5201,7 @@ export default {
       reuseArtifactsHint: '选择具体历史产物与版本继续使用工具，跳转时保留项目、产物与版本上下文。',
       reuseLatest: '最新',
       reuseOpenTool: '继续使用',
+      reuseNextTool: '下一步工具',
       reuseOpenAssets: '在数据资产中查看',
       reuseBlocked: '不可用：{reasons}',
       reuseNoVersions: '暂无可继续使用的版本',
@@ -5218,7 +5222,21 @@ export default {
       invalidProject: '当前链接的项目不可用',
       invalidProjectHint: '项目 {projectId} 不存在、已归档或当前账号无权访问。请从上方选择可访问的项目，或返回工作台。',
       retryProjects: '重试项目列表',
-      projectUnconfirmedHint: '暂时无法确认该项目的访问权限，请重试项目列表；确认前不会加载阶段统计或生成项目入口。'
+      projectUnconfirmedHint: '暂时无法确认该项目的访问权限，请重试项目列表；确认前不会加载阶段统计或生成项目入口。',
+      stageMetric: {
+        structure: '已预测结构',
+        pocket: '已选定口袋',
+        molecule: '候选分子',
+        evaluation: '已提交任务',
+        validation: '已完成任务'
+      },
+      stageScope: {
+        structure: '蛋白结构预测与准备',
+        pocket: '结合位点识别与选定',
+        molecule: '小分子 / 多肽候选设计',
+        evaluation: '亲和力 / ADMET / 虚拟筛选',
+        validation: '分子动力学稳定性验证'
+      }
     }
   },
 

@@ -135,7 +135,11 @@
                 <span>{{ entry.typeLabel }}</span>
               </div>
               <ul class="reuse-versions">
-                <li v-for="version in entry.versions" :key="version.versionId">
+                <li
+                  v-for="version in entry.versions"
+                  :key="version.versionId"
+                  :class="{ 'reuse-version-row': version.eligible && version.link }"
+                >
                   <router-link
                     v-if="version.eligible && version.link"
                     :to="version.link"
@@ -175,6 +179,15 @@
                       })
                     }}
                   </span>
+                  <button
+                    v-if="version.canOpenCompatibleTools"
+                    type="button"
+                    class="reuse-version-next-btn"
+                    :data-testid="version.nextToolTestId"
+                    @click="openCompatibleTools(entry.artifact, version)"
+                  >
+                    {{ t('projectWorkspace.overview.reuseNextTool') }}
+                  </button>
                 </li>
               </ul>
             </article>
@@ -373,6 +386,13 @@
       </div>
       </template>
     </template>
+
+    <CompatibleToolsDrawer
+      v-if="compatOpen"
+      v-model:open="compatOpen"
+      :project-id="projectId"
+      :artifact="compatArtifact"
+    />
   </main>
 </template>
 
@@ -386,6 +406,9 @@
   import { mergeCursorPage } from '@/utils/pagination'
   import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
+  import CompatibleToolsDrawer, {
+    type CompatibleToolsDrawerSubject
+  } from '@/components/artifacts/CompatibleToolsDrawer.vue'
   import Achievements from '@/views/demo/Achievements.vue'
   import { useActiveProject } from '@/composables/useActiveProject'
   import { useRequestSequence } from '@/composables/useRequestSequence'
@@ -425,9 +448,11 @@
     filename: string
     isLatest: boolean
     eligible: boolean
+    canOpenCompatibleTools: boolean
     reasonText: string
     link?: string
     testId: string
+    nextToolTestId: string
   }
 
   interface OverviewReuseArtifactEntry {
@@ -453,6 +478,8 @@
   const loading = ref(false)
   const loadError = ref(false)
   const unarchiving = ref(false)
+  const compatOpen = ref(false)
+  const compatArtifact = ref<CompatibleToolsDrawerSubject | null>(null)
 
   /** 刚创建项目时总览接口还没回来，先用共享项目列表里的名称占位，避免标题闪空/闪编号。 */
   const displayName = computed(
@@ -583,6 +610,7 @@
     )
     const candidates = directlyReusable.length > 0 ? directlyReusable : displayedArtifacts.value
     return candidates.slice(0, 6).map((artifact) => {
+      const reportArtifact = isRunReportArtifact(artifact)
       const versions = getArtifactVersions(artifact).map((version) => {
         const eligibility = evaluateArtifactVersionEligibility({ artifact, version })
         return {
@@ -591,11 +619,13 @@
           filename: version.filename,
           isLatest: eligibility.isLatest,
           eligible: eligibility.available,
+          canOpenCompatibleTools: eligibility.available && !reportArtifact,
           reasonText: reasonText(eligibility.reasons),
           ...(eligibility.available
             ? { link: buildReuseVersionLink(artifact, version) }
             : {}),
-          testId: `project-reuse-version-${artifact.id}-${version.id}`
+          testId: `project-reuse-version-${artifact.id}-${version.id}`,
+          nextToolTestId: `project-reuse-next-${artifact.id}-${version.id}`
         }
       })
       return {
@@ -606,6 +636,21 @@
       }
     })
   })
+
+  function openCompatibleTools(artifact: TypedArtifact, version: OverviewReuseVersionEntry): void {
+    if (!version.canOpenCompatibleTools) return
+    compatArtifact.value = {
+      id: artifact.id,
+      versionId: version.versionId,
+      version: version.versionNumber,
+      name: artifact.name,
+      filename: version.filename,
+      artifactType: artifact.artifact_type,
+      semanticType: artifact.semantic_type,
+      standardType: artifact.standard_type
+    }
+    compatOpen.value = true
+  }
   /** 把「没有匹配」退回「最近」——空状态里的按钮要有真实动作，不能只是装饰。 */
   function clearArtifactFilter() {
     void selectArtifactFilter(PROJECT_ARTIFACT_FILTER_PRESETS[0]!)
@@ -938,6 +983,11 @@
   .reuse-versions li + li {
     margin-top: 4px;
   }
+  .reuse-version-row {
+    display: flex;
+    align-items: center;
+    gap: @spacing-xs;
+  }
   .reuse-version-link,
   .reuse-version-blocked {
     display: flex;
@@ -949,6 +999,8 @@
     font-size: @font-size-xs;
   }
   .reuse-version-link {
+    flex: 1;
+    min-width: 0;
     color: @text-secondary;
     border: 1px solid @border-color;
     text-decoration: none;
@@ -957,6 +1009,21 @@
     color: @accent-color;
     border-color: @accent-color;
     background: @accent-color-light;
+  }
+  .reuse-version-next-btn {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    border: 1px solid @accent-color;
+    border-radius: @border-radius-base;
+    background: @accent-color-light;
+    color: @accent-color;
+    font-size: @font-size-xs;
+    font-weight: @font-weight-medium;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .reuse-version-next-btn:hover {
+    opacity: 0.88;
   }
   .reuse-version-blocked {
     color: @error-color;

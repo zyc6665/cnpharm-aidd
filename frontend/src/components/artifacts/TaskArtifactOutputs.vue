@@ -62,6 +62,16 @@
             {{ t('tasks.taskOutputs.noVersion') }}
           </span>
 
+          <button
+            v-if="canOpenCompatibleTools(item)"
+            type="button"
+            class="task-artifact-output__next-btn"
+            data-testid="task-output-compatible-tools"
+            @click="openCompatibleTools(item)"
+          >
+            {{ t('tasks.taskOutputs.nextStep') }}
+          </button>
+
           <router-link
             v-if="item.lineageLink"
             class="task-artifact-output__link"
@@ -98,13 +108,23 @@
         {{ t('tasks.viewDetail') }}
       </router-link>
     </div>
+
+    <CompatibleToolsDrawer
+      v-if="compatOpen"
+      v-model:open="compatOpen"
+      :project-id="projectId"
+      :artifact="compatArtifact"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-  import { computed } from 'vue'
+  import { computed, ref } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
+  import CompatibleToolsDrawer, {
+    type CompatibleToolsDrawerSubject
+  } from './CompatibleToolsDrawer.vue'
   import { buildArtifactDisplay } from '@/domain/artifacts/presentation'
   import {
     buildTaskArtifactOutputs,
@@ -164,6 +184,36 @@
   function formatSize(bytes: number | null): string {
     if (typeof bytes !== 'number') return '-'
     return formatTaskFileSize(bytes)
+  }
+
+  const compatOpen = ref(false)
+  const compatArtifact = ref<CompatibleToolsDrawerSubject | null>(null)
+
+  function isRunReportOutput(item: TaskArtifactOutputItem): boolean {
+    const candidates = [item.semanticType, item.standardType, item.artifactType]
+    return candidates.some((raw) => {
+      if (typeof raw !== 'string') return false
+      return raw.trim().split('@')[0] === 'run_report'
+    })
+  }
+
+  function canOpenCompatibleTools(item: TaskArtifactOutputItem): boolean {
+    return Boolean(item.artifactId && item.versionId) && !isRunReportOutput(item)
+  }
+
+  function openCompatibleTools(item: TaskArtifactOutputItem): void {
+    if (!canOpenCompatibleTools(item)) return
+    compatArtifact.value = {
+      id: item.artifactId,
+      versionId: item.versionId,
+      version: item.version,
+      name: item.name,
+      filename: item.filename,
+      artifactType: item.artifactType,
+      semanticType: item.semanticType,
+      standardType: item.standardType
+    }
+    compatOpen.value = true
   }
 
   async function download(item: TaskArtifactOutputItem): Promise<void> {
@@ -298,6 +348,22 @@
       color: @accent-color;
       font-size: @font-size-xs;
       font-weight: @font-weight-medium;
+    }
+
+    &__next-btn {
+      padding: 2px 8px;
+      border: 1px solid @accent-color;
+      border-radius: @border-radius-base;
+      background: @accent-color-light;
+      color: @accent-color;
+      font-size: @font-size-xs;
+      font-weight: @font-weight-medium;
+      line-height: 1.4;
+      cursor: pointer;
+
+      &:hover {
+        opacity: 0.88;
+      }
     }
 
     &__disabled {

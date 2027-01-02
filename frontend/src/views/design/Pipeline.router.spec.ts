@@ -210,7 +210,7 @@ describe('Pipeline 真实路由行为', () => {
     expect(router.currentRoute.value.query.project_id).toBe('p1')
     expect(getProjectStage).not.toHaveBeenCalledWith('p2')
     expect(w.find('select').attributes('data-value')).toBe('p1')
-    expect(w.text()).toContain('当前 1 项')
+    expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('已有记录 1 项')
     for (const href of shortcutHrefs(w)) {
       expect(href).toContain('project_id=p1')
     }

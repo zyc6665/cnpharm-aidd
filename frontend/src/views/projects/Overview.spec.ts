@@ -4,8 +4,10 @@ import i18n from '@/locales'
 import ProjectOverview from './Overview.vue'
 import { getProjectOverview } from '@/api/projects'
 import { getProjectArtifacts } from '@/api/artifacts'
+import { loadCompatibleToolRecommendations } from '@/domain/results'
 import { resetActiveProjectState } from '@/composables/useActiveProject'
 
+const routerPush = vi.fn()
 const routerReplace = vi.fn()
 let routeQuery: Record<string, string | undefined> = {}
 
@@ -14,7 +16,15 @@ vi.mock('vue-router', async importOriginal => {
   return {
     ...actual,
     useRoute: () => ({ params: { projectId: 'project-1' }, query: routeQuery }),
-    useRouter: () => ({ push: vi.fn(), replace: routerReplace })
+    useRouter: () => ({ push: routerPush, replace: routerReplace })
+  }
+})
+
+vi.mock('@/domain/results', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/domain/results')>()
+  return {
+    ...actual,
+    loadCompatibleToolRecommendations: vi.fn()
   }
 })
 
@@ -102,6 +112,13 @@ function renderOverview() {
         AButton: { template: '<button><slot /></button>' },
         AAlert: { template: '<div role="alert">{{ $attrs.message }}<slot /></div>' },
         ASkeleton: true,
+        ADrawer: {
+          props: ['open', 'title'],
+          template: '<div v-if="open" data-testid="compatible-tools-drawer"><h3>{{ title }}</h3><slot /></div>'
+        },
+        ASpin: { template: '<div><slot /></div>' },
+        ATag: { template: '<span><slot /></span>' },
+        ASpace: { template: '<div><slot /></div>' },
         AEmpty: { props: ['description'], template: '<div>{{ description }}</div>' }
       }
     }
@@ -609,5 +626,52 @@ describe('ProjectOverview', () => {
 
     expect(wrapper.find('[data-testid="project-reuse-version-artifact-1-artifact-version-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]').exists()).toBe(false)
+  })
+
+  it('#719 历史产物版本支持「下一步工具」抽屉跳转下游兼容工具，而非仅跳回来源工具', async () => {
+    vi.mocked(loadCompatibleToolRecommendations).mockResolvedValue({
+      source: 'server',
+      artifactId: 'artifact-1',
+      versionId: 'artifact-version-1',
+      version: 1,
+      items: [
+        {
+          tool_id: 'tool-vina',
+          tool_slug: 'autodock-vina',
+          tool_name: 'AutoDock Vina',
+          input_slot: 'binding_pocket',
+          status: 'ready',
+          reason: null,
+          suggested_tool_slug: null,
+          selected_role: 'primary',
+          artifact_version_id: 'artifact-version-1'
+        }
+      ]
+    })
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    const nextBtn = wrapper.find('[data-testid="project-reuse-next-artifact-1-artifact-version-1"]')
+    expect(nextBtn.exists()).toBe(true)
+    await nextBtn.trigger('click')
+    await flushPromises()
+
+    expect(loadCompatibleToolRecommendations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'artifact-1',
+        version_id: 'artifact-version-1',
+        standard_type: 'binding_pocket'
+      }),
+      'artifact-version-1'
+    )
+    expect(wrapper.find('[data-testid="compatible-tools-drawer"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="compatible-tool-open"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith(
+      '/tools/tool-vina?project_id=project-1&artifact_id=artifact-1&version_id=artifact-version-1&input_slot=binding_pocket'
+    )
   })
 })

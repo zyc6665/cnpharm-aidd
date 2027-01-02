@@ -27,13 +27,13 @@ import {
 import { AUTH_CLEARED_EVENT } from '@/utils/auth-storage'
 import type { ProjectStage } from '@/types/decisions'
 
-/** 五个阶段卡片对应流程引导（7 步）里的起始步骤，支持从中间开始。 */
+/** 五个阶段卡片对应流程引导（8 步）里的起始步骤，支持从中间开始。 */
 const GUIDED_STEP_BY_STAGE: Record<DesignStageKey, number> = {
   structure: 0,
   pocket: 1,
   molecule: 2,
   evaluation: 4,
-  validation: 6
+  validation: 7
 }
 
 export type ProjectAccessState = 'valid' | 'invalid' | 'unconfirmed'
