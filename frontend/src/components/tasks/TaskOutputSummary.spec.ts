@@ -74,4 +74,32 @@ describe('TaskOutputSummary', () => {
     )
     expect(attachments.text()).toContain('engineering_smoke_only')
   })
+
+  it('does not show MolP-PC CSV export button for GROMACS MD analysis CSV outputs', () => {
+    const mdTask: Task = {
+      ...baseTask,
+      tool_slug: 'gromacs-md',
+      output_files: [
+        {
+          id: 'f-1',
+          filename: 'analysis.csv',
+          original_name: 'analysis.csv',
+          size: 512,
+          url: '/api/v1/files/f-1/download'
+        },
+        {
+          id: 'f-2',
+          filename: 'contacts.csv',
+          original_name: 'contacts.csv',
+          size: 256,
+          url: '/api/v1/files/f-2/download'
+        }
+      ]
+    }
+    const wrapper = mount(TaskOutputSummary, {
+      props: { task: mdTask },
+      global: { stubs }
+    })
+    expect(wrapper.text()).not.toContain('tasks.exportMolpPcCsv')
+  })
 })

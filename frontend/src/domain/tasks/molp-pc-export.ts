@@ -2,12 +2,23 @@ import { parseCsvPreview, detectCsvResultFile, type CsvTaskFileReference } from 
 
 const MOLP_PC_CSV_HEADER = 'SMILES'
 
+const NON_SMILES_CSV_PATTERNS = [
+  /^(?:analysis|rmsf|contacts|energy|temperature|gyrate|rmsd)\.csv$/i
+]
+
+const NON_SMILES_TOOL_SLUG_PATTERN =
+  /(?:gromacs|molecular-dynamics|-md$|pocket-prediction|structure-prediction|protein-preparation)/i
+
 export function selectMolpPcCsvSourceFile(
   files: CsvTaskFileReference[]
 ): CsvTaskFileReference | null {
   const csvFiles = files
     .map(file => detectCsvResultFile(file))
     .filter((file): file is CsvTaskFileReference => Boolean(file))
+    .filter((file) => {
+      const name = (file.original_name || file.filename || '').trim().toLowerCase()
+      return !NON_SMILES_CSV_PATTERNS.some(pattern => pattern.test(name))
+    })
 
   if (!csvFiles.length) {
     return null
@@ -33,7 +44,13 @@ export function selectMolpPcCsvSourceFile(
   return csvFiles[0] || null
 }
 
-export function canExportMolpPcCsv(files: CsvTaskFileReference[]): boolean {
+export function canExportMolpPcCsv(
+  files: CsvTaskFileReference[],
+  toolSlug?: string | null
+): boolean {
+  if (toolSlug && NON_SMILES_TOOL_SLUG_PATTERN.test(toolSlug)) {
+    return false
+  }
   return Boolean(selectMolpPcCsvSourceFile(files)?.url)
 }
 

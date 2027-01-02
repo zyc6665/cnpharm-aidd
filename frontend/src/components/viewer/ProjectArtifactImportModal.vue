@@ -124,6 +124,7 @@
     protein_structure: t('viewer.types.protein'),
     binding_pocket: t('viewer.types.pocket'),
     ligand_structure: t('viewer.types.ligand'),
+    md_trajectory: t('artifacts.type.mdTrajectory'),
   }))
 
   const candidateRows = computed<CandidateRow[]>(() => {

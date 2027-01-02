@@ -3962,6 +3962,11 @@ export default {
       },
       interactionsSummaryMode: '模式：{mode}',
       interactionsSummaryEngine: '引擎：{engine}',
+      interactionModes: {
+        protein_ligand: '蛋白-配体',
+        protein_protein: '蛋白-蛋白',
+        protein_nucleic: '蛋白-核酸'
+      },
       interactionsSummaryTotal: '接触条数：{count}',
       interactionsSummaryResidues: '关键残基数：{count}',
       interactionsColumns: {
@@ -3975,8 +3980,8 @@ export default {
       trajectoryNotice: '浏览器内暂不支持在线播放 DCD 轨迹（MoleculeViewer 不支持轨迹/双文件），请下载轨迹后在本地查看。',
       staticPreviewNote: '此处为拓扑 PDB 的静态结构预览；轨迹播放请下载 DCD。',
       downloadMovie: '下载多帧 PDB (Movie)',
-      movieNotice: '已生成多帧 PDB-movie，可在下方三维视图中直接播放轨迹；也可下载 trajectory_movie.pdb 在本地查看。',
-      moviePreviewNote: '下方为多帧 PDB-movie 在线播放；拖动播放条或点击播放按钮查看轨迹变化。',
+      movieNotice: '已生成多帧 PDB-movie，可在右侧三维视图中直接播放轨迹；也可下载 trajectory_movie.pdb 在本地查看。',
+      moviePreviewNote: '上方为多帧 PDB-movie 在线播放；拖动播放条或点击播放按钮查看轨迹变化。',
       movieFallbackNotice: '多帧 PDB-movie 加载失败，已回退为拓扑 PDB 静态预览；请下载 trajectory_movie.pdb 在本地查看轨迹。',
       structurePreview: '结构预览',
       noTopology: '暂无拓扑结构',

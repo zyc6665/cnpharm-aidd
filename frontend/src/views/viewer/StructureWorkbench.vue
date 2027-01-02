@@ -592,7 +592,11 @@
 
   const selectedMobileHasAlignment = computed(() => {
     const mobile = objects.value.find(item => item.id === mobileId.value)
-    return Boolean(mobile?.transformMatrix && !isIdentityMatrix(mobile.transformMatrix))
+    return Boolean(
+      mobile &&
+        (mobile.rmsd !== null ||
+          (mobile.transformMatrix && !isIdentityMatrix(mobile.transformMatrix)))
+    )
   })
 
   const saveTargetProjectId = computed(() => activeProjectId.value || '')

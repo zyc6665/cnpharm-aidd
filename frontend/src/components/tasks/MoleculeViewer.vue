@@ -178,7 +178,7 @@
           :aria-label="t('tasks.visualizationToggleBackground')"
           @click="toggleBackground"
         >
-          {{ activeBackground === 'dark' ? t('tasks.visualizationBgDark') : t('tasks.visualizationBgWhite') }}
+          {{ activeBackground === 'dark' ? t('tasks.visualizationBgWhite') : t('tasks.visualizationBgDark') }}
         </button>
 
         <button
@@ -1819,14 +1819,14 @@ onUnmounted(() => {
 .viewer-toolbar {
   position: absolute;
   top: @spacing-sm;
-  right: @spacing-sm;
+  right: 48px;
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: @spacing-xs;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - 56px);
 }
 
 .viewer-mode {
