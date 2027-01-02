@@ -625,15 +625,10 @@ async def _referenced_sources(
 
 
 async def _delete_statistics_row(db: AsyncSession, file: FileModel) -> None:
-    """先删 FileStatistics 再删 files 行。
+    """先删 FileStatistics 再删 files 行（显式兜底，与 ORM 级联双保险）。
 
-    ``File.statistics`` 关系没有 ``cascade``，而 ``FileStatistics.file_id`` 既是
-    主键又是外键；直接 ``db.delete(file)`` 会让 SQLAlchemy 尝试把子行外键置
-    NULL，主键不允许为空而抛 AssertionError。这里显式删掉子行并 flush（让子行
-    删除先落到数据库，便于调试时看清执行顺序），再卸载父对象上可能已加载的
-    ``statistics`` 关系——反向验证表明 ``expire`` 必不可少：父行删除时会重新
-    查询关系，只有卸载后才会发现已无子行可置空。
-    （根治的 cascade 改动在 models/，属红区 Q-01b。）
+    ``File.statistics`` 现已在 ``models/files.py`` 补充 ``cascade="all, delete-orphan"``
+    （#695），本函数保留显式删除与 flush/expire，确保删除顺序清晰可控且向后兼容。
     """
     statistics = await db.get(FileStatistics, file.id)
     if statistics is not None:
