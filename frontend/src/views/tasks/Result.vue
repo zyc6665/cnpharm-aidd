@@ -94,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+  import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useRoute, useRouter } from 'vue-router'
   import { LoadingOutlined } from '@ant-design/icons-vue'
@@ -117,6 +117,8 @@
   import type { Task } from '@/types/models'
   import type { ResultOutputArtifact } from '@/types/compounds'
   import ScreenResult from '@/views/screening/ScreenResult.vue'
+
+  provide('taskResultHasParentBackNav', true)
 
   // 按结果类型加载，避免查看排名表时初始化其他结果页的三维渲染依赖。
   const StructureTaskResult = defineAsyncComponent(() => import('./StructureTaskResult.vue'))

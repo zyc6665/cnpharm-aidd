@@ -133,20 +133,25 @@ export function resolveProjectSwitchTarget(
     }
   }
 
-  // 工具详情页即使当前没带项目，也是「能直接消费项目产物」的同一界面：
-  // 换项目时留在工具上，否则用户会被弹回项目总览并丢掉正在填写的表单。
-  if (location.name === 'ToolDetail') {
+  // 工具详情页与三维结构分析页都能直接消费项目产物：
+  // 换项目时留在当前界面并更新 project_id，避免被弹回项目总览。
+  if (location.name === 'ToolDetail' || location.name === 'StructureViewer' || location.path === '/viewer') {
     if (typeof query.project_id === 'string' && query.project_id.length > 0) {
       return {
         path: location.path,
         query: sanitizeProjectSwitchQuery(query, projectId)
       }
     }
-    return {
-      name: location.name,
-      params: { ...params },
-      query: sanitizeProjectSwitchQuery(query, projectId)
-    }
+    return location.name
+      ? {
+          name: location.name,
+          params: { ...params },
+          query: sanitizeProjectSwitchQuery(query, projectId)
+        }
+      : {
+          path: location.path,
+          query: sanitizeProjectSwitchQuery(query, projectId)
+        }
   }
 
   // 旧项目资源的详情路径（/structures/:id、/tasks/:id 等）不能沿用旧资源编号，
