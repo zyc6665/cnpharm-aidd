@@ -236,6 +236,11 @@ describe('Pipeline', () => {
     expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('已有记录')
     expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('2')
     expect(w.find('[data-testid="design-stage-records-pocket"]').text()).toContain('暂无记录')
+    expect(w.find('[data-testid="design-stage-missing-count"]').exists()).toBe(false)
+    expect(w.find('[data-testid="design-stage-scope-evaluation"]').text()).toContain('虚拟筛选')
+    expect(w.find('[data-testid="design-stage-scope-validation"]').text()).toContain('分子动力学')
+    expect(w.find('[data-testid="design-stage-records-evaluation"]').text()).toContain('已提交任务')
+    expect(w.find('[data-testid="design-stage-records-validation"]').text()).toContain('已完成任务')
     expect(w.find('[data-testid="design-stage-continue-pocket"]').exists()).toBe(true)
     expect(w.find('[data-testid="design-pipeline-continue-hint"]').text()).toContain('口袋预测')
     for (const key of ['structure', 'pocket', 'molecule', 'evaluation', 'validation']) {
@@ -265,6 +270,11 @@ describe('Pipeline', () => {
     expect(w.find('[data-testid="design-pipeline-guided"]').exists()).toBe(false)
     expect(routerMock.route!.query.project_id).toBe('p1')
     expect(routerMock.route!.query.focus).toBeUndefined()
+
+    // #719 STEP 05「计算验证」→「从这一步引导」直接落到第 8 步分子动力学（step 7），而非虚拟筛选（step 6）。
+    await w.find('[data-testid="design-stage-guide-validation"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="guided-stub"]').attributes('data-initial-step')).toBe('7')
   })
 
   it('U41 页内选择器切换项目后同步网址、快捷入口和侧栏共享项目，刷新仍为乙', async () => {
@@ -315,12 +325,12 @@ describe('Pipeline', () => {
     await flushPromises()
     resolveP2(stagePayload(9))
     await flushPromises()
-    expect(w.text()).toContain('当前 9 项')
+    expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('已有记录 9 项')
 
     // 甲项目的迟到响应不能覆盖乙项目。
     resolveP1(stagePayload(0))
     await flushPromises()
-    expect(w.text()).toContain('当前 9 项')
+    expect(w.find('[data-testid="design-stage-records-structure"]').text()).toContain('已有记录 9 项')
 
     // 模拟浏览器后退回到甲项目：网址与页内选择、快捷链接同步回甲。
     setRouteQuery({ project_id: 'p1' })

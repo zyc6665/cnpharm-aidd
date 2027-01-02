@@ -330,6 +330,8 @@ export default {
       noStructure: 'No structure available yet — run structure prediction first.',
       pocketNote: 'Predict pockets inline and select one as the design start; it advances to molecule generation when done.',
       goPocketManage: 'Manage on pockets page',
+      mdTitle: 'Molecular Dynamics',
+      mdDesc: 'Run molecular dynamics simulations on a protein or protein-ligand complex to validate binding stability.',
       actionFailed: 'Action failed'
     },
     advanced: {
@@ -4345,6 +4347,7 @@ export default {
       emptyTitle: 'No locatable artifact versions for this task',
       emptyHint: 'No version-level artifacts were returned by the results API; check the task logs, return to task details, or run again.',
       download: 'Download version',
+      nextStep: 'Next tool',
       lineage: 'View lineage',
       resultDetail: 'View result detail',
       noVersion: 'Missing version info — download unavailable',
@@ -5235,6 +5238,7 @@ export default {
         'Pick a specific historical artifact version to continue with a tool; links keep project, artifact, and version context.',
       reuseLatest: 'Latest',
       reuseOpenTool: 'Continue',
+      reuseNextTool: 'Next tool',
       reuseOpenAssets: 'Open in data assets',
       reuseBlocked: 'Unavailable: {reasons}',
       reuseNoVersions: 'No version is currently reusable',
@@ -5255,7 +5259,21 @@ export default {
       invalidProject: 'The project in this link is unavailable',
       invalidProjectHint: 'Project {projectId} does not exist, is archived, or your account cannot access it. Pick an accessible project above or return to the workspace.',
       retryProjects: 'Retry project list',
-      projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.'
+      projectUnconfirmedHint: 'Project access cannot be confirmed yet. Retry the project list; stage stats and project entries stay hidden until it is confirmed.',
+      stageMetric: {
+        structure: 'Predicted structures',
+        pocket: 'Selected pockets',
+        molecule: 'Candidates',
+        evaluation: 'Submitted tasks',
+        validation: 'Completed tasks'
+      },
+      stageScope: {
+        structure: 'Protein structure prediction & prep',
+        pocket: 'Binding pocket detection & selection',
+        molecule: 'Small-molecule / peptide design',
+        evaluation: 'Affinity / ADMET / virtual screening',
+        validation: 'MD stability validation'
+      }
     }
   },
 

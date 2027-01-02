@@ -16,6 +16,10 @@ export interface DesignStageDef {
   order: number
   /** i18n 键，如 `design.pipeline.stage.structure`。 */
   labelKey: string
+  /** 阶段统计口径的清晰标签，避免 STEP 04/05 计数含义模糊。 */
+  metricKey: string
+  /** 阶段涵盖的工具范围说明。 */
+  scopeKey: string
   counterKey: keyof StageCounters
   /** 该阶段缺失时后端会给出的 gap code（用于取 gap 的文案与跳转）。 */
   gapCode: string
@@ -27,6 +31,8 @@ export const DESIGN_STAGES: readonly DesignStageDef[] = [
     key: 'structure',
     order: 1,
     labelKey: 'design.pipeline.stage.structure',
+    metricKey: 'projectWorkspace.pipeline.stageMetric.structure',
+    scopeKey: 'projectWorkspace.pipeline.stageScope.structure',
     counterKey: 'structures',
     gapCode: 'NO_STRUCTURE',
     defaultPath: projectId => `/tools/${STRUCTURE_PREDICT_TOOL_SLUG}?project_id=${projectId}`,
@@ -35,6 +41,8 @@ export const DESIGN_STAGES: readonly DesignStageDef[] = [
     key: 'pocket',
     order: 2,
     labelKey: 'design.pipeline.stage.pocket',
+    metricKey: 'projectWorkspace.pipeline.stageMetric.pocket',
+    scopeKey: 'projectWorkspace.pipeline.stageScope.pocket',
     counterKey: 'selected_pockets',
     gapCode: 'NO_POCKET_SELECTED',
     defaultPath: projectId => `/tools/${POCKET_PREDICT_TOOL_SLUG}?project_id=${projectId}`,
@@ -43,6 +51,8 @@ export const DESIGN_STAGES: readonly DesignStageDef[] = [
     key: 'molecule',
     order: 3,
     labelKey: 'design.pipeline.stage.molecule',
+    metricKey: 'projectWorkspace.pipeline.stageMetric.molecule',
+    scopeKey: 'projectWorkspace.pipeline.stageScope.molecule',
     counterKey: 'candidates',
     gapCode: 'NO_CANDIDATE',
     defaultPath: projectId => `/design/molecules?project_id=${projectId}`,
@@ -51,6 +61,8 @@ export const DESIGN_STAGES: readonly DesignStageDef[] = [
     key: 'evaluation',
     order: 4,
     labelKey: 'design.pipeline.stage.evaluation',
+    metricKey: 'projectWorkspace.pipeline.stageMetric.evaluation',
+    scopeKey: 'projectWorkspace.pipeline.stageScope.evaluation',
     counterKey: 'submitted_tasks',
     gapCode: 'NO_TASK',
     defaultPath: projectId => `/predict?project_id=${projectId}`,
@@ -59,6 +71,8 @@ export const DESIGN_STAGES: readonly DesignStageDef[] = [
     key: 'validation',
     order: 5,
     labelKey: 'design.pipeline.stage.validation',
+    metricKey: 'projectWorkspace.pipeline.stageMetric.validation',
+    scopeKey: 'projectWorkspace.pipeline.stageScope.validation',
     counterKey: 'finished_tasks',
     gapCode: 'NO_TASK',
     defaultPath: projectId => `/md?project_id=${projectId}`,
@@ -69,6 +83,8 @@ export interface DesignStageState {
   key: DesignStageKey
   order: number
   labelKey: string
+  metricKey: string
+  scopeKey: string
   readiness: StageReadiness
   count: number
   gap: StageGap | null
@@ -89,6 +105,8 @@ export function buildDesignStages(
       key: def.key,
       order: def.order,
       labelKey: def.labelKey,
+      metricKey: def.metricKey,
+      scopeKey: def.scopeKey,
       readiness,
       count,
       gap,
