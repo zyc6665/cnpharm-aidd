@@ -32,6 +32,49 @@
     </AppPageHeader>
 
     <a-alert
+      v-if="focusedArtifactContext && !focusDismissed"
+      class="assets-alert"
+      type="info"
+      show-icon
+      closable
+      data-testid="assets-focused-artifact-banner"
+      :message="
+        t('compounds.dataSpaceFocusedArtifact', {
+          name: focusedArtifactContext.artifact.name,
+          version: `v${focusedArtifactContext.version.version ?? 1}`
+        })
+      "
+      @close="focusDismissed = true"
+    >
+      <template #description>
+        <a-space wrap size="small">
+          <span class="mono">{{ focusedArtifactContext.version.filename || focusedArtifactContext.artifact.name }}</span>
+          <a-button
+            type="link"
+            size="small"
+            :disabled="isEmptyVersion(focusedArtifactContext.version)"
+            data-testid="assets-focused-download-btn"
+            @click="downloadArtifactVersion(focusedArtifactContext.artifact, focusedArtifactContext.version)"
+          >
+            {{ t('common.download') }}
+          </a-button>
+          <router-link
+            v-if="
+              projectId &&
+              focusedArtifactContext.version.id &&
+              !isEmptyVersion(focusedArtifactContext.version) &&
+              isStructurePreviewableFile(focusedArtifactContext.version.filename)
+            "
+            :to="buildFocusedViewerLocation(focusedArtifactContext.artifact.id, focusedArtifactContext.version.id)"
+            data-testid="assets-focused-viewer-link"
+          >
+            {{ t('compounds.dataSpaceOpenInViewer') }}
+          </router-link>
+        </a-space>
+      </template>
+    </a-alert>
+
+    <a-alert
       v-if="lastStandardization"
       class="assets-alert"
       show-icon
@@ -359,6 +402,8 @@
                   :columns="artifactColumns"
                   :can-write="canWrite"
                   :project-id="projectId"
+                  :highlighted-artifact-id="focusDismissed ? '' : requestedArtifactId"
+                  :highlighted-version-id="focusDismissed ? '' : requestedVersionId"
                   :expanded-files-row-keys="expandedFilesRowKeys"
                   :artifact-type-label="artifactTypeLabel"
                   :row-molecule-count="rowMoleculeCount"
@@ -394,6 +439,8 @@
                   :can-write="canWrite"
                   :project-id="projectId"
                   show-history-toggle
+                  :highlighted-artifact-id="focusDismissed ? '' : requestedArtifactId"
+                  :highlighted-version-id="focusDismissed ? '' : requestedVersionId"
                   :expanded-files-row-keys="expandedFilesRowKeys"
                   :expanded-history-artifact-ids="expandedHistoryArtifactIds"
                   :artifact-type-label="artifactTypeLabel"
@@ -513,7 +560,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue'
+  import { computed, onMounted, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
@@ -597,14 +644,91 @@
   const expandedFilesRowKeys = ref<Record<string, boolean>>({})
 
   const artifactColumns = computed(() => [
-    { title: t('common.name'), dataIndex: 'name', key: 'name', width: 185, ellipsis: true },
-    { title: t('compounds.dataSpaceColType'), key: 'artifact_type', width: 128 },
-    { title: t('compounds.dataSpaceColSummary'), key: 'molecule_count', width: 108 },
-    { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 175, ellipsis: true },
-    { title: t('compounds.dataSpaceColVersion'), key: 'version', width: 72 },
-    { title: t('common.createdAt'), key: 'created_at', width: 132 },
-    { title: t('common.actions'), key: 'actions', width: 210, fixed: 'right' as const }
+    { title: t('common.name'), dataIndex: 'name', key: 'name', width: 155, ellipsis: true },
+    { title: t('compounds.dataSpaceColType'), key: 'artifact_type', width: 148 },
+    { title: t('compounds.dataSpaceColSummary'), key: 'molecule_count', width: 96 },
+    { title: t('compounds.dataSpaceColFilename'), key: 'filename', width: 155, ellipsis: true },
+    { title: t('compounds.dataSpaceColVersion'), key: 'version', width: 64 },
+    { title: t('common.createdAt'), key: 'created_at', width: 134 },
+    { title: t('common.actions'), key: 'actions', width: 268, fixed: 'right' as const }
   ])
+
+  const STRUCTURE_PREVIEW_EXT_RE = /\.(?:pdb|ent|cif|mmcif|sdf|sd|mol2)$/i
+  const focusDismissed = ref(false)
+  const requestedArtifactId = computed(() => {
+    const raw = route.query?.artifact_id
+    return typeof raw === 'string' ? raw.trim() : ''
+  })
+  const requestedVersionId = computed(() => {
+    const raw = route.query?.version_id
+    return typeof raw === 'string' ? raw.trim() : ''
+  })
+
+  function isStructurePreviewableFile(filename?: string | null): boolean {
+    return Boolean(filename && STRUCTURE_PREVIEW_EXT_RE.test(filename.trim()))
+  }
+
+  function buildFocusedViewerLocation(artifactId: string, versionId: string): string {
+    const params = new URLSearchParams()
+    if (projectId.value) params.set('project_id', projectId.value)
+    params.set('artifact_id', artifactId)
+    params.set('version_id', versionId)
+    return `/viewer?${params.toString()}`
+  }
+
+  const focusedArtifactContext = computed<{
+    artifact: TypedArtifact
+    version: ArtifactVersion
+  } | null>(() => {
+    const targetId = requestedArtifactId.value
+    if (!targetId) return null
+    const artifact = artifacts.value.find(item => item.id === targetId)
+    if (!artifact) return null
+    const versions = resolveUsableVersions(artifact)
+    const matchedVersion =
+      (requestedVersionId.value
+        ? versions.find(ver => ver.id === requestedVersionId.value)
+        : null) ??
+      versions[0] ??
+      artifact.latest_version ??
+      null
+    if (!matchedVersion) return null
+    return { artifact, version: matchedVersion }
+  })
+
+  function applyArtifactFocus(): void {
+    const targetId = requestedArtifactId.value
+    if (!targetId) return
+    const targetVersionId = requestedVersionId.value
+    for (const group of artifactGroups.value) {
+      for (const section of group.sections) {
+        const hit = section.items.find(row => row.artifact.id === targetId)
+        if (!hit) continue
+        if (!expandedGroupKeys.value.includes(group.key)) {
+          expandedGroupKeys.value = [...expandedGroupKeys.value, group.key]
+        }
+        if (group.kind === 'tool' && group.sections.length > 1) {
+          const currentRuns = expandedRunKeys.value[group.key] ?? []
+          if (!currentRuns.includes(section.key)) {
+            expandedRunKeys.value = {
+              ...expandedRunKeys.value,
+              [group.key]: [...currentRuns, section.key],
+            }
+          }
+        }
+        if (
+          targetVersionId &&
+          hit.historyVersions.some(ver => ver.id === targetVersionId)
+        ) {
+          expandedHistoryArtifactIds.value = {
+            ...expandedHistoryArtifactIds.value,
+            [targetId]: true,
+          }
+        }
+        return
+      }
+    }
+  }
 
   const structureColumns = computed(() => [
     { title: t('common.name'), key: 'name', width: 240 },
@@ -1068,6 +1192,7 @@
         }
       }
       expandedRunKeys.value = nextExpandedRuns
+      applyArtifactFocus()
     } catch {
       loadError.value = true
     } finally {
@@ -1269,6 +1394,11 @@
       message.error(cause instanceof Error ? cause.message : String(cause))
     }
   }
+
+  watch([requestedArtifactId, requestedVersionId], () => {
+    focusDismissed.value = false
+    applyArtifactFocus()
+  })
 
   onMounted(() => {
     void loadAll()

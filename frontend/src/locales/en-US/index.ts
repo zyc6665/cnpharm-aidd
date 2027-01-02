@@ -1741,6 +1741,7 @@ export default {
     dataSpaceFilterPlaceholder: 'Filter by type',
     dataSpaceSearchPlaceholder: 'Search by name or filename',
     dataSpaceOpenInViewer: '3D View',
+    dataSpaceFocusedArtifact: 'Focused artifact: {name} ({version})',
     dataSpaceHint: 'Grouped by tool; expand each run to inspect and download its version. Click "View Results" for task details.',
     dataSpaceReadOnlyHint: 'Your project role is read-only or write access is unconfirmed. You can view and download assets, but cannot upload or rename them.',
     dataSpaceArtifactUnit: 'artifacts',

@@ -1729,6 +1729,7 @@ export default {
     dataSpaceFilterPlaceholder: '按类型筛选',
     dataSpaceSearchPlaceholder: '按名称或文件名搜索',
     dataSpaceOpenInViewer: '三维查看',
+    dataSpaceFocusedArtifact: '已定位历史产物：{name}（{version}）',
     dataSpaceHint: '按工具归类，多次执行可折叠展开查看每次运行的版本；点击「查看结果」可钻进任务明细。',
     dataSpaceReadOnlyHint: '当前项目角色为只读或未确认写权限，仅可查看与下载项目资产，不能上传或重命名。',
     dataSpaceArtifactUnit: '个产物',

@@ -65,7 +65,7 @@ export function formatCandidateDisplayName(
   if (typeof moleculeId === 'string' && moleculeId.trim()) {
     return moleculeId.trim()
   }
-  const molIndex = attrs?.molecule_index ?? attrs?.index ?? attrs?.rank
+  const molIndex = attrs?.mol_index ?? attrs?.molecule_index ?? attrs?.index ?? attrs?.rank
   if (typeof molIndex === 'number' || (typeof molIndex === 'string' && molIndex.trim())) {
     return `分子 #${molIndex}`
   }

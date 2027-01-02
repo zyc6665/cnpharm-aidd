@@ -38,4 +38,17 @@ describe('结果列表「加载更多」失败不应吞掉已加载数据', () =
     assert.equal(paginationBlock.includes('AppInlineError'), true)
     assert.equal(paginationBlock.includes('@click="loadMoreResults"'), true)
   })
+
+  it('1440px 视口下固定列宽总和不超过主内容区宽度，且来源任务采用紧凑前缀展示', () => {
+    const source = readSource('src/views/results/List.vue')
+    const columnsBlock = source.slice(
+      source.indexOf('const columns = computed'),
+      source.indexOf('])', source.indexOf('const columns = computed')) + 2,
+    )
+    const widths = Array.from(columnsBlock.matchAll(/width:\s*(\d+)/g)).map(m => Number(m[1]))
+    assert.equal(widths.length, 8)
+    const totalWidth = widths.reduce((sum, w) => sum + w, 0)
+    assert.ok(totalWidth <= 1060, `结果中心固定列宽总和应 <= 1060px 以适配 1440px 视口，当前 ${totalWidth}px`)
+    assert.equal(source.includes('record.task_id.slice(0, 8)'), true)
+  })
 })
