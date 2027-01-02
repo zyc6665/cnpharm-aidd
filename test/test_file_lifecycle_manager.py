@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -15,7 +16,8 @@ from app.files.lifecycle_manager import FileLifecycleManager
 from app.models import files as _files_models  # noqa: F401
 from app.models import statistics as _statistics_models  # noqa: F401
 from app.models import users as _user_models  # noqa: F401
-from app.models.files import File, FileSourceType
+from app.models.files import File, FileAccessLog, FileSourceType
+from app.models.statistics import FileStatistics as FileStatisticsModel
 
 
 @pytest_asyncio.fixture
@@ -119,3 +121,39 @@ async def test_cleanup_expired_files_soft_deletes_without_touching_blob(
     refreshed = await db_session.get(File, file_id)
     assert refreshed is not None
     assert refreshed.deleted_at is not None
+
+
+@pytest.mark.asyncio
+async def test_orm_delete_file_cascades_statistics_and_access_logs(
+    db_session: AsyncSession,
+) -> None:
+    """回归 (#695)：ORM 直接 ``db.delete(file)`` 应级联删除统计与访问日志。
+
+    不启用 ``passive_deletes=True``，确保 SQLite（默认关闭外键）与 PostgreSQL
+    都能清理 ``file_statistics`` 子行，且不触发主键置空 AssertionError。
+    """
+    file_record = make_file("cascade.bin", 128)
+    db_session.add(file_record)
+    await db_session.flush()
+    stats = FileStatisticsModel(file_id=file_record.id, download_count=1, view_count=3)
+    log = FileAccessLog(file_id=file_record.id, action="download")
+    db_session.add_all([stats, log])
+    await db_session.commit()
+    file_id = file_record.id
+
+    await db_session.delete(file_record)
+    await db_session.commit()
+
+    assert await db_session.scalar(select(File).where(File.id == file_id)) is None
+    assert (
+        await db_session.scalar(
+            select(FileStatisticsModel).where(FileStatisticsModel.file_id == file_id)
+        )
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(FileAccessLog).where(FileAccessLog.file_id == file_id)
+        )
+        is None
+    )

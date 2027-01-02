@@ -58,7 +58,13 @@ class File(Base, UUIDMixin, TimestampMixin):
     # 关系
     owner = relationship("User", back_populates="files")
     access_logs = relationship("FileAccessLog", back_populates="file", cascade="all, delete-orphan")
-    statistics = relationship("FileStatistics", back_populates="file", uselist=False)
+    # 不设 passive_deletes=True：SQLite 默认关闭外键，靠 ORM delete cascade 在 PG/SQLite 统一清理子行。
+    statistics = relationship(
+        "FileStatistics",
+        back_populates="file",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
 
 class FileAccessLog(Base, UUIDMixin):
