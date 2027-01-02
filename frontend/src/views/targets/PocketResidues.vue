@@ -17,14 +17,31 @@
       :subtitle="t('targets.residues.subtitle')"
     >
       <template #actions>
-        <a-checkbox
-          v-model:checked="keyOnly"
-          data-testid="residues-key-only"
-          @change="load"
-        >
-          {{ t('targets.residues.keyOnly') }}
-        </a-checkbox>
-        <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
+        <a-space wrap>
+          <a-checkbox
+            v-model:checked="keyOnly"
+            data-testid="residues-key-only"
+            @change="load"
+          >
+            {{ t('targets.residues.keyOnly') }}
+          </a-checkbox>
+          <a-button
+            v-if="canHandoff"
+            type="primary"
+            data-testid="residues-go-generation"
+            @click="goToGeneration"
+          >
+            {{ t('targets.pockets.useForGeneration') }}
+          </a-button>
+          <a-button
+            v-if="canHandoff"
+            data-testid="residues-go-screening"
+            @click="goToScreening"
+          >
+            {{ t('targets.pockets.useForScreening') }}
+          </a-button>
+          <a-button :loading="loading" @click="load">{{ t('targets.refresh') }}</a-button>
+        </a-space>
       </template>
     </AppPageHeader>
 
@@ -140,7 +157,7 @@
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue'
-  import { useRoute } from 'vue-router'
+  import { useRoute, useRouter } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
   import AppErrorState from '@/components/common/AppErrorState.vue'
@@ -165,12 +182,15 @@
   import AppBackLink from '@/components/common/AppBackLink.vue'
 
   const route = useRoute()
+  const router = useRouter()
   const { t } = useI18n()
 
   const pocketId = computed(() => String(route.params.pocketId || ''))
   const residues = ref<PocketResidue[]>([])
   const pocket = ref<PocketSummary | null>(null)
   const structureId = ref('')
+  const targetId = ref('')
+  const proteinId = ref('')
   const keyOnly = ref(false)
   const loading = ref(false)
   const loadError = ref(false)
@@ -198,6 +218,39 @@
   const structureLink = computed(() =>
     structureId.value ? buildStructureDetailPath(structureId.value, projectId.value) : '/workspace'
   )
+  const canHandoff = computed(() => Boolean(structureId.value && pocketId.value && projectId.value))
+
+  function buildHandoffQuery(): Record<string, string> {
+    const query: Record<string, string> = {
+      structure_id: structureId.value,
+      pocket_id: pocketId.value
+    }
+    if (projectId.value) query.project_id = projectId.value
+    if (targetId.value) query.target_id = targetId.value
+    if (proteinId.value) query.protein_id = proteinId.value
+    const center = pocket.value?.center
+    if (
+      center &&
+      Number.isFinite(center.x) &&
+      Number.isFinite(center.y) &&
+      Number.isFinite(center.z)
+    ) {
+      query.center_x = String(center.x)
+      query.center_y = String(center.y)
+      query.center_z = String(center.z)
+    }
+    return query
+  }
+
+  function goToGeneration(): void {
+    if (!canHandoff.value) return
+    void router.push({ name: 'MoleculeGeneration', query: buildHandoffQuery() })
+  }
+
+  function goToScreening(): void {
+    if (!canHandoff.value) return
+    void router.push({ name: 'ScreenConfig', query: buildHandoffQuery() })
+  }
   const contextErrorDescription = computed(() => {
     const hint = t('targets.project.contextErrorHint')
     return contextErrorDetail.value ? `${hint} ${contextErrorDetail.value}` : hint
@@ -264,6 +317,8 @@
         markUnknown(contextErrorDetail.value)
         return
       }
+      targetId.value = ownership.targetId
+      proteinId.value = ownership.proteinId
       contextError.value = false
       contextErrorDetail.value = ''
     } catch (cause) {
@@ -290,6 +345,8 @@
     residues.value = []
     pocket.value = null
     structureId.value = ''
+    targetId.value = ''
+    proteinId.value = ''
     resetProject()
     try {
       const response = await listPocketResidues(requestedPocketId, keyOnly.value)

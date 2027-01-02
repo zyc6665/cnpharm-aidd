@@ -3,7 +3,37 @@
     <AppPageHeader
       :title="t('tasks.resultPage.pocketTitle')"
       :subtitle="t('tasks.resultPage.pocketSubtitle')"
-    />
+    >
+      <template v-if="activePocket" #actions>
+        <a-space wrap>
+          <a-button
+            type="primary"
+            data-testid="pocket-result-go-generation"
+            @click="goToMoleculeGeneration"
+          >
+            {{ t('tasks.resultPage.nextMoleculeGeneration') }}
+          </a-button>
+          <a-button
+            data-testid="pocket-result-go-screening"
+            @click="goToVirtualScreening"
+          >
+            {{ t('tasks.resultPage.nextVirtualScreening') }}
+          </a-button>
+          <a-button
+            data-testid="pocket-result-go-peptide"
+            @click="goToPeptideDesign"
+          >
+            {{ t('tasks.resultPage.nextPeptideDesign') }}
+          </a-button>
+          <a-button
+            data-testid="pocket-result-go-manage"
+            @click="goToPocketManagement"
+          >
+            {{ t('tasks.resultPage.managePockets') }}
+          </a-button>
+        </a-space>
+      </template>
+    </AppPageHeader>
     <TaskContextBar
       :task-id="taskId"
       :task="task"
@@ -99,7 +129,7 @@
   import { useI18n } from 'vue-i18n'
   import { useRouter } from 'vue-router'
   import PocketResiduePanel from '@/components/pockets/PocketResiduePanel.vue'
-  import { listPocketResidues } from '@/api/targets'
+  import { getStructure, listPocketResidues } from '@/api/targets'
   import { listTaskPockets, type TaskPocketItem } from '@/api/tasks'
   import AppEmptyState from '@/components/common/AppEmptyState.vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
@@ -129,6 +159,7 @@
   const residues = ref<PocketResidue[]>([])
   const residueLoading = ref(false)
   const selectedResIds = ref<number[]>([])
+  const proteinIdByStructure = ref<Record<string, string>>({})
 
   const pocketOptions = computed(() =>
     domainPockets.value.map((pocket) => ({
@@ -168,11 +199,68 @@
 
   watch(selectedPocketId, (pocketId) => {
     void loadResidues(pocketId)
+    const structureId = activePocket.value?.structure_id
+    if (structureId && !(structureId in proteinIdByStructure.value)) {
+      void getStructure(structureId)
+        .then((res) => {
+          const proteinId = res.data?.protein_id?.trim() ?? ''
+          if (proteinId) {
+            proteinIdByStructure.value = {
+              ...proteinIdByStructure.value,
+              [structureId]: proteinId
+            }
+          }
+        })
+        .catch(() => {
+          // 补充 protein_id 失败时降级使用 structure_id + pocket_id，不阻塞下游跳转。
+        })
+    }
   })
 
   onMounted(() => {
     void loadDomainPockets()
   })
+
+  function buildPocketHandoffQuery(): Record<string, string> {
+    const pocket = activePocket.value
+    if (!pocket) return {}
+    const query: Record<string, string> = {
+      structure_id: pocket.structure_id,
+      pocket_id: pocket.id
+    }
+    if (pocket.project_id) query.project_id = pocket.project_id
+    if (pocket.target_id) query.target_id = pocket.target_id
+    const proteinId = proteinIdByStructure.value[pocket.structure_id]
+    if (proteinId) query.protein_id = proteinId
+    return query
+  }
+
+  function goToMoleculeGeneration() {
+    if (!activePocket.value) return
+    void router.push({ name: 'MoleculeGeneration', query: buildPocketHandoffQuery() })
+  }
+
+  function goToVirtualScreening() {
+    if (!activePocket.value) return
+    void router.push({ name: 'ScreenConfig', query: buildPocketHandoffQuery() })
+  }
+
+  function goToPeptideDesign() {
+    if (!activePocket.value) return
+    void router.push({ name: 'PeptideDesign', query: buildPocketHandoffQuery() })
+  }
+
+  function goToPocketManagement() {
+    const pocket = activePocket.value
+    if (!pocket) return
+    void router.push({
+      path: `/structures/${encodeURIComponent(pocket.structure_id)}/pockets`,
+      query: {
+        ...(pocket.project_id ? { project_id: pocket.project_id } : {}),
+        pocket_id: pocket.id
+      }
+    })
+  }
 
   function openInAchievements() {
     const pocket = activePocket.value

@@ -34,6 +34,7 @@ const selectedRowKeys = ref<string[]>([])
 const saveModalOpen = ref(false)
 const saveSetName = ref('')
 const savingCandidates = ref(false)
+const savedCandidateSet = ref<{ id: string; name: string; count: number; projectId: string } | null>(null)
 const handoffBusy = ref(false)
 const mdBusy = ref(false)
 const taskProjectId = ref('')
@@ -125,8 +126,8 @@ async function handleSaveCandidates(): Promise<void> {
     })
     await addCandidateSetItems(set.data.id, { candidate_ids: candidateIds })
     message.success(t('screening.result.saved', { count: candidateIds.length }))
+    savedCandidateSet.value = { id: set.data.id, name, count: candidateIds.length, projectId }
     saveModalOpen.value = false
-    await router.push({ path: '/predict', query: { project_id: projectId, candidate_set_id: set.data.id } })
   } catch (error) {
     message.error(error instanceof Error ? error.message : t('screening.result.saveFailed'))
   } finally { savingCandidates.value = false }
@@ -217,6 +218,17 @@ function validRank(record: CsvPreviewRow): boolean {
 function canViewPose(record: CsvPreviewRow): boolean {
   return validRank(record) && isTruthyFlag(record.passes)
 }
+function goSavedCandidateSet(): void {
+  if (!savedCandidateSet.value) return
+  void router.push(`/candidate-sets/${encodeURIComponent(savedCandidateSet.value.id)}`)
+}
+function goSavedCandidateSetPredict(): void {
+  if (!savedCandidateSet.value) return
+  void router.push({
+    path: '/predict',
+    query: { project_id: savedCandidateSet.value.projectId, candidate_set_id: savedCandidateSet.value.id }
+  })
+}
 function openPose(record: CsvPreviewRow): void {
   if (canViewPose(record)) void router.push({ path: `/docking-results/pose-${Number(record.rank)}`, query: { task_id: taskId.value } })
 }
@@ -225,7 +237,7 @@ let requestId = 0
 async function load(): Promise<void> {
   const id = taskId.value
   const request = ++requestId
-  loading.value = true; errorMessage.value = ''; rows.value = []; selectedRowKeys.value = []; taskProjectId.value = ''; taskDetail.value = null
+  loading.value = true; errorMessage.value = ''; rows.value = []; selectedRowKeys.value = []; savedCandidateSet.value = null; taskProjectId.value = ''; taskDetail.value = null
   rankingHeaders.value = null
   let loadError: unknown = null
   try {
@@ -265,11 +277,31 @@ watch(taskId, () => { void load() }, { immediate: true })
       <template #actions><a-space wrap>
         <a-button v-if="!isToolchainRanking" :disabled="!handoffRows.length" data-testid="screen-save-candidates" @click="openSaveModal">{{ selectedRowKeys.length ? t('screening.result.saveSelected', { count: handoffRows.length }) : t('screening.result.saveCandidates') }}</a-button>
         <a-button v-if="!isToolchainRanking" :disabled="!handoffRows.length" :loading="handoffBusy" data-testid="screen-send-admet" @click="sendToAdmet">{{ t('screening.result.sendAdmet', { count: handoffRows.length }) }}</a-button>
-        <a-button v-if="!isToolchainRanking" :disabled="!rows.length" :loading="mdBusy" data-testid="screen-send-md" @click="sendToMd">{{ t('screening.result.useReceptorMd') }}</a-button>
+        <a-button :disabled="!rows.length" :loading="mdBusy" data-testid="screen-send-md" @click="sendToMd">{{ t('screening.result.useReceptorMd') }}</a-button>
         <a-button type="primary" :disabled="!rows.length" data-testid="screen-result-export" @click="handleExport">{{ t('screening.result.exportCsv') }}</a-button>
       </a-space></template>
     </AppPageHeader>
     <TaskContextBar :task-id="taskId" active="result" :result-path="route.fullPath" />
+    <a-alert
+      v-if="savedCandidateSet"
+      type="success"
+      show-icon
+      closable
+      data-testid="screen-saved-set-banner"
+      :message="t('screening.result.savedBanner', { name: savedCandidateSet.name, count: savedCandidateSet.count })"
+      @close="savedCandidateSet = null"
+    >
+      <template #action>
+        <a-space size="small">
+          <a-button size="small" data-testid="screen-saved-view-set" @click="goSavedCandidateSet">
+            {{ t('screening.result.viewSavedSet') }}
+          </a-button>
+          <a-button size="small" type="primary" data-testid="screen-saved-go-predict" @click="goSavedCandidateSetPredict">
+            {{ t('screening.result.sendSavedSetPredict') }}
+          </a-button>
+        </a-space>
+      </template>
+    </a-alert>
     <a-alert v-if="errorMessage && !taskFailed" type="error" show-icon data-testid="screen-result-error" :message="errorMessage" />
     <a-alert
       v-if="taskFailed && !rows.length"

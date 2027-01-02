@@ -226,6 +226,23 @@
                 <template v-else-if="column.key === 'updated_at'">
                   {{ formatDateTimeOrDash(record.updated_at) }}
                 </template>
+                <template v-else-if="column.key === 'actions'">
+                  <a-space v-if="record.item_count > 0" size="small">
+                    <router-link
+                      :to="candidateSetHandoffPath('/screen', record.id)"
+                      data-testid="candidates-set-send-screening"
+                    >
+                      {{ t('candidates.set.actions.sendScreening') }}
+                    </router-link>
+                    <router-link
+                      :to="candidateSetHandoffPath('/predict', record.id)"
+                      data-testid="candidates-set-send-predict"
+                    >
+                      {{ t('candidates.set.actions.sendPredict') }}
+                    </router-link>
+                  </a-space>
+                  <span v-else>-</span>
+                </template>
               </template>
             </a-table>
 
@@ -505,8 +522,17 @@
     { title: t('compounds.set.columns.description'), key: 'description' },
     { title: t('compounds.set.columns.itemCount'), dataIndex: 'item_count', key: 'item_count', width: 100 },
     { title: t('compounds.set.columns.version'), dataIndex: 'version', key: 'version', width: 90 },
-    { title: t('compounds.set.columns.updatedAt'), key: 'updated_at', width: 160 }
+    { title: t('compounds.set.columns.updatedAt'), key: 'updated_at', width: 160 },
+    { title: t('common.actions'), key: 'actions', width: 190 }
   ])
+
+  function candidateSetHandoffPath(basePath: '/screen' | '/predict', setId: string): string {
+    const params = new URLSearchParams({
+      project_id: projectId.value,
+      candidate_set_id: setId
+    })
+    return `${basePath}?${params.toString()}`
+  }
 
   const createSetVisible = ref(false)
   const creatingSet = ref(false)
