@@ -23,7 +23,7 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import Text, cast, literal, or_, select
+from sqlalchemy import Text, cast, delete, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import get_cache
@@ -33,7 +33,8 @@ from app.database.session import async_session_factory
 from app.files.file_records import delete_stored_content
 from app.models.activities import ImportBatch
 from app.models.artifacts import ArtifactVersionFile
-from app.models.files import File, FileSourceType
+from app.models.files import File, FileAccessLog, FileSourceType
+from app.models.statistics import FileStatistics
 from app.models.tasks import TaskInput, TaskOutput
 from app.models.traceability import TaskInputSnapshot
 
@@ -183,8 +184,14 @@ async def collect_orphan_files(
                 logger.debug("跳过仍被任务或导入批次引用的 File: %s", file_id)
                 continue
             # 先删对象（可重试），再删行（不可重试）。
+            # file_access_logs 无 ON DELETE CASCADE；File.statistics 未配置 ORM
+            # delete cascade 且 file_statistics.file_id 是主键，走 ORM db.delete(record)
+            # 会触发主键置空 AssertionError（#693）。与 projects.py / users.py 同口径
+            # 使用显式 SQL DELETE 依次清理子表与主表。
             await delete_stored_content(record)
-            await db.delete(record)
+            await db.execute(delete(FileAccessLog).where(FileAccessLog.file_id == file_id))
+            await db.execute(delete(FileStatistics).where(FileStatistics.file_id == file_id))
+            await db.execute(delete(File).where(File.id == file_id))
             await db.commit()
         except Exception:  # noqa: BLE001 - 单条失败不阻塞整批
             await db.rollback()
