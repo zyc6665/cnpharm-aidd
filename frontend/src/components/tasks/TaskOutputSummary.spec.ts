@@ -102,4 +102,44 @@ describe('TaskOutputSummary', () => {
     })
     expect(wrapper.text()).not.toContain('tasks.exportMolpPcCsv')
   })
+
+  it('hides MolP-PC CSV export button for rdkit-properties and shows it for molp-pc-property-prediction', () => {
+    const rdkitTask: Task = {
+      ...baseTask,
+      tool_slug: 'rdkit-properties',
+      output_files: [
+        {
+          id: 'f-prop',
+          filename: 'properties.csv',
+          original_name: 'properties.csv',
+          size: 512,
+          url: '/api/v1/files/f-prop/download'
+        }
+      ]
+    }
+    const rdkitWrapper = mount(TaskOutputSummary, {
+      props: { task: rdkitTask },
+      global: { stubs }
+    })
+    expect(rdkitWrapper.text()).not.toContain('tasks.exportMolpPcCsv')
+
+    const molpTask: Task = {
+      ...baseTask,
+      tool_slug: 'molp-pc-property-prediction',
+      output_files: [
+        {
+          id: 'f-molp',
+          filename: 'predictions.csv',
+          original_name: 'predictions.csv',
+          size: 512,
+          url: '/api/v1/files/f-molp/download'
+        }
+      ]
+    }
+    const molpWrapper = mount(TaskOutputSummary, {
+      props: { task: molpTask },
+      global: { stubs }
+    })
+    expect(molpWrapper.text()).toContain('tasks.exportMolpPcCsv')
+  })
 })

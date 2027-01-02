@@ -6,8 +6,9 @@ const NON_SMILES_CSV_PATTERNS = [
   /^(?:analysis|rmsf|contacts|energy|temperature|gyrate|rmsd)\.csv$/i
 ]
 
-const NON_SMILES_TOOL_SLUG_PATTERN =
-  /(?:gromacs|molecular-dynamics|-md$|pocket-prediction|structure-prediction|protein-preparation)/i
+const MOLP_PC_EXPORT_ALLOWED_TOOL_SLUGS = new Set([
+  'molp-pc-property-prediction'
+])
 
 export function selectMolpPcCsvSourceFile(
   files: CsvTaskFileReference[]
@@ -48,7 +49,8 @@ export function canExportMolpPcCsv(
   files: CsvTaskFileReference[],
   toolSlug?: string | null
 ): boolean {
-  if (toolSlug && NON_SMILES_TOOL_SLUG_PATTERN.test(toolSlug)) {
+  const normalizedSlug = (toolSlug || '').trim().toLowerCase()
+  if (!MOLP_PC_EXPORT_ALLOWED_TOOL_SLUGS.has(normalizedSlug)) {
     return false
   }
   return Boolean(selectMolpPcCsvSourceFile(files)?.url)
