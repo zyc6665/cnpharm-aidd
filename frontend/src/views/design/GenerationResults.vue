@@ -902,7 +902,7 @@
   const compareOpen = ref(false)
 
   /** 下游管线交接（ADMET / 虚拟筛选）进行中的目标。 */
-  const handoffPending = ref<'admet' | 'screening' | null>(null)
+  const handoffPending = ref<'admet' | 'screening' | 'property' | null>(null)
 
   const saveModalOpen = ref(false)
   const saving = ref(false)
@@ -1508,11 +1508,18 @@
     }
   }
 
-  function gotoPropertyPredict(): void {
+  async function gotoPropertyPredict(): Promise<void> {
     const projectId = detail.value?.project_id
+    const rowsForExport = (selectedRows.value.length ? selectedRows.value : saveableRows.value).filter(
+      row => rowSmiles(row)
+    )
+    if (projectId && rowsForExport.length > 0) {
+      await sendToPipeline('property')
+      return
+    }
     void router.push({
       name: 'PropertyPredict',
-      query: projectId ? { project_id: projectId } : undefined,
+      query: projectId ? { project_id: projectId, type: 'property' } : { type: 'property' },
     })
   }
 
@@ -1762,8 +1769,8 @@
     return query
   }
 
-  /** 下游管线交接：选中行 → CSV → 上传 → 带 file_id 跳到 ADMET 预测 / 虚拟筛选配置页。 */
-  async function sendToPipeline(target: 'admet' | 'screening'): Promise<void> {
+  /** 下游管线交接：选中行 → CSV → 上传 → 带 file_id 跳到 ADMET 预测 / 理化性质计算 / 虚拟筛选配置页。 */
+  async function sendToPipeline(target: 'admet' | 'screening' | 'property'): Promise<void> {
     const projectId = detail.value?.project_id
     if (!projectId) {
       message.warning(t('design.results.handoff.noProject'))
@@ -1780,9 +1787,8 @@
       columns.value.map(column => ({ key: column.key, title: column.title })),
       rowsForExport
     )
-    const fileName = `generation-${taskId.value || 'result'}-${
-      target === 'admet' ? 'admet' : 'screening'
-    }.csv`
+    const fileSuffix = target === 'screening' ? 'screening' : target === 'property' ? 'properties' : 'admet'
+    const fileName = `generation-${taskId.value || 'result'}-${fileSuffix}.csv`
     const screeningQuery = target === 'screening' ? screeningContextQuery() : {}
     handoffPending.value = target
     try {
@@ -1793,16 +1799,29 @@
         throw new Error('missing file id')
       }
       await router.push({
-        name: target === 'admet' ? 'PropertyPredict' : 'ScreenConfig',
-        query: { project_id: projectId, file_id: fileId, filename: fileName, ...screeningQuery },
+        name: target === 'screening' ? 'ScreenConfig' : 'PropertyPredict',
+        query: {
+          project_id: projectId,
+          ...(target === 'property' ? { type: 'property' } : {}),
+          file_id: fileId,
+          filename: fileName,
+          ...screeningQuery,
+        },
       })
       message.success(
-        t(target === 'admet' ? 'design.results.handoff.sentAdmet' : 'design.results.handoff.sentScreening', {
+        t(target === 'screening' ? 'design.results.handoff.sentScreening' : 'design.results.handoff.sentAdmet', {
           count: rowsForExport.length,
         })
       )
     } catch {
-      message.error(t('design.results.handoff.failed'))
+      if (target === 'property') {
+        await router.push({
+          name: 'PropertyPredict',
+          query: { project_id: projectId, type: 'property' },
+        })
+      } else {
+        message.error(t('design.results.handoff.failed'))
+      }
     } finally {
       handoffPending.value = null
     }

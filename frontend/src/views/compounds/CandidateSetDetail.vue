@@ -13,7 +13,25 @@
 
     <AppPageHeader :title="setTitle" :subtitle="t('candidates.set.subtitle')">
       <template #actions>
-        <a-space>
+        <a-space wrap>
+          <router-link
+            v-if="screeningHandoffLocation"
+            :to="screeningHandoffLocation"
+            data-testid="set-send-screening"
+          >
+            <a-button type="primary">
+              {{ t('candidates.set.actions.sendScreening') }}
+            </a-button>
+          </router-link>
+          <router-link
+            v-if="predictHandoffLocation"
+            :to="predictHandoffLocation"
+            data-testid="set-send-predict"
+          >
+            <a-button>
+              {{ t('candidates.set.actions.sendPredict') }}
+            </a-button>
+          </router-link>
           <a-button :loading="loading" data-testid="set-refresh" @click="refreshAll">
             {{ t('candidates.set.actions.refreshing') }}
           </a-button>
@@ -100,10 +118,19 @@
       <section class="set-section">
         <div class="set-toolbar">
           <h3 class="section-title">{{ t('candidates.set.membersTitle') }}</h3>
-          <a-space>
+          <a-space wrap>
             <span v-if="selectedItemIds.length" class="set-selected-count" data-testid="set-selected-count">
               {{ t('candidates.set.decision.selectedCount', { count: selectedItemIds.length }) }}
             </span>
+            <router-link
+              v-if="compareSelectedLocation"
+              :to="compareSelectedLocation"
+              data-testid="set-compare-selected"
+            >
+              <a-button>
+                {{ t('candidates.compare.goCompare', { count: compareSelectedCandidateIds.length }) }}
+              </a-button>
+            </router-link>
             <a-button
               :disabled="selectedItemIds.length === 0"
               data-testid="set-decision-open"
@@ -397,6 +424,45 @@
   const selectedSetItems = computed(() =>
     items.value.filter(item => selectedItemIds.value.includes(item.id))
   )
+
+  const screeningHandoffLocation = computed(() => {
+    const set = candidateSet.value
+    if (!set?.project_id || set.item_count <= 0) return ''
+    const params = new URLSearchParams({
+      project_id: set.project_id,
+      candidate_set_id: set.id
+    })
+    return `/screen?${params.toString()}`
+  })
+
+  const predictHandoffLocation = computed(() => {
+    const set = candidateSet.value
+    if (!set?.project_id || set.item_count <= 0) return ''
+    const params = new URLSearchParams({
+      project_id: set.project_id,
+      candidate_set_id: set.id
+    })
+    return `/predict?${params.toString()}`
+  })
+
+  const compareSelectedCandidateIds = computed(() =>
+    Array.from(
+      new Set(
+        selectedSetItems.value
+          .map(item => item.candidate_id)
+          .filter((id): id is string => Boolean(id))
+      )
+    ).slice(0, 6)
+  )
+
+  const compareSelectedLocation = computed(() => {
+    const projectId = candidateSet.value?.project_id
+    if (!projectId || compareSelectedCandidateIds.value.length < 2) return ''
+    const params = new URLSearchParams({
+      ids: compareSelectedCandidateIds.value.join(',')
+    })
+    return `/projects/${encodeURIComponent(projectId)}/candidates/compare?${params.toString()}`
+  })
 
   const itemRowSelection = computed(() => ({
     selectedRowKeys: selectedItemIds.value,

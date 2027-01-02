@@ -187,4 +187,63 @@ describe('CandidateSetDetail removal confirmation and provenance', () => {
     })
     expect(listCandidateSetItemsMock).toHaveBeenCalledTimes(2)
   })
+
+  it('提供送去虚拟筛选、送去性质预测和选中对比的下游接力入口', async () => {
+    listCandidateSetItemsMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'item-1',
+            set_id: 'set-1',
+            candidate_id: 'c1',
+            ordinal: 0,
+            snapshot_score: null,
+            candidate: { id: 'c1', name: '候选 A', code: null, peptide_sequence: null },
+            location: 'compound'
+          },
+          {
+            id: 'item-2',
+            set_id: 'set-1',
+            candidate_id: 'c2',
+            ordinal: 1,
+            snapshot_score: null,
+            candidate: { id: 'c2', name: '候选 B', code: null, peptide_sequence: null },
+            location: 'compound'
+          }
+        ],
+        total: 2
+      }
+    })
+    getCandidateSetMock.mockResolvedValue({
+      data: {
+        id: 'set-1',
+        project_id: 'p1',
+        name: '活性候选集',
+        description: null,
+        item_count: 2,
+        source_task_id: null,
+        version: 1,
+        is_archived: false,
+        created_at: '2026-10-01T00:00:00',
+        updated_at: '2026-10-01T00:00:00'
+      }
+    })
+
+    const wrapper = mount(CandidateSetDetail, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="set-send-screening"]').attributes('href')).toBe(
+      '/screen?project_id=p1&candidate_set_id=set-1'
+    )
+    expect(wrapper.get('[data-testid="set-send-predict"]').attributes('href')).toBe(
+      '/predict?project_id=p1&candidate_set_id=set-1'
+    )
+
+    expect(wrapper.find('[data-testid="set-compare-selected"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="select-first-item"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="set-compare-selected"]').attributes('href')).toBe(
+      '/projects/p1/candidates/compare?ids=c1%2Cc2'
+    )
+  })
 })

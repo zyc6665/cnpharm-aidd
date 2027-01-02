@@ -459,12 +459,38 @@ describe('GenerationResults', () => {
       expect(wrapper.text()).toContain(t('design.results.moleculeIndex', { index: 1 }))
     })
 
-    it('navigates to property prediction with the project id', async () => {
+    it('uploads SMILES CSV and navigates to RDKit property prediction with project id', async () => {
+      vi.mocked(uploadFile).mockResolvedValue({
+        data: { id: 'file-rdkit', filename: 'generation-task-1-properties.csv' },
+      } as never)
       const wrapper = await mountResults()
 
       await wrapper.get('[data-testid="results-goto-predict"]').trigger('click')
+      await flushPromises()
 
-      expect(push).toHaveBeenCalledWith({ name: 'PropertyPredict', query: { project_id: 'p1' } })
+      expect(uploadFile).toHaveBeenCalledTimes(1)
+      expect(push).toHaveBeenCalledWith({
+        name: 'PropertyPredict',
+        query: {
+          project_id: 'p1',
+          type: 'property',
+          file_id: 'file-rdkit',
+          filename: 'generation-task-1-properties.csv',
+        },
+      })
+    })
+
+    it('falls back to property prediction page with project id when CSV upload fails', async () => {
+      vi.mocked(uploadFile).mockRejectedValue(new Error('upload failed'))
+      const wrapper = await mountResults()
+
+      await wrapper.get('[data-testid="results-goto-predict"]').trigger('click')
+      await flushPromises()
+
+      expect(push).toHaveBeenCalledWith({
+        name: 'PropertyPredict',
+        query: { project_id: 'p1', type: 'property' },
+      })
     })
   })
 

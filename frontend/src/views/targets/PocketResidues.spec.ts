@@ -125,5 +125,7 @@ describe('PocketResidues context and return path (U26)', () => {
     expect(wrapper.get('[data-testid="back-link"]').attributes('data-fallback')).toBe(
       '/structures/s-1/pockets?project_id=p-1&pocket_id=pk-1'
     )
+    expect(wrapper.find('[data-testid="residues-go-generation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="residues-go-screening"]').exists()).toBe(true)
   })
 })

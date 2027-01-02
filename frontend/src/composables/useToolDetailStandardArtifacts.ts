@@ -31,11 +31,31 @@ export function useToolDetailStandardArtifacts(options: ToolDetailStandardArtifa
   const standardProjectArtifacts = ref<TypedArtifact[]>([])
   const standardArtifactsLoading = ref(false)
   const standardArtifactsError = ref<ProjectArtifactsError | undefined>()
+  const pendingVersionBySlot: Record<string, string | undefined> = {}
+  let loadedProjectId: string | undefined
   let requestId = 0
+
+  function hasArtifactVersion(artifacts: readonly TypedArtifact[], versionId: string): boolean {
+    return artifacts.some(
+      artifact =>
+        artifact.latest_version?.id === versionId ||
+        Boolean(artifact.versions?.some(version => version.id === versionId)),
+    )
+  }
+
+  function clearPendingSelections() {
+    for (const key of Object.keys(pendingVersionBySlot)) {
+      delete pendingVersionBySlot[key]
+    }
+  }
 
   async function loadStandardProjectArtifacts() {
     const currentRequestId = ++requestId
     const projectId = unref(options.projectId)
+    if (projectId !== loadedProjectId) {
+      clearPendingSelections()
+      loadedProjectId = projectId
+    }
     if (!projectId || !unref(options.standardInputSlots).length) {
       standardProjectArtifacts.value = []
       standardArtifactsLoading.value = false
@@ -50,6 +70,15 @@ export function useToolDetailStandardArtifacts(options: ToolDetailStandardArtifa
       if (currentRequestId === requestId) {
         standardProjectArtifacts.value = res.data.items
         standardArtifactsError.value = undefined
+        // 子组件 StandardArtifactInputs 独立拉取的产物列表可能早于父组件返回并触发 URL 预填，
+        // 若当时父列表尚未就绪则暂存 versionId，待列表返回后立即补发绑定，避免提交按钮永久置灰。
+        for (const [slotName, pendingVersionId] of Object.entries(pendingVersionBySlot)) {
+          if (!pendingVersionId) continue
+          if (hasArtifactVersion(standardProjectArtifacts.value, pendingVersionId)) {
+            delete pendingVersionBySlot[slotName]
+            options.selectStandardArtifact(slotName, pendingVersionId, standardProjectArtifacts.value)
+          }
+        }
       }
     } catch (error) {
       if (currentRequestId === requestId) {
@@ -64,10 +93,23 @@ export function useToolDetailStandardArtifacts(options: ToolDetailStandardArtifa
   }
 
   function handleStandardArtifactSelection(slotName: string, versionId?: string) {
+    const projectId = unref(options.projectId)
+    if (projectId !== loadedProjectId) {
+      clearPendingSelections()
+      loadedProjectId = projectId
+    }
+    if (versionId && !hasArtifactVersion(standardProjectArtifacts.value, versionId)) {
+      pendingVersionBySlot[slotName] = versionId
+    } else {
+      delete pendingVersionBySlot[slotName]
+    }
     options.selectStandardArtifact(slotName, versionId, standardProjectArtifacts.value)
   }
 
   function handleStandardInputFileListChange(slotName: string, files: UploadFile[]) {
+    if (files.length > 0) {
+      delete pendingVersionBySlot[slotName]
+    }
     options.updateStandardInputFileList(slotName, files)
   }
 

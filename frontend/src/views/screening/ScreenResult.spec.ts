@@ -409,4 +409,37 @@ describe('ScreenResult', () => {
     expect(wrapper.get(byTestId('screen-stage-na')).text()).toBe('-')
     expect(wrapper.findAll('.a-tag').map(node => node.text())).toContain('screening.result.yes')
   })
+
+  it('stays on screening result page after saving candidate set and offers direct follow-up links', async () => {
+    vi.mocked(createCandidate).mockResolvedValue({ data: { id: 'c-stay' } } as never)
+    vi.mocked(createCandidateSet).mockResolvedValue({ data: { id: 'cs-stay' } } as never)
+    const wrapper = mount(ScreenResult, {
+      global: {
+        stubs: {
+          ...stubs,
+          'a-alert': {
+            props: ['message', 'description', 'type'],
+            template: '<div class="a-alert" :data-type="type"><span class="a-alert-message">{{ message }}</span><slot name="action" /></div>',
+          },
+        }
+      }
+    })
+    await flushPromises()
+
+    await wrapper.get(byTestId('screen-save-candidates')).trigger('click')
+    await wrapper.get(byTestId('confirm-save')).trigger('click')
+    await flushPromises()
+
+    expect(push).not.toHaveBeenCalled()
+    expect(wrapper.find(byTestId('screen-saved-set-banner')).exists()).toBe(true)
+
+    await wrapper.get(byTestId('screen-saved-view-set')).trigger('click')
+    expect(push).toHaveBeenCalledWith('/candidate-sets/cs-stay')
+
+    await wrapper.get(byTestId('screen-saved-go-predict')).trigger('click')
+    expect(push).toHaveBeenCalledWith({
+      path: '/predict',
+      query: { project_id: 'p1', candidate_set_id: 'cs-stay' }
+    })
+  })
 })

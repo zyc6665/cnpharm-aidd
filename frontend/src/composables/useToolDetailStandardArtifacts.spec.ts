@@ -104,4 +104,25 @@ describe('useToolDetailStandardArtifacts', () => {
     expect(standardArtifacts.standardArtifactsError.value).toBeUndefined()
     expect(standardArtifacts.standardProjectArtifacts.value).toEqual([])
   })
+
+  it('replays pending prefill selection once project artifacts finish loading', async () => {
+    const artifact = makeArtifact('artifact-molecules', 'version-molecules')
+    const getAllProjectArtifacts = vi.fn().mockResolvedValue({ data: { items: [artifact] } })
+    const selectStandardArtifact = vi.fn()
+    const standardArtifacts = useToolDetailStandardArtifacts({
+      projectId: computed(() => 'project-1'),
+      standardInputSlots: computed(() => [{ name: 'molecules', type: 'molecule_table@1', required: true }]),
+      api: { getAllProjectArtifacts },
+      selectStandardArtifact,
+      updateStandardInputFileList: vi.fn(),
+    })
+
+    // 子组件先于父组件拉完产物并触发预填：此时父列表仍为空。
+    standardArtifacts.handleStandardArtifactSelection('molecules', 'version-molecules')
+    expect(selectStandardArtifact).toHaveBeenCalledWith('molecules', 'version-molecules', [])
+
+    // 父列表加载完成后自动补发绑定，避免提交按钮永久置灰。
+    await standardArtifacts.loadStandardProjectArtifacts()
+    expect(selectStandardArtifact).toHaveBeenLastCalledWith('molecules', 'version-molecules', [artifact])
+  })
 })
