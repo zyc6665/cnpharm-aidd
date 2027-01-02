@@ -3989,6 +3989,11 @@ export default {
       },
       interactionsSummaryMode: 'Mode: {mode}',
       interactionsSummaryEngine: 'Engine: {engine}',
+      interactionModes: {
+        protein_ligand: 'Protein-Ligand',
+        protein_protein: 'Protein-Protein',
+        protein_nucleic: 'Protein-Nucleic'
+      },
       interactionsSummaryTotal: 'Contacts: {count}',
       interactionsSummaryResidues: 'Key residues: {count}',
       interactionsColumns: {
@@ -4002,8 +4007,8 @@ export default {
       trajectoryNotice: 'In-browser DCD playback is not supported (MoleculeViewer has no trajectory/dual-file support). Download the trajectory to view it locally.',
       staticPreviewNote: 'This is a static preview of the topology PDB; download the DCD for trajectory playback.',
       downloadMovie: 'Download multi-frame PDB (Movie)',
-      movieNotice: 'A multi-frame PDB-movie is available — play the trajectory directly in the 3D viewer below, or download trajectory_movie.pdb to view it locally.',
-      moviePreviewNote: 'Play the multi-frame PDB-movie below; drag the playback bar or press play to inspect the trajectory.',
+      movieNotice: 'A multi-frame PDB-movie is available — play the trajectory directly in the 3D viewer on the right, or download trajectory_movie.pdb to view it locally.',
+      moviePreviewNote: 'Use the playback bar above to inspect the multi-frame PDB-movie trajectory.',
       movieFallbackNotice: 'The multi-frame PDB-movie failed to load; showing the static topology PDB preview instead. Download trajectory_movie.pdb to view the trajectory locally.',
       structurePreview: 'Structure preview',
       noTopology: 'No topology structure',
