@@ -113,6 +113,10 @@ async def list_tools(
     view: Optional[Literal["public", "favorites"]] = Query(
         None, description="视图类型"
     ),
+    sort_by: Optional[Literal["popular", "newest", "name"]] = Query(
+        None,
+        description="排序方式：popular（按使用量降序，缺统计置后）、newest（最新优先）、name（按名称升序）",
+    ),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
@@ -170,10 +174,25 @@ async def list_tools(
     total = (
         await db.execute(select(func.count()).select_from(query.subquery()))
     ).scalar()
+    ordered_query = query
+    if sort_by == "popular":
+        ordered_query = ordered_query.outerjoin(
+            ToolStatistics, ToolStatistics.tool_id == Tool.id
+        ).order_by(
+            func.coalesce(ToolStatistics.usage_count, -1).desc(),
+            func.coalesce(ToolStatistics.view_count, -1).desc(),
+            Tool.created_at.desc(),
+        )
+    elif sort_by == "name":
+        ordered_query = ordered_query.order_by(
+            func.lower(Tool.name).asc(),
+            Tool.created_at.desc(),
+        )
+    else:
+        ordered_query = ordered_query.order_by(Tool.created_at.desc())
+
     result = await db.execute(
-        query.offset((page - 1) * page_size)
-        .limit(page_size)
-        .order_by(Tool.created_at.desc())
+        ordered_query.offset((page - 1) * page_size).limit(page_size)
     )
     tools = result.scalars().all()
     package_by_slug = await load_tool_packages_for_tools(db, tools)
