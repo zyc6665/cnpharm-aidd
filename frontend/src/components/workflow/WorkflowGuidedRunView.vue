@@ -34,8 +34,9 @@
                 <span
                   class="guided-pipeline-pill"
                   :class="isNodeSkipped(node.id) ? 'is-skipped' : `is-${nodeStatuses[node.id] ?? 'idle'}`"
+                  :data-skipped="isNodeSkipped(node.id) ? 'true' : undefined"
                 >
-                  {{ formatNodeTitle(node.titleKey) }}
+                  {{ formatNodeTitle(node.titleKey) }}<template v-if="isNodeSkipped(node.id)">（{{ t('workflow.guidedRun.skippedTag') }}）</template>
                 </span>
                 <span v-if="nodeIndex < branch.nodes.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
               </template>
@@ -46,8 +47,9 @@
           v-else
           class="guided-pipeline-pill"
           :class="isNodeSkipped(stage.node.id) ? 'is-skipped' : `is-${nodeStatuses[stage.node.id] ?? 'idle'}`"
+          :data-skipped="isNodeSkipped(stage.node.id) ? 'true' : undefined"
         >
-          {{ formatNodeTitle(stage.node.titleKey) }}
+          {{ formatNodeTitle(stage.node.titleKey) }}<template v-if="isNodeSkipped(stage.node.id)">（{{ t('workflow.guidedRun.skippedTag') }}）</template>
         </span>
         <span v-if="index < pipelineStages.length - 1" class="guided-pipeline-arrow" aria-hidden="true">→</span>
       </template>
@@ -589,7 +591,9 @@
   }
 
   .guided-pipeline-pill.is-skipped {
-    opacity: 0.55;
+    opacity: 0.6;
+    background: @bg-light-secondary;
+    color: @text-color-light-tertiary;
     text-decoration: line-through;
     border-style: dashed;
   }

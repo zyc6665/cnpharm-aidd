@@ -152,7 +152,8 @@ const WORKFLOW_NODE_LIBRARY = {
     inputArtifactSlots: [
       { name: 'protein_pdb', type: 'protein_structure@1', required: true },
       { name: 'ligand_sdf', type: 'ligand_structure@1', required: false },
-      { name: 'ligand_smiles', type: 'molecule_table@1', required: false }
+      { name: 'ligand_smiles', type: 'molecule_table@1', required: false },
+      { name: 'binding_pocket', type: 'binding_pocket@1', required: false }
     ],
     outputArtifactSlots: [
       { name: 'docking_results', type: 'molecule_table@1', cardinality: 'one', required: true },
@@ -321,6 +322,7 @@ export const DE_NOVO_DESIGN_CANVAS_PRESET: WorkflowCanvasPreset = createCanvasPr
     createEdge('edge-denovo-prep-gen', 'tool-protein-preparation', 'tool-molecule-generation', 'protein_structure@1', 'protein_pdb'),
     createEdge('edge-denovo-pocket-gen', 'tool-pocket-exploration', 'tool-molecule-generation', 'binding_pocket@1', 'pocket'),
     createEdge('edge-denovo-prep-dock', 'tool-protein-preparation', 'tool-docking', 'protein_structure@1', 'protein_pdb'),
+    createEdge('edge-denovo-pocket-dock', 'tool-pocket-exploration', 'tool-docking', 'binding_pocket@1', 'binding_pocket'),
     createEdge('edge-denovo-gen-dock', 'tool-molecule-generation', 'tool-docking', 'ligand_structure@1', 'ligand_sdf'),
     createEdge('edge-denovo-gen-rdkit', 'tool-molecule-generation', 'tool-rdkit-properties', 'molecule_table@1'),
     createEdge('edge-denovo-rdkit-admet', 'tool-rdkit-properties', 'tool-molp-pc-admet', 'molecule_table@1'),

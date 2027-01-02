@@ -55,7 +55,7 @@ test('node input requirements follow incoming semantic edges', () => {
 
   assert.deepEqual(
     requirements.map(requirement => requirement.semanticType).sort(),
-    ['ligand_structure@1', 'protein_structure@1']
+    ['binding_pocket@1', 'ligand_structure@1', 'protein_structure@1']
   )
 })
 
