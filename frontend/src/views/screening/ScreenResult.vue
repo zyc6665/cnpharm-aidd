@@ -171,6 +171,21 @@ function columnTitle(key: string): string {
   return suffix ? t(`screening.result.${suffix}`) : key
 }
 function isStageColumn(key: string): boolean { return ['stage_pharmacophore', 'stage_docking', 'stage_pharmacophore_3d', 'stage_cutoff', 'stage_docked', 'stage_core_rmsd'].includes(key) }
+const FAILURE_REASON_I18N: Record<string, string> = {
+  pharmacophore_below_threshold: 'screening.result.failureReasons.pharmacophoreBelowThreshold',
+  pharmacophore_3d_below_threshold: 'screening.result.failureReasons.pharmacophore3dBelowThreshold',
+  docking_failed: 'screening.result.failureReasons.dockingFailed',
+  core_rmsd_exceeded: 'screening.result.failureReasons.coreRmsdExceeded',
+  score_below_cutoff: 'screening.result.failureReasons.scoreBelowCutoff',
+  invalid_smiles: 'screening.result.failureReasons.invalidSmiles',
+  timeout: 'screening.result.failureReasons.timeout',
+}
+function formatFailureReason(raw?: string): string {
+  const code = (raw ?? '').trim()
+  if (!code) return ''
+  const key = FAILURE_REASON_I18N[code]
+  return key ? t(key) : code
+}
 const tableColumns = computed(() => [
   ...(isToolchainRanking.value ? [] : [{ title: t('screening.result.poseAction'), key: 'pose', width: 160 }]),
   ...rankedColumns.value.map(key => ({
@@ -286,7 +301,7 @@ watch(taskId, () => { void load() }, { immediate: true })
     <template v-else-if="!errorMessage && (rows.length || !taskFailed)">
       <a-row v-if="!isToolchainRanking" :gutter="16">
         <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.funnel')" data-testid="screen-result-funnel"><FunnelChart :stages="funnelStages" :labels="stageLabels" /></a-card></a-col>
-        <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.stats')"><a-statistic :title="t('screening.result.count')" :value="rows.length" /><a-statistic :title="t('screening.result.kept')" :value="keptCount" /><a-table :columns="[{ title: '', dataIndex: 'label', key: 'label' }, { title: t('screening.result.passed'), dataIndex: 'remaining', key: 'remaining', align: 'right' }, { title: t('screening.result.eliminated'), dataIndex: 'eliminated', key: 'eliminated', align: 'right' }]" :data-source="stageRows" :pagination="false" row-key="key" size="small" /></a-card></a-col>
+        <a-col :xs="24" :lg="12"><a-card :title="t('screening.result.stats')"><div class="screen-result__kpis"><a-statistic :title="t('screening.result.count')" :value="rows.length" /><a-statistic :title="t('screening.result.kept')" :value="keptCount" /></div><a-table :columns="[{ title: '', dataIndex: 'label', key: 'label' }, { title: t('screening.result.passed'), dataIndex: 'remaining', key: 'remaining', align: 'right' }, { title: t('screening.result.eliminated'), dataIndex: 'eliminated', key: 'eliminated', align: 'right' }]" :data-source="stageRows" :pagination="false" row-key="key" size="small" /></a-card></a-col>
       </a-row>
       <a-alert v-if="!isToolchainRanking && rows.length && !passedRows.length" type="info" show-icon data-testid="screen-zero-pass-alert" :message="t('screening.result.zeroPassNotice')" />
       <div
@@ -312,6 +327,9 @@ watch(taskId, () => { void load() }, { immediate: true })
               <span v-if="isStageColumn(column.key) && !(record[column.key] ?? '').trim()" data-testid="screen-stage-na">-</span>
               <a-tag v-else :color="isTruthyFlag(record[column.key]) ? 'green' : 'default'">{{ isTruthyFlag(record[column.key]) ? t('screening.result.yes') : t('screening.result.no') }}</a-tag>
             </template>
+            <template v-else-if="column.key === 'error'">
+              <span :title="record.error">{{ formatFailureReason(record.error) }}</span>
+            </template>
           </template>
         </a-table>
       </a-card>
@@ -323,6 +341,8 @@ watch(taskId, () => { void load() }, { immediate: true })
 
 <style scoped lang="less">
 .screen-result { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.screen-result :deep(.page-header__title-group) { flex: 1 1 320px; }
+.screen-result__kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 12px; }
 .screen-result__empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; border: 1px dashed var(--ant-color-border, #e5e7eb); border-radius: 8px; }
 .screen-result__empty-hint { margin: 0; max-width: 560px; color: var(--ant-color-text-secondary, var(--theme-text-secondary)); text-align: center; }
 .screen-result__selection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 14px; border: 1px solid var(--ant-color-primary-border, #91caff); border-radius: 8px; background: var(--ant-color-primary-bg, #e6f4ff); }

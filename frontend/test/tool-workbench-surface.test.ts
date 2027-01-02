@@ -41,11 +41,12 @@ test('/workflow 页面应同时加载工作台分组与可用于画布的工具�
   assert.equal(source.includes('fetchWorkflowTools'), true)
 })
 
-test('工作台页头标题与副标题应居中展示', () => {
+test('工作台页头应与全站一致采用紧凑左对齐展示', () => {
   const source = readSource('src/views/workflow/index.vue')
 
   assert.equal(source.includes('<AppPageHeader'), true)
-  assert.equal(source.includes('align="center"'), true)
+  assert.equal(source.includes('class="workflow-page-header"'), true)
+  assert.equal(source.includes('align="center"'), false)
   assert.equal(source.includes('workflow-deck'), true)
 })
 

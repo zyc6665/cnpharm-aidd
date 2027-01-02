@@ -25,6 +25,24 @@ describe('resolveProjectSwitchTarget', () => {
     })
   })
 
+  it('keeps the 3D structure viewer page and updates project_id when switching project', () => {
+    expect(
+      resolveProjectSwitchTarget(
+        {
+          name: 'StructureViewer',
+          path: '/viewer',
+          params: {},
+          query: {}
+        },
+        'project-2'
+      )
+    ).toEqual({
+      name: 'StructureViewer',
+      params: {},
+      query: { project_id: 'project-2' }
+    })
+  })
+
   it('switches the query project on pages already scoped by project_id, keeping only safe view filters', () => {
     const target = resolveProjectSwitchTarget(
       {

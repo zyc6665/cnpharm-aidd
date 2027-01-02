@@ -135,7 +135,7 @@
                 </span>
                 <span class="guided-tool-item__right">
                   <WorkflowNodeStatusBadge
-                    v-if="!isNodeSkipped(node.id)"
+                    v-if="!isNodeSkipped(node.id) && !isToolUnavailable(node.id)"
                     :status="nodeStatuses[node.id] ?? 'idle'"
                   />
                   <span v-if="!isNodeSkipped(node.id)" class="guided-tool-item__action">

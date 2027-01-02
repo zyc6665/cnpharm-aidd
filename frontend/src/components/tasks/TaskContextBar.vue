@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { getTaskDetail } from '@/api/tasks'
@@ -39,7 +39,9 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const router = useRouter()
+const hasParentBackNav = inject<boolean>('taskResultHasParentBackNav', false)
 const loadedTask = ref<Task | null>(null)
+const shortTaskId = computed(() => (props.taskId.length > 12 ? `#${props.taskId.slice(0, 8)}` : props.taskId))
 
 const taskRecord = computed(() => props.task ?? loadedTask.value)
 const currentRoute = computed(() => router?.currentRoute?.value)
@@ -147,6 +149,7 @@ function goResult(): void {
         {{ t('tasks.taskWorkspace.backToProject') }}
       </router-link>
       <router-link
+        v-if="!hasParentBackNav"
         class="task-context-bar__back"
         :to="taskListReturnPath"
         data-testid="task-context-back"
@@ -166,7 +169,7 @@ function goResult(): void {
       <a-tag v-if="taskRecord" :color="getTaskStatusColor(status)">
         {{ t(getTaskStatusTextKey(status)) }}
       </a-tag>
-      <span class="task-context-bar__id">ID: {{ taskId }}</span>
+      <span class="task-context-bar__id" :title="`ID: ${taskId}`">{{ shortTaskId }}</span>
     </div>
 
     <div class="task-context-bar__views" role="group" :aria-label="t('tasks.taskWorkspace.views')">

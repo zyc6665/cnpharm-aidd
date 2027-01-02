@@ -38,9 +38,9 @@ const { t } = useI18n()
 .workflow-workbench-header {
   min-height: 56px;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto auto;
+  grid-template-columns: minmax(120px, auto) auto minmax(0, 1fr);
   align-items: center;
-  gap: @spacing-md;
+  gap: @spacing-sm;
   padding: @spacing-sm @spacing-md;
   border-bottom: 1px solid @border-color-light;
   background: @bg-surface;
@@ -80,6 +80,12 @@ const { t } = useI18n()
   justify-content: flex-end;
   gap: @spacing-xs;
   flex-wrap: wrap;
+}
+
+@media (min-width: 1280px) {
+  .workflow-workbench-header__actions {
+    flex-wrap: nowrap;
+  }
 }
 
 @media (max-width: @screen-md) {
