@@ -47,6 +47,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import inspect
+import ipaddress
 import json
 import re
 import logging
@@ -58,9 +59,10 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.engine.url import make_url
 
 from app.common.time import utcnow
-from app.config import settings
+from app.config import resolve_database_url, settings
 from app.execution.executor_types import is_retired_builtin
 from app.services.extended_model_tool_definitions import EXTENDED_MODEL_TOOL_MODELS
 from app.services.toolchain_tool_definitions import TOOLCHAIN_IMAGE_PLACEHOLDER, TOOLCHAIN_TOOL_MODELS
@@ -569,12 +571,7 @@ def _load_head_models() -> dict[str, dict]:
                         }
                     ],
                 )
-        if (
-            image
-            and image != "__TOOLCHAIN_IMAGE__"
-            and re.fullmatch(r".+@sha256:[a-f0-9]{64}", image)
-            and os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").lower() == "true"
-        ):
+        if _is_toolchain_image_verified():
             item["_seed_status"] = "published"
             item["_seed_is_public"] = True
             item["config"]["image"] = image
@@ -602,14 +599,143 @@ def _load_head_models() -> dict[str, dict]:
     return models
 
 
+_TOOLCHAIN_IMAGE_DIGEST_RE = re.compile(r".+@sha256:[a-f0-9]{64}")
+
+# 判定为「本机库」的主机名集合；其余（非回环 IP、FQDN、集群服务名等）一律按
+# 远端/共享库处理。严禁在 backend/app 内硬编码任何内网开发机 IP。
+_LOCAL_DATABASE_HOSTS = frozenset(
+    {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
+)
+# 仅 development 环境放行的 compose 服务名（deploy/compose/docker-compose.dev.yml）。
+_DEVELOPMENT_COMPOSE_DATABASE_HOSTS = frozenset({"postgres", "db", "postgresql"})
+
+
+class ToolchainSeedingConfigError(RuntimeError):
+    """远端/共享库启动播种时 toolchain 镜像配置不合法，必须拒绝启动（fail-fast）。"""
+
+
+def _is_valid_toolchain_image(image: str) -> bool:
+    """镜像引用是否合法：非空、非占位符，且为 ``<repo>@sha256:<64位hex>``。"""
+    text = (image or "").strip()
+    if not text or text == TOOLCHAIN_IMAGE_PLACEHOLDER:
+        return False
+    return bool(_TOOLCHAIN_IMAGE_DIGEST_RE.fullmatch(text))
+
+
+def _is_toolchain_image_verified() -> bool:
+    """当前进程是否注入了合法且显式验证过的 toolchain 镜像。"""
+    image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
+    if not _is_valid_toolchain_image(image):
+        return False
+    return os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").strip().lower() == "true"
+
+
+def _has_real_toolchain_digest(config: dict | None) -> bool:
+    """现有 ``tool_versions.config`` 是否已固化真实 ``@sha256`` 镜像 digest。"""
+    if not isinstance(config, dict):
+        return False
+    return _is_valid_toolchain_image(str(config.get("image") or ""))
+
+
+def _normalize_database_host(host: str | None) -> str:
+    """规范化数据库主机名：去空白、小写、去方括号与末尾点。"""
+    text = str(host or "").strip().lower()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    return text.rstrip(".")
+
+
+def _is_local_database_url(database_url: str, environment: str) -> bool:
+    """判断连接串是否指向本机/本地开发数据栈。
+
+    * SQLite（或解析不出 host）视为本机；
+    * 回环地址 / ``localhost`` / ``0.0.0.0`` / ``host.docker.internal`` 视为本机；
+    * ``development`` 环境下的 compose 服务名（``postgres``/``db``/``postgresql``）
+      视为本机（保证 ``docker-compose.dev.yml`` 开箱可用）；非 development 环境
+      即使 host 是这些服务名也按远端/集群库处理；
+    * 解析失败保守返回 ``False``，按远端库拦截。
+    """
+    try:
+        url = make_url(resolve_database_url(database_url))
+        backend = url.get_backend_name()
+    except Exception:  # noqa: BLE001 - 解析失败保守按远端处理
+        return False
+    if backend.startswith("sqlite"):
+        return True
+    host = _normalize_database_host(url.host)
+    if not host:
+        return True
+    if host in _LOCAL_DATABASE_HOSTS:
+        return True
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass
+    if (
+        str(environment or "").strip().lower() == "development"
+        and host in _DEVELOPMENT_COMPOSE_DATABASE_HOSTS
+    ):
+        return True
+    return False
+
+
+def validate_remote_toolchain_seeding_config() -> None:
+    """启动播种前的强校验：远端/共享库 + 未验证镜像时 fail-fast 拒绝启动。
+
+    未配置/未验证 ``AIDD_TOOLCHAIN_IMAGE`` 的进程直连共享库播种时，会把已发布的
+    toolchain 工具降级为 ``draft``，二次重启还会用占位符覆写版本行 config。这里
+    只放行本机数据栈与已注入合法镜像的远端库；运维确需在远端主动降级可用
+    ``AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE=true`` 显式放行（打印 WARNING）。
+    报错只输出脱敏的 host/port/driver，绝不泄露连接串与口令。
+    """
+    if not getattr(settings, "SEED_PLATFORM_TOOLS_ON_STARTUP", True):
+        return
+    if os.environ.get("AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE", "").strip().lower() == "true":
+        logger.warning(
+            "AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE=true：允许在远端/共享库启动播种时执行 "
+            "toolchain 降级/回滚（仅限运维显式操作，可能导致已发布工具降为 draft）"
+        )
+        return
+
+    database_url = str(getattr(settings, "DATABASE_URL", "") or "")
+    environment = str(getattr(settings, "ENVIRONMENT", "") or "")
+    if _is_local_database_url(database_url, environment):
+        return
+    if _is_toolchain_image_verified():
+        return
+
+    host = "<unknown>"
+    port: int | None = None
+    backend = "<unknown>"
+    try:
+        url = make_url(resolve_database_url(database_url))
+        host = _normalize_database_host(url.host) or "<empty>"
+        port = url.port
+        backend = url.get_backend_name() or "<unknown>"
+    except Exception:  # noqa: BLE001 - 仅影响提示信息，绝不回显原始连接串
+        pass
+    target = f"{host}:{port}" if port else host
+    reason = _toolchain_image_unverified_reason()
+    raise ToolchainSeedingConfigError(
+        f"拒绝在远端/共享数据库（host={target}, backend={backend}）上以未验证的 "
+        f"toolchain 镜像启动播种：{reason}。"
+        "这会把已发布的 toolchain 工具降级为 draft，并在二次重启时用占位符覆写已固化的版本 config。"
+        "请按以下任一方式处理：① 配齐合法的 AIDD_TOOLCHAIN_IMAGE（@sha256:<64位hex>）与 "
+        "AIDD_TOOLCHAIN_IMAGE_VERIFIED=true；② 若仅为连接共享库的本地调试，显式设置 "
+        "SEED_PLATFORM_TOOLS_ON_STARTUP=false；运维确需主动执行降级/回滚可显式设置 "
+        "AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE=true。"
+    )
+
+
 def _toolchain_image_unverified_reason() -> str:
     """说明当前 toolchain 镜像为什么处于草稿/不可公开态，用于降级告警日志。"""
     image = os.environ.get("AIDD_TOOLCHAIN_IMAGE", "").strip()
     if not image or image == TOOLCHAIN_IMAGE_PLACEHOLDER:
         return "AIDD_TOOLCHAIN_IMAGE 未配置或仍为占位符"
-    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", image):
+    if not _is_valid_toolchain_image(image):
         return "AIDD_TOOLCHAIN_IMAGE 不是合法的 @sha256 摘要格式"
-    if os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").lower() != "true":
+    if os.environ.get("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "").strip().lower() != "true":
         return "AIDD_TOOLCHAIN_IMAGE_VERIFIED 未设为 true"
     return "toolchain 镜像未通过验证"
 
@@ -1121,6 +1247,16 @@ def apply_platform_tools(bind, *, owner_id: str | None = None) -> dict:
             and spec.status == "draft"
             and row[2] == "draft"
         )
+        if is_draft_toolchain_refresh and _has_real_toolchain_digest(existing_config):
+            # #704：现有版本行已固化真实 @sha256 digest，绝不能用含占位符的 draft
+            # spec 原地覆写，否则会破坏已固化/已发布的版本行 config。
+            logger.warning(
+                "平台工具 seeding 跳过占位符覆写 %s：现有版本行已固化真实镜像 digest，"
+                "保留原 config 不覆盖",
+                spec.slug,
+            )
+            existing.append(spec.slug)
+            continue
         # 已存在但版本/契约落后：原地更新，不重复建行。
         # 无已验证镜像的 draft toolchain 仅原地刷新 config/契约，不新建 placeholder 版本行。
         _update_tool(
@@ -1209,15 +1345,20 @@ async def seed_platform_tools(db, *, owner_id: str | None = None) -> dict:
 
 
 async def seed_platform_tools_on_startup() -> dict | None:
-    """应用启动期调用：按开关执行一次 seeding，失败只记日志、绝不阻断启动。
+    """应用启动期调用：按开关执行一次 seeding。
 
-    返回 seeding 结果；开关关闭时返回 ``None``。
+    远端/共享库配置校验失败（``ToolchainSeedingConfigError``）向上抛出以 fail-fast
+    拒绝启动；其余 seeding 运行时异常只记日志、绝不阻断启动。返回 seeding 结果；
+    开关关闭时返回 ``None``。
     """
     if not getattr(settings, "SEED_PLATFORM_TOOLS_ON_STARTUP", True):
         logger.info(
             "SEED_PLATFORM_TOOLS_ON_STARTUP=false，跳过启动期平台工具 seeding"
         )
         return None
+
+    # 必须在创建数据库会话之前拦截：避免在共享库上把已发布工具降级或覆写版本行。
+    validate_remote_toolchain_seeding_config()
 
     # 延迟导入，避免本模块被 alembic 迁移单独加载时连带创建数据库引擎。
     from app.database.session import async_session_factory
