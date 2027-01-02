@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import importlib.util
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,9 +31,12 @@ from app.models.tools import Tool, ToolVersion
 from app.models.users import User, UserRole, UserStatus
 from app.services.platform_tool_seeding import (
     REQUIRED_TOOL_SLUGS,
+    ToolchainSeedingConfigError,
+    _is_local_database_url,
     build_platform_tool_specs,
     seed_platform_tools,
     seed_platform_tools_on_startup,
+    validate_remote_toolchain_seeding_config,
 )
 
 
@@ -1123,3 +1127,292 @@ async def test_draft_toolchain_refreshes_schema_in_place_without_creating_new_ve
     refreshed_tool = (await db.execute(select(Tool).where(Tool.id == tool_id))).scalar_one()
     assert refreshed_tool.status == "draft"
     assert refreshed_tool.is_public is False
+
+
+# --------------------------------------------------------------------------- #
+# #704 远端/共享库启动强拦截（fail-fast）与防占位符覆写
+# --------------------------------------------------------------------------- #
+_VALID_TOOLCHAIN_IMAGE = "10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 64
+_REMOTE_DB_URL = "postgresql+asyncpg://aidd:s3cr3t-pw@10.0.0.5:5432/aidd"
+_REMOTE_DB_HOST = "10.0.0.5"
+
+
+def _clear_toolchain_env(monkeypatch) -> None:
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", raising=False)
+    monkeypatch.delenv("AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE", raising=False)
+
+
+def _use_remote_db(monkeypatch, database_url: str = _REMOTE_DB_URL, environment: str = "production") -> None:
+    monkeypatch.setattr(settings, "SEED_PLATFORM_TOOLS_ON_STARTUP", True)
+    monkeypatch.setattr(settings, "DATABASE_URL", database_url)
+    monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+
+
+@pytest.mark.parametrize(
+    ("database_url", "expected_host"),
+    [
+        (_REMOTE_DB_URL, "10.0.0.5"),
+        ("postgresql://aidd:s3cr3t-pw@shared-db.internal:5433/aidd", "shared-db.internal"),
+        ("dm+dmPython://aidd:s3cr3t-pw@10.0.0.6:5236/aidd", "10.0.0.6"),
+    ],
+)
+def test_remote_db_without_toolchain_image_fails_fast(
+    monkeypatch, database_url, expected_host
+):
+    """远端/域名/DM8 库 + 缺 AIDD_TOOLCHAIN_IMAGE → 抛配置错误且不泄露口令。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch, database_url=database_url, environment="development")
+
+    with pytest.raises(ToolchainSeedingConfigError) as exc_info:
+        validate_remote_toolchain_seeding_config()
+
+    message = str(exc_info.value)
+    assert expected_host in message
+    assert "5432" in message or "5433" in message or "5236" in message
+    assert "AIDD_TOOLCHAIN_IMAGE 未配置或仍为占位符" in message
+    assert "AIDD_TOOLCHAIN_IMAGE_VERIFIED=true" in message
+    assert "SEED_PLATFORM_TOOLS_ON_STARTUP=false" in message
+    assert "AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE=true" in message
+    # 脱敏：绝不能泄露口令与完整连接串
+    assert "s3cr3t-pw" not in message
+    assert database_url not in message
+
+
+def test_remote_db_with_valid_digest_but_unverified_fails_fast(monkeypatch):
+    """远端库 + 合法 digest 但 AIDD_TOOLCHAIN_IMAGE_VERIFIED=false → 抛配置错误。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", _VALID_TOOLCHAIN_IMAGE)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "false")
+
+    with pytest.raises(ToolchainSeedingConfigError) as exc_info:
+        validate_remote_toolchain_seeding_config()
+
+    message = str(exc_info.value)
+    assert _REMOTE_DB_HOST in message
+    assert "AIDD_TOOLCHAIN_IMAGE_VERIFIED 未设为 true" in message
+
+
+@pytest.mark.parametrize(
+    ("image", "expected_reason"),
+    [
+        ("10.0.0.1:5000/aidd/toolchain:1.1.0", "不是合法的 @sha256 摘要格式"),
+        ("10.0.0.1:5000/aidd/toolchain@sha256:" + "a" * 63, "不是合法的 @sha256 摘要格式"),
+        ("__TOOLCHAIN_IMAGE__", "未配置或仍为占位符"),
+    ],
+)
+def test_remote_db_with_invalid_image_even_if_verified_fails_fast(
+    monkeypatch, image, expected_reason
+):
+    """远端库 + 非合法 @sha256 镜像（即使 VERIFIED=true）→ 抛配置错误。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", image)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+
+    with pytest.raises(ToolchainSeedingConfigError) as exc_info:
+        validate_remote_toolchain_seeding_config()
+
+    assert expected_reason in str(exc_info.value)
+
+
+def test_remote_db_with_seeding_disabled_is_allowed(monkeypatch):
+    """远端库但 SEED_PLATFORM_TOOLS_ON_STARTUP=false → 放行。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch)
+    monkeypatch.setattr(settings, "SEED_PLATFORM_TOOLS_ON_STARTUP", False)
+
+    validate_remote_toolchain_seeding_config()
+
+
+def test_remote_db_with_verified_valid_image_is_allowed(monkeypatch):
+    """远端库 + 合法 @sha256 镜像 + VERIFIED=true → 放行。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", _VALID_TOOLCHAIN_IMAGE)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+
+    validate_remote_toolchain_seeding_config()
+
+
+def test_remote_db_allow_remote_demote_escape_hatch_logs_warning(monkeypatch, caplog):
+    """远端库 + AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE=true → 打 WARNING 放行。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE", "true")
+
+    with caplog.at_level(logging.WARNING, logger="app.services.platform_tool_seeding"):
+        validate_remote_toolchain_seeding_config()
+
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert any("AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE" in msg for msg in warnings)
+
+
+@pytest.mark.parametrize(
+    ("database_url", "environment", "expected"),
+    [
+        ("sqlite+aiosqlite:///:memory:", "production", True),
+        ("sqlite+aiosqlite:///./storage/scitool.db", "production", True),
+        ("postgresql+asyncpg://u:p@localhost:5432/aidd", "production", True),
+        ("postgresql+asyncpg://u:p@127.0.0.1:5432/aidd", "production", True),
+        ("postgresql+asyncpg://u:p@[::1]:5432/aidd", "production", True),
+        ("postgresql+asyncpg://u:p@0.0.0.0:5432/aidd", "production", True),
+        ("postgresql+asyncpg://u:p@host.docker.internal:5432/aidd", "production", True),
+        ("postgresql+asyncpg://u:p@postgres:5432/aidd", "development", True),
+        ("postgresql+asyncpg://u:p@db:5432/aidd", "development", True),
+        ("postgresql+asyncpg://u:p@postgresql:5432/aidd", "development", True),
+        # 非 development 环境下 compose 服务名仍按远端/集群库处理
+        ("postgresql+asyncpg://u:p@postgres:5432/aidd", "production", False),
+        ("postgresql+asyncpg://u:p@postgres:5432/aidd", "staging", False),
+        ("postgresql+asyncpg://u:p@10.202.2.228:30432/aidd", "development", False),
+        ("postgresql+asyncpg://u:p@pg.cluster.local:5432/aidd", "development", False),
+        ("dm+dmPython://u:p@127.0.0.1:5236/aidd", "production", True),
+        ("dm+dmPython://u:p@10.0.0.5:5236/aidd", "development", False),
+        # 无法规范解析（不支持的驱动）→ 保守按远端处理
+        ("postgresql+psycopg2://u:p@127.0.0.1:5432/aidd", "development", False),
+    ],
+)
+def test_is_local_database_url(database_url, environment, expected):
+    assert _is_local_database_url(database_url, environment) is expected
+
+
+@pytest.mark.parametrize(
+    ("database_url", "environment"),
+    [
+        ("sqlite+aiosqlite:///:memory:", "production"),
+        ("sqlite+aiosqlite:///./storage/scitool.db", "production"),
+        ("postgresql+asyncpg://u:p@localhost:5432/aidd", "production"),
+        ("postgresql+asyncpg://u:p@127.0.0.1:5432/aidd", "production"),
+        ("postgresql+asyncpg://u:p@[::1]:5432/aidd", "production"),
+        ("postgresql+asyncpg://u:p@host.docker.internal:5432/aidd", "production"),
+        ("postgresql+asyncpg://u:p@postgres:5432/aidd", "development"),
+        ("postgresql+asyncpg://u:p@db:5432/aidd", "development"),
+        ("postgresql+asyncpg://u:p@postgresql:5432/aidd", "development"),
+    ],
+)
+def test_local_db_allows_unverified_toolchain_seeding(monkeypatch, database_url, environment):
+    """本机库（SQLite/回环/development compose 服务名）无镜像也放行。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch, database_url=database_url, environment=environment)
+
+    validate_remote_toolchain_seeding_config()
+
+
+def test_production_postgres_host_is_still_intercepted(monkeypatch):
+    """production 下 host=postgres 仍按远端/集群库拦截。"""
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(
+        monkeypatch,
+        database_url="postgresql+asyncpg://u:p@postgres:5432/aidd",
+        environment="production",
+    )
+
+    with pytest.raises(ToolchainSeedingConfigError):
+        validate_remote_toolchain_seeding_config()
+
+
+@pytest.mark.asyncio
+async def test_lifespan_rejects_remote_db_before_init_db(monkeypatch):
+    """lifespan 在 init_db 之前 fail-fast，不写共享库。"""
+    import app.main as main_module
+
+    _clear_toolchain_env(monkeypatch)
+    _use_remote_db(monkeypatch, database_url=_REMOTE_DB_URL, environment="production")
+
+    calls = {"init_db": 0, "seed": 0}
+
+    async def _fake_init_db():
+        calls["init_db"] += 1
+
+    async def _fake_seed():
+        calls["seed"] += 1
+        return None
+
+    monkeypatch.setattr(main_module, "init_db", _fake_init_db)
+    monkeypatch.setattr(main_module, "seed_platform_tools_on_startup", _fake_seed)
+
+    with pytest.raises(ToolchainSeedingConfigError) as exc_info:
+        async with main_module.lifespan(SimpleNamespace()):
+            pass
+
+    assert _REMOTE_DB_HOST in str(exc_info.value)
+    assert calls == {"init_db": 0, "seed": 0}
+
+
+@pytest.mark.asyncio
+async def test_lifespan_reraises_toolchain_config_error_from_seeding(monkeypatch):
+    """lifespan 的 try/except Exception 不得吞掉 ToolchainSeedingConfigError。"""
+    import app.main as main_module
+
+    async def _fake_init_db():
+        return None
+
+    async def _raise_config_error():
+        raise ToolchainSeedingConfigError("remote db guard boom")
+
+    monkeypatch.setattr(main_module, "init_db", _fake_init_db)
+    monkeypatch.setattr(main_module, "validate_remote_toolchain_seeding_config", lambda: None)
+    monkeypatch.setattr(main_module, "seed_platform_tools_on_startup", _raise_config_error)
+
+    with pytest.raises(ToolchainSeedingConfigError, match="remote db guard boom"):
+        async with main_module.lifespan(SimpleNamespace()):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_draft_spec_does_not_overwrite_real_digest_version_row(
+    seed_db, monkeypatch, caplog
+):
+    """#704：已固化真实 digest 的版本行不得被含占位符的 draft spec 原地覆写。"""
+    db, _ = seed_db
+    await _add_admin(db)
+    image = "10.0.0.1:5000/aidd/toolchain@sha256:" + "d" * 64
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE", image)
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "true")
+    monkeypatch.delenv("AIDD_TOOLCHAIN_ALLOW_REMOTE_DEMOTE", raising=False)
+
+    await seed_platform_tools(db)
+    await db.commit()
+
+    slug = "vina-docking"
+    tool = (await db.execute(select(Tool).where(Tool.slug == slug))).scalar_one()
+    version_id = tool.current_version_id
+    version = (
+        await db.execute(select(ToolVersion).where(ToolVersion.id == version_id))
+    ).scalar_one()
+    assert (tool.status, tool.is_public) == ("published", True)
+    assert version.config["image"] == image
+
+    # 未验证状态再次播种：已发布工具降级为 draft，但版本 config 仍保留真实 digest
+    monkeypatch.setenv("AIDD_TOOLCHAIN_IMAGE_VERIFIED", "false")
+    await seed_platform_tools(db)
+    await db.commit()
+    await db.refresh(tool)
+    await db.refresh(version)
+    assert (tool.status, tool.is_public) == ("draft", False)
+    assert version.config["image"] == image
+
+    # 第三次在未验证状态播种：不得用 __TOOLCHAIN_IMAGE__ 占位符覆写版本 config
+    with caplog.at_level(logging.WARNING, logger="app.services.platform_tool_seeding"):
+        await seed_platform_tools(db)
+        await db.commit()
+    await db.refresh(version)
+
+    assert version.config["image"] == image
+    assert "@sha256:" in version.config["image"]
+    serialized = json.dumps(version.config, ensure_ascii=False)
+    assert "__TOOLCHAIN_IMAGE__" not in serialized
+    manifest = version.config.get("tool_package_manifest") or {}
+    artifacts = (manifest.get("runtime") or {}).get("artifacts") or {}
+    for slot in ("primary", "fallback"):
+        entry = artifacts.get(slot) or {}
+        assert entry.get("image") == image
+        assert entry.get("image_digest", "").startswith("sha256:")
+
+    versions = list(
+        (await db.execute(select(ToolVersion).where(ToolVersion.tool_id == tool.id))).scalars().all()
+    )
+    assert len(versions) == 1
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert any(slug in msg and "跳过占位符覆写" in msg for msg in warnings)
