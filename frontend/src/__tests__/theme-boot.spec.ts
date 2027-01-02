@@ -7,10 +7,14 @@ import { THEME_STORAGE_KEY } from '@/stores/app'
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const html = readFileSync(resolve(rootDir, 'index.html'), 'utf8')
 
-function inlineThemeScript(): string {
-  const match = html.match(/<script>\s*([\s\S]*?)<\/script>/)
-  if (!match?.[1]) throw new Error('index.html 缺少首屏主题内联脚本')
-  return match[1]
+function bootThemeScript(): string {
+  const externalMatch = html.match(/<script\s+src="([^"]*theme-init\.js)"\s*><\/script>/)
+  if (externalMatch?.[1]) {
+    return readFileSync(resolve(rootDir, 'public/theme-init.js'), 'utf8')
+  }
+  const inlineMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/)
+  if (!inlineMatch?.[1]) throw new Error('index.html 缺少首屏主题初始化脚本')
+  return inlineMatch[1]
 }
 
 function runBootScript(stored: string | null, throwOnRead = false): string | null {
@@ -26,7 +30,7 @@ function runBootScript(stored: string | null, throwOnRead = false): string | nul
   }
   document.documentElement.removeAttribute('data-theme')
   // eslint-disable-next-line no-new-func
-  new Function(inlineThemeScript())()
+  new Function(bootThemeScript())()
   return document.documentElement.getAttribute('data-theme')
 }
 
@@ -43,7 +47,7 @@ describe('index.html 首屏主题脚本', () => {
   })
 
   it('首屏骨架默认浅色，仅暗色覆盖为深底', () => {
-    assertDefaultLightShell(html)
+    assertDefaultLightShell(html, bootThemeScript())
   })
 
   it('无偏好、非法值与存储不可用时首帧为浅色', () => {
@@ -62,10 +66,10 @@ describe('index.html 首屏主题脚本', () => {
   })
 })
 
-function assertDefaultLightShell(source: string): void {
-  expect(source).toContain('html {\n        background: #f8fafc;')
-  expect(source).toContain("html[data-theme='dark'] {\n        background: #09090b;")
-  expect(source).toContain("var theme = 'light'")
-  expect(source).toContain("=== 'dark'")
-  expect(source).not.toContain("=== 'light' ? 'light' : 'dark'")
+function assertDefaultLightShell(htmlSource: string, scriptSource: string): void {
+  expect(htmlSource).toContain('html {\n        background: #f8fafc;')
+  expect(htmlSource).toContain("html[data-theme='dark'] {\n        background: #09090b;")
+  expect(scriptSource).toContain("var theme = 'light'")
+  expect(scriptSource).toContain("=== 'dark'")
+  expect(scriptSource).not.toContain("=== 'light' ? 'light' : 'dark'")
 }

@@ -281,6 +281,7 @@
     projectId: computed(() => currentProjectId.value ?? ''),
     action: 'run',
     required: false,
+    enabled: computed(() => userStore.isLoggedIn),
     loader: async () => (await listProjects()).data.items ?? []
   })
   const projectsLoading = projectAccess.loading
@@ -727,7 +728,7 @@
 
         initializeFromSurface()
         await Promise.allSettled([
-          loadStandardProjectArtifacts(),
+          userStore.isLoggedIn ? loadStandardProjectArtifacts() : Promise.resolve(),
           fetchExample(tool.value?.id ?? id)
         ])
       } finally {
@@ -746,7 +747,9 @@
       cancelRunSubmit()
       clearInputFiles()
     }
-    void loadStandardProjectArtifacts()
+    if (userStore.isLoggedIn) {
+      void loadStandardProjectArtifacts()
+    }
   })
 
   onBeforeUnmount(() => {
