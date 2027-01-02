@@ -887,4 +887,36 @@ describe('PeptideDesign', () => {
     expect(mocks.push).not.toHaveBeenCalled()
     expect(vm.submitting).toBe(false)
   })
+
+  it('#720 renders ProjectWorkspaceNav standalone when project is bound and hides it when embedded via initialProjectId', async () => {
+    wrapper.unmount()
+    mocks.query = { project_id: 'project' }
+    const navStub = { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' }
+    const baseStubs = {
+      ProjectWorkspaceNav: navStub,
+      PocketPicker,
+      ModelSelect,
+      AppPageHeader: true,
+      ModelParameterForm: ParameterForm,
+      'a-alert': Alert,
+      'a-radio-button': RadioButton,
+      'a-radio-group': RadioGroup,
+      'a-select': Select,
+      'a-button': Button,
+      'a-upload': Upload,
+      'a-input-number': InputNumber,
+      'a-spin': defineComponent({ template: '<div><slot /></div>' })
+    }
+    wrapper = mount(PeptideDesign, { global: { plugins: [i18n], stubs: baseStubs } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-nav"]').attributes('data-project-id')).toBe('project')
+
+    wrapper.unmount()
+    wrapper = mount(PeptideDesign, {
+      props: { initialProjectId: 'project' },
+      global: { plugins: [i18n], stubs: baseStubs }
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-nav"]').exists()).toBe(false)
+  })
 })

@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message, type UploadFile } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import AppPageHeader from '@/components/common/AppPageHeader.vue'
+import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
 import { getFileDetail, uploadFile } from '@/api/files'
 import { extractSubstructureSmarts } from '@/api/chemistry'
 import { buildErrorDisplayMessage } from '@/api/request'
@@ -272,7 +273,8 @@ const receptorSourceOptions = computed(() =>
 const ligandSourceOptions = computed(() =>
   buildToolInputSourceOptions([
     toolSourceOption('upload', 'upload'),
-    toolSourceOption('history', 'candidate'),
+    toolSourceOption('history', 'candidate', { labelKey: 'tools.inputSource.candidateSet' }),
+    toolSourceOption('history', 'artifact', { labelKey: 'tools.inputSource.moleculeTable' }),
     toolSourceOption('manual', 'inline')
   ])
 )
@@ -291,8 +293,12 @@ const templateDockLigandSourceOptions = computed(() =>
   ])
 )
 const receptorSource = ref<'upload' | 'artifact' | 'project'>('upload')
+const receptorSourceUserTouched = ref(false)
 const selectedReceptorArtifactId = ref('')
-const ligandSource = ref<'upload' | 'candidate' | 'inline'>('upload')
+const ligandSource = ref<'upload' | 'candidate' | 'artifact' | 'inline'>('upload')
+const ligandSourceUserTouched = ref(false)
+let autoSelectingSource = false
+const selectedLigandTableArtifactId = ref('')
 const pocketSource = ref<'upload' | 'project'>('upload')
 const singleLigandSource = ref<'upload' | 'project'>('upload')
 const selectedPocketArtifactId = ref('')
@@ -369,9 +375,15 @@ function isPocketArtifact(artifact: TypedArtifact): boolean {
   return /\.pdb$/i.test(artifactFilename(artifact))
 }
 
+function isMoleculeTableArtifact(artifact: TypedArtifact): boolean {
+  if (artifactExplicitTypes(artifact).length > 0) return artifactHasType(artifact, 'molecule_table')
+  return /\.(csv|smi|smiles|txt)$/i.test(artifactFilename(artifact))
+}
+
 const projectProteinArtifacts = computed(() => projectArtifacts.value.filter(isProteinArtifact))
 const projectLigandArtifacts = computed(() => projectArtifacts.value.filter(isLigandArtifact))
 const projectPocketArtifacts = computed(() => projectArtifacts.value.filter(isPocketArtifact))
+const projectMoleculeTableArtifacts = computed(() => projectArtifacts.value.filter(isMoleculeTableArtifact))
 
 function artifactValue(artifact: TypedArtifact): string {
   return artifact.latest_version?.id || artifact.id
@@ -403,6 +415,76 @@ const projectPocketArtifactOptions = computed(() =>
     value: artifactValue(artifact)
   }))
 )
+const projectMoleculeTableArtifactOptions = computed(() =>
+  projectMoleculeTableArtifacts.value.map(artifact => ({
+    label: artifactLabel(artifact),
+    value: artifactValue(artifact)
+  }))
+)
+
+function hasExplicitReceptorHandoff(): boolean {
+  return Boolean(
+    preuploadedReceptorFileId.value ||
+    receptorFile.value ||
+    route.query.receptor_file_id ||
+    route.query.target_id ||
+    route.query.protein_id ||
+    route.query.structure_id ||
+    route.query.pocket_id
+  )
+}
+
+function hasExplicitLigandHandoff(): boolean {
+  return Boolean(
+    preuploadedLigandFileId.value ||
+    ligandFiles.value.length > 0 ||
+    inlineText.value.trim() ||
+    route.query.file_id ||
+    route.query.candidate_set_id
+  )
+}
+
+function applySmartReceptorDefault(): void {
+  if (!projectId.value || receptorSourceUserTouched.value || hasExplicitReceptorHandoff()) return
+  if (targets.value.length > 0) {
+    if (receptorSource.value !== 'project') {
+      autoSelectingSource = true
+      receptorSource.value = 'project'
+      autoSelectingSource = false
+    }
+    return
+  }
+  if (projectProteinArtifacts.value.length > 0 && receptorSource.value === 'upload') {
+    autoSelectingSource = true
+    receptorSource.value = 'artifact'
+    autoSelectingSource = false
+  }
+}
+
+function applySmartLigandDefault(): void {
+  if (
+    !projectId.value ||
+    isSingleVina.value ||
+    isLddmDock.value ||
+    ligandSourceUserTouched.value ||
+    hasExplicitLigandHandoff()
+  ) {
+    return
+  }
+  if (candidateSets.value.length > 0) {
+    if (ligandSource.value !== 'candidate') {
+      autoSelectingSource = true
+      ligandSource.value = 'candidate'
+      autoSelectingSource = false
+    }
+    return
+  }
+  if (projectMoleculeTableArtifacts.value.length > 0 && ligandSource.value === 'upload') {
+    autoSelectingSource = true
+    ligandSource.value = 'artifact'
+    autoSelectingSource = false
+  }
+}
 
 async function loadProjectArtifacts(): Promise<void> {
   const parent = projectId.value
@@ -417,6 +499,8 @@ async function loadProjectArtifacts(): Promise<void> {
     const response = await getAllProjectArtifacts(parent)
     if (projectArtifactsSequence.isCurrent(seq) && projectId.value === parent) {
       projectArtifacts.value = response.data.items ?? []
+      applySmartReceptorDefault()
+      applySmartLigandDefault()
     }
   } catch {
     if (projectArtifactsSequence.isCurrent(seq) && projectId.value === parent) {
@@ -455,6 +539,7 @@ function resetProjectScopedScreenInputs(): void {
   selectedProteinId.value = ''
   selectedStructureId.value = ''
   candidateSetId.value = ''
+  selectedLigandTableArtifactId.value = ''
   selectedReceptorArtifactId.value = ''
   selectedTemplateArtifactId.value = ''
   selectedPocketArtifactId.value = ''
@@ -487,7 +572,12 @@ function handleProjectChange(value: unknown): void {
   else delete query.project_id
   if (next !== projectId.value) {
     resetProjectScopedScreenInputs()
+    receptorSourceUserTouched.value = false
+    ligandSourceUserTouched.value = false
+    autoSelectingSource = true
+    receptorSource.value = 'upload'
     ligandSource.value = 'upload'
+    autoSelectingSource = false
     appliedHandoffKey = `${String(query.candidate_set_id ?? '')}|${String(query.file_id ?? '')}|${String(
       query.filename ?? ''
     )}|${next}`
@@ -500,14 +590,26 @@ function handleProjectChange(value: unknown): void {
 async function loadTargets(): Promise<void> {
   const parent = projectId.value; const seq = requestTrackers.targets.next()
   if (!parent) { targets.value = []; return }
-  try { const response = await listTargets(parent, { page: 1, page_size: 100 }); if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) targets.value = response.data.items ?? [] }
+  try {
+    const response = await listTargets(parent, { page: 1, page_size: 100 })
+    if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) {
+      targets.value = response.data.items ?? []
+      applySmartReceptorDefault()
+    }
+  }
   catch { if (requestTrackers.targets.isCurrent(seq) && projectId.value === parent) targets.value = [] }
 }
 
 async function loadCandidateSets(): Promise<void> {
   const parent = projectId.value; const seq = requestTrackers.candidateSets.next()
   if (!parent) { candidateSets.value = []; return }
-  try { const response = await listCandidateSets(parent, { page: 1, page_size: 100 }); if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) candidateSets.value = response.data.items ?? [] }
+  try {
+    const response = await listCandidateSets(parent, { page: 1, page_size: 100 })
+    if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) {
+      candidateSets.value = response.data.items ?? []
+      applySmartLigandDefault()
+    }
+  }
   catch { if (requestTrackers.candidateSets.isCurrent(seq) && projectId.value === parent) candidateSets.value = [] }
 }
 
@@ -516,7 +618,12 @@ watch(
   (id, oldId) => {
     if (oldId && id !== oldId) {
       resetProjectScopedScreenInputs()
+      receptorSourceUserTouched.value = false
+      ligandSourceUserTouched.value = false
+      autoSelectingSource = true
+      receptorSource.value = 'upload'
       ligandSource.value = 'upload'
+      autoSelectingSource = false
       appliedHandoffKey = getHandoffKey()
       appliedReceptorHandoffKey = ''
     }
@@ -524,6 +631,7 @@ watch(
     selectedProteinId.value = ''
     selectedStructureId.value = ''
     candidateSetId.value = ''
+    selectedLigandTableArtifactId.value = ''
     selectedReceptorArtifactId.value = ''
     selectedTemplateArtifactId.value = ''
     selectedPocketArtifactId.value = ''
@@ -700,9 +808,11 @@ watch(pocketSource, source => {
 
 let applyingHandoff = false
 watch(ligandSource, source => {
-  if (applyingHandoff) return
+  if (applyingHandoff || autoSelectingSource) return
+  ligandSourceUserTouched.value = true
   if (source !== 'upload') clearLigands()
   if (source !== 'candidate') candidateSetId.value = ''
+  if (source !== 'artifact') selectedLigandTableArtifactId.value = ''
   if (source !== 'inline') inlineText.value = ''
   preuploadedLigandFileId.value = ''
   preuploadedLigandFilename.value = ''
@@ -744,6 +854,7 @@ function applyQueryHandoff(): void {
   try {
     clearLigands()
     inlineText.value = ''
+    selectedLigandTableArtifactId.value = ''
     ligandSource.value = candidateId ? 'candidate' : 'upload'
     candidateSetId.value = candidateId
     if (!candidateId) {
@@ -948,7 +1059,10 @@ let parsedReceptorFile: File | null = null
 // receptorSource='upload' 和 preuploadedReceptorFileId；同步触发才能让
 // applyingReceptorHandoff 守卫在 watcher 清空上游文件之前生效。
 watch(receptorSource, (mode, prevMode) => {
-  if (!applyingReceptorHandoff) {
+  if (!applyingReceptorHandoff && !applyingTargetHandoff && !autoSelectingSource) {
+    receptorSourceUserTouched.value = true
+  }
+  if (!applyingReceptorHandoff && !autoSelectingSource) {
     preuploadedReceptorFileId.value = ''
     resetReceptorHandoffState()
     if (mode !== 'upload') preuploadedCenter.value = null
@@ -1020,7 +1134,7 @@ function applyVinaPocket(id: string | undefined): void {
 }
 
 watch([receptorSource, selectedStructureId, receptorFile], async ([source, structureId]) => {
-  const handoffCenter = source === 'upload' ? preuploadedCenter.value : null
+  const handoffCenter = source === 'upload' || !structureId ? preuploadedCenter.value : null
   clearVinaPocket()
   vinaPocketOptions.value = []
   if (handoffCenter) {
@@ -1482,7 +1596,8 @@ const pocketLabel = computed(() =>
 const pocketCenterHint = computed(() => {
   if (isTemplateDock.value) return t('screening.config.templatePocketCenterHint')
   if (dockingEngine.value === 'gnina') return t('screening.config.gninaPocketCenterHint')
-  return t('screening.config.vinaPocketCenterHint')
+  if (vinaPocketOptions.value.length > 0) return t('screening.config.vinaPocketCenterHint')
+  return t('screening.config.vinaPocketCenterHintManual')
 })
 const submitLabel = computed(() => {
   if (isToolchainVinaDock.value) return t('screening.config.submitToolchainVina')
@@ -1583,7 +1698,7 @@ const canSubmit = computed(() => {
   const usesProjectAssets =
     receptorSource.value === 'project' ||
     receptorSource.value === 'artifact' ||
-    (!isLddmDock.value && ligandSource.value === 'candidate') ||
+    (!isLddmDock.value && (ligandSource.value === 'candidate' || ligandSource.value === 'artifact')) ||
     (supportsProjectPocket.value && pocketSource.value === 'project') ||
     templateLigandSource.value === 'project' ||
     singleLigandSource.value === 'project'
@@ -1617,6 +1732,7 @@ const canSubmit = computed(() => {
   if (isGninaDock.value && !gninaCenterReady.value) return false
   if (ligandSource.value === 'inline') return Boolean(inlineParsed.value.validRows.length)
   if (ligandSource.value === 'candidate') return Boolean(candidateSetId.value && selectedCandidateSet.value)
+  if (ligandSource.value === 'artifact') return Boolean(selectedLigandTableArtifactId.value)
   if (isSingleVina.value && singleLigandSource.value === 'project') {
     return Boolean(selectedSingleLigandArtifactId.value)
   }
@@ -1659,6 +1775,9 @@ const submitMissingHint = computed(() => {
     if (ligandSource.value === 'candidate' && !candidateSetId.value) {
       return t('screening.config.needLigands')
     }
+    if (ligandSource.value === 'artifact' && !selectedLigandTableArtifactId.value) {
+      return t('screening.config.needLigands')
+    }
     if (isSingleVina.value && singleLigandSource.value === 'project' && !selectedSingleLigandArtifactId.value) {
       return t('screening.config.needLigands')
     }
@@ -1667,7 +1786,7 @@ const submitMissingHint = computed(() => {
       if (dockingEngine.value === 'gnina' && !gninaCenterReady.value) {
         return t('screening.config.gninaDockCenterRequired')
       }
-      if (pocketSource.value === 'upload' && !pocketFile.value) return t('screening.config.vinaPocketCenterHint')
+      if (pocketSource.value === 'upload' && !pocketFile.value) return pocketCenterHint.value
     }
   }
   return ''
@@ -1933,8 +2052,11 @@ function setWorkflowMode(mode: WorkflowMode): void {
   selectedSlug.value = mode === 'single-lddm' ? LDDM_GENERATION_TOOL_SLUG : engineToolSlug.value
   if (mode === 'single-vina') {
     if (ligandSource.value !== 'upload') {
+      autoSelectingSource = true
       ligandSource.value = 'upload'
+      autoSelectingSource = false
       candidateSetId.value = ''
+      selectedLigandTableArtifactId.value = ''
       inlineText.value = ''
     }
     // A pre-uploaded handoff or a CSV/library upload may contain many ligands; require one local SDF/MOL.
@@ -2454,6 +2576,7 @@ async function handleSubmit(): Promise<void> {
     projectId: projectId.value,
     ligandSource: ligandSource.value,
     candidateSetId: candidateSetId.value,
+    ligandTableArtifactId: ligandSource.value === 'artifact' ? selectedLigandTableArtifactId.value : '',
     preuploadedFileId: preuploadedLigandFileId.value,
     files: [...ligandFiles.value],
     format: ligandFormat.value,
@@ -2483,6 +2606,9 @@ async function handleSubmit(): Promise<void> {
   if (snapshot.ligandSource === 'candidate') {
     if (!snapshot.projectId) { formError.value = t('screening.config.needProject'); return }
     if (!snapshot.candidateSetId) { formError.value = t('screening.config.needCandidateSet'); return }
+  } else if (snapshot.ligandSource === 'artifact') {
+    if (!snapshot.projectId) { formError.value = t('screening.config.needProject'); return }
+    if (!snapshot.ligandTableArtifactId) { formError.value = t('screening.config.needLigands'); return }
   } else if (snapshot.ligandSource === 'inline') {
     if (!snapshot.inlineRows.length) { formError.value = t('screening.config.inlineSmilesEmpty'); return }
   } else if (snapshot.singleLigandArtifactId) {
@@ -2511,6 +2637,8 @@ async function handleSubmit(): Promise<void> {
     }
     if (snapshot.singleLigandArtifactId) {
       inputBindings[singleLigandBindingSlot()] = snapshot.singleLigandArtifactId
+    } else if (snapshot.ligandSource === 'artifact') {
+      inputBindings.ligand_smiles = snapshot.ligandTableArtifactId
     } else if (snapshot.ligandSource === 'candidate') {
       if (!sameOperation()) return
       const exported = await exportCandidateSet(snapshot.candidateSetId)
@@ -2609,6 +2737,7 @@ const visibleParamFields = computed(() =>
 
 <template>
   <main class="screen-config" data-testid="screen-config-page">
+    <ProjectWorkspaceNav v-if="projectId && !projectIdOverride" :project-id="projectId" />
     <AppPageHeader :title="t('screening.config.title')" :subtitle="pageSubtitle" show-back />
 
     <a-card
@@ -2971,6 +3100,29 @@ const visibleParamFields = computed(() =>
             </p>
             <p v-if="!candidateSets.length" class="screen-config__hint">
               {{ t('screening.config.noCandidateSets') }}
+            </p>
+          </template>
+
+          <template v-else-if="!isSingleVina && ligandSource === 'artifact'">
+            <a-select
+              :value="selectedLigandTableArtifactId || undefined"
+              :options="projectMoleculeTableArtifactOptions"
+              :placeholder="t('screening.config.projectMoleculeTablePlaceholder')"
+              :disabled="!projectId || submitting"
+              :loading="projectArtifactsLoading"
+              show-search
+              allow-clear
+              option-filter-prop="label"
+              style="width: 100%; margin-top: 12px"
+              data-testid="screen-config-ligand-artifact"
+              @update:value="selectedLigandTableArtifactId = coerceId($event)"
+            />
+            <p class="screen-config__hint">{{ t('screening.config.projectMoleculeTableHint') }}</p>
+            <p v-if="!projectId" class="screen-config__hint">
+              {{ t('screening.config.needProject') }}
+            </p>
+            <p v-else-if="!projectArtifactsLoading && !projectMoleculeTableArtifactOptions.length" class="screen-config__hint">
+              {{ t('screening.config.noProjectMoleculeTables') }}
             </p>
           </template>
 
@@ -3426,7 +3578,7 @@ const visibleParamFields = computed(() =>
               {{ t('screening.config.noProjectPockets') }}
             </p>
           </template>
-          <p class="screen-config__hint">{{ pocketCenterHint }}</p>
+          <p class="screen-config__hint" data-testid="screen-pocket-center-hint">{{ pocketCenterHint }}</p>
           <a-alert
             v-if="dockingEngine === 'gnina' && pocketFile"
             type="warning"

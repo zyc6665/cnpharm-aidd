@@ -408,6 +408,8 @@ describe('PropertyPredictSubmit', () => {
     route.query = { project_id: 'p1', type: 'property' }
     const wrapper = mountPage()
     await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[1]!.vm.$emit('update:value', 'upload')
+    await flushPromises()
 
     const guide = wrapper.find('[data-testid="predict-submit-csv-guide"]')
     expect(guide.exists()).toBe(true)
@@ -549,13 +551,15 @@ describe('PropertyPredictSubmit', () => {
     const wrapper = mountPage({ initialType: 'affinity' })
     await flushPromises()
 
-    // 显示 3D 复合物提示与上传块提示，本地上传模式不展示 SMILES CSV 上传项
+    // 切到本地上传模式检查 3D 复合物提示与上传块提示（不展示 SMILES CSV 上传项）
+    const radioGroups = wrapper.findAllComponents(ARadioGroupStub)
+    radioGroups[1]!.vm.$emit('update:value', 'upload')
+    await flushPromises()
     expect(wrapper.find('[data-testid="predict-affinity-msign-notice"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="predict-affinity-sdf-upload-hint"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('predict.submit.ligandSmiles')
 
     // 切到项目资产模式：展示 3D 配体 SDF 产物选择器，不展示纯 SMILES 候选集选择器
-    const radioGroups = wrapper.findAllComponents(ARadioGroupStub)
     radioGroups[1]!.vm.$emit('update:value', 'project')
     await flushPromises()
 
@@ -634,6 +638,8 @@ describe('PropertyPredictSubmit', () => {
     route.query = { project_id: 'p1', type: 'affinity' }
     const wrapper = mountPage({ initialType: 'affinity' })
     await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[1]!.vm.$emit('update:value', 'upload')
+    await flushPromises()
 
     expect(wrapper.find('[data-testid="predict-affinity-msign-notice"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="predict-affinity-sdf-upload-hint"]').exists()).toBe(false)
@@ -643,6 +649,9 @@ describe('PropertyPredictSubmit', () => {
   it('missing required input shows an accurate hint per source and clears old files on source switch', async () => {
     route.query = { project_id: 'p1' }
     const wrapper = mountPage()
+    await flushPromises()
+    const groups = wrapper.findAllComponents(ARadioGroupStub)
+    groups[1]!.vm.$emit('update:value', 'upload')
     await flushPromises()
 
     expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
@@ -656,7 +665,6 @@ describe('PropertyPredictSubmit', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="predict-submit-button"]').attributes('disabled')).toBeUndefined()
 
-    const groups = wrapper.findAllComponents(ARadioGroupStub)
     groups[1]!.vm.$emit('update:value', 'smiles')
     await flushPromises()
     expect(wrapper.find('[data-testid="predict-submit-missing-hint"]').text()).toContain(
@@ -759,6 +767,8 @@ describe('PropertyPredictSubmit', () => {
     })
     const wrapper = mountPage()
     await flushPromises()
+    wrapper.findAllComponents(ARadioGroupStub)[1]!.vm.$emit('update:value', 'upload')
+    await flushPromises()
     const file = new File(['smiles\nCCO\n'], 'molecules.csv', { type: 'text/csv' })
     ;(wrapper.vm as unknown as { handleBeforeUpload: (f: File) => boolean }).handleBeforeUpload(file)
     await flushPromises()
@@ -830,5 +840,89 @@ describe('PropertyPredictSubmit', () => {
     await wrapper.find('[data-testid="predict-submit-button"]').trigger('click')
     await flushPromises()
     expect(submitToolTaskMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('#720 项目有候选集与靶点时自动默认项目来源', async () => {
+    route.query = { project_id: 'p1' }
+    const populated = mountPage()
+    await flushPromises()
+    expect(populated.findAllComponents(ARadioGroupStub)[1]!.props('value')).toBe('candidate')
+    populated.findAllComponents(ARadioGroupStub)[0]!.vm.$emit('update:value', 'affinity')
+    await flushPromises()
+    expect(populated.findAllComponents(ARadioGroupStub)[1]!.props('value')).toBe('project')
+  })
+
+  it('#720 项目无候选集但有 molecule_table 产物时自动默认项目分子表，提交时走 inputBindings', async () => {
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    route.query = { project_id: 'p1', type: 'admet' }
+    const artifactWrapper = mountPage()
+    await flushPromises()
+    expect(artifactWrapper.findAllComponents(ARadioGroupStub)[1]!.props('value')).toBe('artifact')
+    const artifactSelect = artifactWrapper.find('[data-testid="predict-submit-molecule-artifact"]')
+    expect(artifactSelect.findAll('option').map(opt => opt.attributes('value'))).toEqual(['ver-smi-1'])
+    await artifactSelect.setValue('ver-smi-1')
+    await flushPromises()
+    await artifactWrapper.find('[data-testid="predict-submit-button"]').trigger('click')
+    await flushPromises()
+    expect(uploadFileMock).not.toHaveBeenCalled()
+    expect(submitToolTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        inputBindings: { smiles_csv: 'ver-smi-1' },
+        standardInputUploads: {}
+      })
+    )
+  })
+
+  it('#720 空项目无候选集与分子表时保持本地上传默认', async () => {
+    listCandidateSetsMock.mockResolvedValue({ data: { items: [] } })
+    getAllProjectArtifactsMock.mockResolvedValue({ data: { items: [], total: 0 } })
+    listTargetsMock.mockResolvedValue({ data: { items: [] } })
+    route.query = { project_id: 'p1', type: 'admet' }
+    const emptyWrapper = mountPage()
+    await flushPromises()
+    expect(emptyWrapper.findAllComponents(ARadioGroupStub)[1]!.props('value')).toBe('upload')
+  })
+
+  it('#720 独立页绑定项目时渲染 ProjectWorkspaceNav，嵌入向导（projectIdOverride）时不重复渲染', async () => {
+    route.query = { project_id: 'p1' }
+    const standalone = mount(PropertyPredictSubmit, {
+      global: {
+        stubs: {
+          ProjectWorkspaceNav: { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' },
+          'a-select': ASelectStub,
+          'a-button': AButtonStub,
+          'a-card': { template: '<section><slot /></section>' },
+          'a-radio-group': ARadioGroupStub,
+          'a-radio-button': { template: '<button class="radio-button"><slot /></button>' },
+          'a-upload': { template: '<div class="upload"><slot /></div>' },
+          'a-checkbox-group': { template: '<div />' },
+          'a-alert': { template: '<div />' }
+        }
+      }
+    })
+    mountedWrappers.push(standalone)
+    await flushPromises()
+    expect(standalone.find('[data-testid="workspace-nav"]').attributes('data-project-id')).toBe('p1')
+
+    const embedded = mount(PropertyPredictSubmit, {
+      props: { projectIdOverride: 'p1' },
+      global: {
+        stubs: {
+          ProjectWorkspaceNav: { props: ['projectId'], template: '<nav data-testid="workspace-nav" :data-project-id="projectId" />' },
+          'a-select': ASelectStub,
+          'a-button': AButtonStub,
+          'a-card': { template: '<section><slot /></section>' },
+          'a-radio-group': ARadioGroupStub,
+          'a-radio-button': { template: '<button class="radio-button"><slot /></button>' },
+          'a-upload': { template: '<div class="upload"><slot /></div>' },
+          'a-checkbox-group': { template: '<div />' },
+          'a-alert': { template: '<div />' }
+        }
+      }
+    })
+    mountedWrappers.push(embedded)
+    await flushPromises()
+    expect(embedded.find('[data-testid="workspace-nav"]').exists()).toBe(false)
   })
 })

@@ -1,5 +1,6 @@
 <template>
   <div class="md-submit" data-testid="md-submit-page">
+    <ProjectWorkspaceNav v-if="form.projectId && !route.path?.startsWith('/design')" :project-id="form.projectId" />
     <app-page-header :title="t('md.submit.title')" :subtitle="t('md.submit.subtitle')" show-back />
 
     <a-card :bordered="false" class="md-submit__card">
@@ -408,6 +409,7 @@
   import { useI18n } from 'vue-i18n'
   import { message } from 'ant-design-vue'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import { listProjects } from '@/api/projects'
   import { uploadFile } from '@/api/files'
   import { getAllProjectArtifacts } from '@/api/artifacts'
@@ -498,6 +500,8 @@
 
   /** 配体输入：本地上传 / 项目 3D 配体产物；两者都不选时为纯蛋白 MD。 */
   const ligandSource = ref<'upload' | 'artifact'>('upload')
+  const ligandSourceUserTouched = ref(false)
+  let autoSelectingLigandSource = false
   const uploadingLigand = ref(false)
   const ligandFileId = ref<string | null>(null)
   const ligandFilename = ref('')
@@ -565,11 +569,19 @@
   async function retryUploadWriteAccess(): Promise<void> {
     await projectAccess.retry()
   }
-  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const proteinSourceOptions = computed(() =>
+    buildToolInputSourceOptions([
+      toolSourceOption('project', 'project', { labelKey: 'tools.inputSource.targetStructure' }),
+      'upload'
+    ])
+  )
   const ligandSourceOptions = computed(() =>
     buildToolInputSourceOptions([
       toolSourceOption('upload', 'upload', { testId: 'md-ligand-source-upload' }),
-      toolSourceOption('history', 'artifact', { testId: 'md-ligand-source-artifact' })
+      toolSourceOption('history', 'artifact', {
+        labelKey: 'tools.inputSource.projectArtifact',
+        testId: 'md-ligand-source-artifact'
+      })
     ])
   )
   const parameterSchema = computed(() => {
@@ -1070,10 +1082,11 @@
 
   function handleProjectChange(): void {
     prefillSequence.invalidate()
+    ligandSourceUserTouched.value = false
     clearProjectScopedInputs()
     if (form.projectId) {
       void loadTargets(form.projectId)
-      if (ligandSource.value === 'artifact') void loadProjectArtifacts()
+      void loadProjectArtifacts({ silent: ligandSource.value !== 'artifact' })
     }
     syncProjectQuery(form.projectId)
   }
@@ -1127,12 +1140,18 @@
     const current = () => prefillSequence.isCurrent(seq) && route.query.project_id === query.project
     const warn = () => message.warning(t('md.submit.prefillMismatch'))
     if (!projects.value.some(item => item.id === query.project)) { warn(); return }
-    if (form.projectId && form.projectId !== query.project) clearProjectScopedInputs()
+    if (form.projectId && form.projectId !== query.project) {
+      ligandSourceUserTouched.value = false
+      clearProjectScopedInputs()
+    }
     if (query.structure && !uploadedProteinFileId.value) proteinSource.value = 'project'
     applyingPrefillProject = true
     form.projectId = query.project
     applyingPrefillProject = false
     applyLigandPrefill()
+    if (!queryValue('ligand_file_id') && !ligandFileId.value) {
+      void loadProjectArtifacts({ silent: ligandSource.value !== 'artifact' })
+    }
     await loadTargets(query.project)
     if (!current()) return
     let targetId = query.target
@@ -1214,6 +1233,7 @@
   )
 
   watch(ligandSource, source => {
+    if (autoSelectingLigandSource) return
     cancelPendingOperations()
     if (source === 'upload') {
       resetLigandArtifacts()
@@ -1225,6 +1245,7 @@
 
   function handleLigandSourceChange(next: string, previous: string): void {
     if (next === previous) return
+    ligandSourceUserTouched.value = true
     if (next === 'upload') {
       resetLigandArtifacts()
     } else {
@@ -1253,7 +1274,7 @@
     artifactsLoading.value = false
   }
 
-  async function loadProjectArtifacts(): Promise<void> {
+  async function loadProjectArtifacts(options: { silent?: boolean } = {}): Promise<void> {
     const parent = form.projectId
     const seq = artifactsSequence.next()
     if (!parent) {
@@ -1277,11 +1298,22 @@
           ligandArtifactId.value = undefined
           message.warning(t('md.submit.ligandArtifactRemoved'))
         }
+        if (
+          !ligandSourceUserTouched.value &&
+          !queryValue('ligand_file_id') &&
+          !ligandFileId.value &&
+          ligandSource.value === 'upload' &&
+          ligandArtifactOptions.value.length > 0
+        ) {
+          autoSelectingLigandSource = true
+          ligandSource.value = 'artifact'
+          autoSelectingLigandSource = false
+        }
       }
     } catch (error) {
       if (artifactsSequence.isCurrent(seq) && form.projectId === parent) {
         projectArtifacts.value = []
-        message.error(errorMessage(error, t('md.common.loadFailed')))
+        if (!options.silent) message.error(errorMessage(error, t('md.common.loadFailed')))
       }
     } finally {
       if (artifactsSequence.isCurrent(seq)) artifactsLoading.value = false
@@ -1300,6 +1332,7 @@
   function applyLigandPrefill(): void {
     const fileId = queryValue('ligand_file_id')
     if (!fileId || ligandFileId.value === fileId) return
+    ligandSourceUserTouched.value = true
     ligandSource.value = 'upload'
     ligandFileId.value = fileId
     ligandFilename.value = queryValue('ligand_name') ?? t('md.submit.ligandFromDocking')
@@ -1394,6 +1427,7 @@
   }
 
   async function handleLigandBeforeUpload(file: File): Promise<boolean> {
+    ligandSourceUserTouched.value = true
     const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
     if (!LIGAND_EXTENSIONS.has(extension)) {
       message.error(t('md.submit.ligandFormatUnsupported'))
@@ -1429,6 +1463,7 @@
     advancedParamsOpen.value = []
     proteinSource.value = 'project'
     clearProteinUpload()
+    ligandSourceUserTouched.value = false
     ligandSource.value = 'upload'
     resetLigandArtifacts()
     clearLigand()

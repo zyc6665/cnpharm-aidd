@@ -1,5 +1,6 @@
 <template>
   <main class="design-page" data-testid="molecule-generation-page">
+    <ProjectWorkspaceNav v-if="activeProjectId && !props.initialProjectId" :project-id="activeProjectId" />
     <AppPageHeader :title="t('design.molecule.title')" :subtitle="t('design.molecule.subtitle')" show-back />
 
     <a-spin :spinning="resolving">
@@ -128,9 +129,10 @@
               <div class="input-block">
                 <PocketCoordinatePanel
                   ref="pocketPanelRef"
-                  v-model="pocketDefineMode"
+                  :model-value="pocketDefineMode"
                   :allow-project-mode="sourceMode === 'project'"
                   :disabled="submitting"
+                  @update:model-value="handlePocketDefineModeChange"
                   @change="handlePocketStateChange"
                 >
                   <template #project>
@@ -476,6 +478,7 @@
   import { message } from 'ant-design-vue'
   import { useI18n } from 'vue-i18n'
   import AppPageHeader from '@/components/common/AppPageHeader.vue'
+  import ProjectWorkspaceNav from '@/components/projects/ProjectWorkspaceNav.vue'
   import PocketPicker, { type PocketPickerPocketState } from './components/PocketPicker.vue'
   import PocketCoordinatePanel, {
     type PocketCoordinateState,
@@ -496,7 +499,7 @@
   import { useOperationGuard } from '@/composables/useOperationGuard'
   import { useProjectAccess } from '@/composables/useProjectAccess'
   import { useRequestSequence } from '@/composables/useRequestSequence'
-  import { buildToolInputSourceOptions } from '@/domain/tools/input-sources'
+  import { buildToolInputSourceOptions, toolSourceOption } from '@/domain/tools/input-sources'
   import { resolveToolBySlug, submitDesignTask } from '@/api/design'
   import { uploadProjectArtifact } from '@/api/artifacts'
   import { uploadFile } from '@/api/files'
@@ -574,6 +577,14 @@
   const pocketPickerRef = ref<InstanceType<typeof PocketPicker> | null>(null)
   const pocketPanelRef = ref<InstanceType<typeof PocketCoordinatePanel> | null>(null)
   const pocketDefineMode = ref<PocketDefineMode>('coords')
+  const pocketDefineModeUserTouched = ref(false)
+  const hasStoredPocketModePreference = ref(false)
+  const hasExplicitCenterCoordsQuery = computed(
+    () =>
+      parseQueryCoord(route.query.center_x) !== null &&
+      parseQueryCoord(route.query.center_y) !== null &&
+      parseQueryCoord(route.query.center_z) !== null
+  )
   const projectPocketState = ref<PocketPickerPocketState>({
     structureId: undefined,
     projectId: '',
@@ -637,10 +648,17 @@
   const fragmentSourceOptions = computed(() =>
     buildToolInputSourceOptions([
       'upload',
-      ...(activeProjectId.value ? (['history'] as const) : [])
+      ...(activeProjectId.value
+        ? [toolSourceOption('history', 'history', { labelKey: 'tools.inputSource.projectArtifact' })]
+        : [])
     ])
   )
-  const proteinSourceOptions = computed(() => buildToolInputSourceOptions(['project', 'upload']))
+  const proteinSourceOptions = computed(() =>
+    buildToolInputSourceOptions([
+      toolSourceOption('project', 'project', { labelKey: 'tools.inputSource.targetStructure' }),
+      'upload'
+    ])
+  )
   const submitGuard = useOperationGuard()
   let sampleEpoch = 0
 
@@ -680,6 +698,11 @@
     revokeObjectUrl(uploadRefLigandUrl)
   }
 
+  function handlePocketDefineModeChange(mode: PocketDefineMode): void {
+    pocketDefineModeUserTouched.value = true
+    pocketDefineMode.value = mode
+  }
+
   function handlePocketStateChange(state: PocketCoordinateState): void {
     pocketPanelState.value = state
     if (!state.center || state.mode !== 'coords') {
@@ -691,8 +714,23 @@
     projectStructure.value = value
   }
 
+  function shouldAutoSelectProjectPocket(pockets: PocketSummary[]): boolean {
+    return (
+      sourceMode.value === 'project' &&
+      pockets.length > 0 &&
+      pocketDefineMode.value === 'coords' &&
+      !pocketDefineModeUserTouched.value &&
+      !hasStoredPocketModePreference.value &&
+      !hasExplicitCenterCoordsQuery.value &&
+      !pocketPanelState.value.hasAnyInput
+    )
+  }
+
   function handleProjectPocketsChange(state: PocketPickerPocketState): void {
     projectPocketState.value = state
+    if (shouldAutoSelectProjectPocket(state.pockets)) {
+      pocketDefineMode.value = 'project'
+    }
   }
 
   function formatProjectPocketLabel(pocket: PocketSummary): string {
@@ -724,7 +762,7 @@
       detectedHetatm.value = null
       hetatmCoordsApplied.value = false
       pocketPanelRef.value?.clearCoordinates()
-      if (pocketSelection.value) {
+      if (pocketSelection.value || shouldAutoSelectProjectPocket(projectPocketState.value.pockets)) {
         pocketDefineMode.value = 'project'
       }
     }
@@ -761,6 +799,8 @@
     pocketSelection.value = null
     pocketPanelRef.value?.reset()
     pocketDefineMode.value = 'coords'
+    pocketDefineModeUserTouched.value = false
+    hasStoredPocketModePreference.value = false
     fragmentSource.value = 'upload'
     clearFragment()
   }
@@ -1152,8 +1192,16 @@
     sourceMode: 'project' | 'upload'
     /** 上传模式下选过的目标项目；恢复时一并带回，避免用户重新选一次。 */
     uploadProjectId: string
+    pocketDefineMode?: PocketDefineMode
     params: ParameterValues
   }
+
+  const VALID_POCKET_DEFINE_MODES: readonly PocketDefineMode[] = [
+    'project',
+    'ref_ligand',
+    'coords',
+    'pocket_file'
+  ]
 
   function readStoredParams(): StoredMoleculeParams | null {
     if (!userId.value || typeof localStorage === 'undefined') return null
@@ -1162,10 +1210,16 @@
       if (!raw) return null
       const parsed = JSON.parse(raw) as Partial<StoredMoleculeParams>
       if (!parsed || typeof parsed !== 'object' || !parsed.params) return null
+      const storedPocketMode = VALID_POCKET_DEFINE_MODES.includes(
+        parsed.pocketDefineMode as PocketDefineMode
+      )
+        ? (parsed.pocketDefineMode as PocketDefineMode)
+        : undefined
       return {
         sourceMode: parsed.sourceMode === 'upload' ? 'upload' : 'project',
         uploadProjectId:
           typeof parsed.uploadProjectId === 'string' ? parsed.uploadProjectId : '',
+        ...(storedPocketMode ? { pocketDefineMode: storedPocketMode } : {}),
         params: { ...parsed.params }
       }
     } catch {
@@ -1187,6 +1241,7 @@
         JSON.stringify({
           sourceMode: sourceMode.value,
           uploadProjectId: uploadProjectId.value,
+          ...(pocketDefineModeUserTouched.value ? { pocketDefineMode: pocketDefineMode.value } : {}),
           params: storedParams
         })
       )
@@ -1237,6 +1292,12 @@
       }
       if (!explicit && !uploadProjectId.value && !hasPocketHandoffQuery.value) {
         sourceMode.value = stored.sourceMode
+      }
+      if (stored.pocketDefineMode && !pocketDefineModeUserTouched.value) {
+        hasStoredPocketModePreference.value = true
+        if (!initialPocketId.value && !hasExplicitCenterCoordsQuery.value) {
+          pocketDefineMode.value = stored.pocketDefineMode
+        }
       }
     }
     if (explicit && !uploadProjectId.value) uploadProjectId.value = explicit
