@@ -259,13 +259,14 @@ describe('ProjectOverview', () => {
     expect(wrapper.find('[data-testid="project-structure-prepare"]').attributes('href')).toBe(
       '/projects/project-1/targets?prepare=1'
     )
-    // 保留已有的工作流与项目设置入口，并提供可选流程引导入口。
+    // 保留已有的工作流入口，项目设置由顶部 ProjectWorkspaceNav 统一提供（避免页头重复按钮），并提供可选流程引导入口。
     expect(wrapper.find('[data-testid="project-workflow-entry"]').attributes('href')).toBe(
       '/projects/project-1/workflow'
     )
+    expect(wrapper.findComponent({ name: 'ProjectWorkspaceNav' }).exists()).toBe(true)
     expect(
-      wrapper.findAll('a').some(link => link.text().includes('项目设置'))
-    ).toBe(true)
+      wrapper.findAll('.header-actions a').some(link => link.text().includes('项目设置'))
+    ).toBe(false)
     expect(wrapper.find('[data-testid="project-guided-entry"]').attributes('href')).toBe(
       '/design?project_id=project-1&focus=structure'
     )
@@ -568,5 +569,45 @@ describe('ProjectOverview', () => {
 
     const link = wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]')
     expect(link.attributes('href')).toBe('/projects/project-1/results/task-gromacs')
+  })
+
+  it('存在可直接复用的科学产物时，历史产物复用列表过滤掉不可直接复用的 run_report', async () => {
+    const base = overview.artifacts[0]!
+    const reportVersion = {
+      ...base.latest_version,
+      id: 'ver-report',
+      version: 1,
+      filename: 'report.json',
+      source_task_id: 'task-gromacs',
+      files: []
+    }
+    const reportArtifact = {
+      ...base,
+      id: 'artifact-report',
+      artifact_type: 'run_report',
+      semantic_type: 'run_report@1',
+      standard_type: 'run_report',
+      standard_version: 1,
+      name: 'report',
+      latest_version: reportVersion,
+      latest_version_id: 'ver-report',
+      versions: [reportVersion]
+    }
+    vi.mocked(getProjectOverview).mockResolvedValue({
+      data: {
+        ...overview,
+        counts: { ...overview.counts, artifacts: 2 },
+        artifacts: [reportArtifact, base]
+      }
+    } as never)
+    vi.mocked(getProjectArtifacts).mockResolvedValue({
+      data: { items: [reportArtifact, base] }
+    } as never)
+
+    const wrapper = renderOverview()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="project-reuse-version-artifact-1-artifact-version-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="project-reuse-version-artifact-report-ver-report"]').exists()).toBe(false)
   })
 })

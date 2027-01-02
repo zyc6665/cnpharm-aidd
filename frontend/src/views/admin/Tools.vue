@@ -21,13 +21,7 @@
       class="model-admin-hint"
       :message="t('admin.modelAdminHintTitle')"
       :description="t('admin.modelAdminHint')"
-    >
-      <template #action>
-        <a-button size="small" type="link" @click="openModelGuide">
-          {{ t('admin.modelGuide') }}
-        </a-button>
-      </template>
-    </a-alert>
+    />
 
     <AppFilterBar>
       <a-form layout="inline">

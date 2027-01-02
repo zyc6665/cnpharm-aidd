@@ -548,7 +548,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     min-height: 0;
     cursor: pointer;
     width: 100%;
-    height: auto;
+    height: 100%;
     display: flex;
     flex-direction: column;
     border-radius: @border-radius-md;
@@ -677,7 +677,7 @@ import LoadingBar from '@/components/common/LoadingBar.vue'
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-top: @spacing-md;
+    margin-top: auto;
     padding-top: @spacing-md;
     border-top: 1px solid @border-color-light;
   }
